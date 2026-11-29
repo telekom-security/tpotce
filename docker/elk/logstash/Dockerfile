@@ -41,8 +41,8 @@ RUN apt-get update -y && \
     cp pipelines_sensor.yml /usr/share/logstash/config/pipelines_sensor.yml && \
     cp tpot-template.json /etc/logstash/ && \
     cd /usr/share/logstash && \
-    bin/logstash-plugin update logstash-filter-translate && \
-	bin/logstash-plugin install logstash-output-syslog && \
+    _JAVA_OPTIONS="$_JAVA_OPTIONS -Xmx2g" bin/logstash-plugin update logstash-filter-translate && \
+	_JAVA_OPTIONS="$_JAVA_OPTIONS -Xmx2g" bin/logstash-plugin install logstash-output-syslog && \
     rm /etc/logstash/pipelines.yml && \
     rm /etc/logstash/logstash.yml && \
 #
