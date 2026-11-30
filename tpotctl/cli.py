@@ -1934,10 +1934,20 @@ def run_sensor_hive_address(args, registry, console) -> int:
         return 1
 
     interrupted, failed, cert_failed, done = None, set(), set(), set()
+
+    def record_interrupt(_signum, _frame):
+        nonlocal interrupted
+        interrupted = interrupted or KeyboardInterrupt()
+
+    def interrupt_change(signum, frame):
+        record_interrupt(signum, frame)
+        raise KeyboardInterrupt
+
     try:
-        failed = {s.name for s in play_sensors(
-            targets, lambda inventory: tsensors.hive_address_command(inventory, address, not args.no_become_pass),
-            "sensor_hive.retry")}
+        with bootstrap.sigint_to(interrupt_change):
+            failed = {s.name for s in play_sensors(
+                targets, lambda inventory: tsensors.hive_address_command(inventory, address, not args.no_become_pass),
+                "sensor_hive.retry")}
     except KeyboardInterrupt as interrupt:
         interrupted, failed = interrupt, set(names)
     since = time.time()
@@ -1945,7 +1955,8 @@ def run_sensor_hive_address(args, registry, console) -> int:
         cert_failed = {s.name for s in others}
         if not interrupted:
             try:
-                cert_failed = {s.name for s in copy_certificate(others, not args.no_become_pass)}
+                with bootstrap.sigint_to(interrupt_change):
+                    cert_failed = {s.name for s in copy_certificate(others, not args.no_become_pass)}
             except KeyboardInterrupt as interrupt:
                 interrupted = interrupt
     pending = [s.name for s in targets if kinds[s.name] in ("heartbeat", "refused") and s.name not in failed]
@@ -1956,81 +1967,88 @@ def run_sensor_hive_address(args, registry, console) -> int:
             interrupted = interrupt
 
     # the registry follows what each sensor has now, a Ctrl+C here would leave it behind
-    after, errors = {}, {}
-    with bootstrap.sigint_to(lambda *_: None):
+    after, errors, registry_errors = {}, {}, {}
+    with bootstrap.sigint_to(record_interrupt):
         for sensor in targets:
             try:
-                after[sensor.name] = tsensors.probe_sensor(sensor).hive_ip
+                after[sensor.name] = tsensors.probe_sensor(sensor, protected=True).hive_ip
             except tsensors.SensorsError as err:
                 errors[sensor.name] = str(err)
                 continue
             if after[sensor.name] == address:
-                registry.update(sensor.name, hive_address=address)
+                try:
+                    registry.update(sensor.name, hive_address=address)
+                except tsensors.SensorsError as err:
+                    registry_errors[sensor.name] = str(err)
 
-    by_hand, sent = [], set()
-    for sensor in sorted(targets, key=lambda s: s.name):
-        name, kind = sensor.name, kinds[sensor.name]
-        if name in errors:
-            say.warn(errors[name], console.file)
-            by_hand.append(name)
-        elif after[name] != address:
-            say.warn(f"{name} keeps TPOT_HIVE_IP={after[name] or '(not set)'}", console.file)
-            by_hand.append(name)
-        elif name in failed and renew and probes[name].hive_ip == address:
-            # the play copies hive.crt before it changes .env: only a changed line says the copy was done
-            say.warn(f"{name} had TPOT_HIVE_IP={address} already, but the play stopped there, maybe before it got "
-                     f"the new certificate", console.file)
-            by_hand.append(name)
-        elif name in failed:
-            say.warn(f"{name} has TPOT_HIVE_IP={address}, but the play stopped there: T-Pot takes it from its "
-                     f"next start (sudo systemctl restart tpot)", console.file)
-        elif kind == "logstash":
-            say.warn(f"{name} has TPOT_HIVE_IP={address}, but its compose file still names logstash, which sends "
-                     f"nothing in this release: on the sensor run ~/tpotce/update.sh --adapt-compose", console.file)
-        elif kind == "none":
-            say.warn(f"{name} has TPOT_HIVE_IP={address}, but runs nothing that sends to this HIVE: on the sensor "
-                     f"run ~/tpotce/update.sh --adapt-compose or tpot customize", console.file)
-        elif name in done:
-            sent.add(name)
-            if kind == "heartbeat":
-                say.ok(f"{name} sends to {address}.", console.file)
+        by_hand, sent = [], set()
+        for sensor in sorted(targets, key=lambda s: s.name):
+            name, kind = sensor.name, kinds[sensor.name]
+            if name in registry_errors:
+                say.warn(f"{name}: the sensor has TPOT_HIVE_IP={address}, but its local registry entry could not "
+                         f"be saved ({registry_errors[name]}). After fixing the registry, run: "
+                         f"tpot sensors set {name} --hive-address {address}", console.file)
+            if name in errors:
+                say.warn(errors[name], console.file)
+                by_hand.append(name)
+            elif after[name] != address:
+                say.warn(f"{name} keeps TPOT_HIVE_IP={after[name] or '(not set)'}", console.file)
+                by_hand.append(name)
+            elif name in failed and renew and probes[name].hive_ip == address:
+                # the play copies hive.crt before it changes .env: only a changed line says the copy was done
+                say.warn(f"{name} had TPOT_HIVE_IP={address} already, but the play stopped there, maybe before it got "
+                         f"the new certificate", console.file)
+                by_hand.append(name)
+            elif name in failed:
+                say.warn(f"{name} has TPOT_HIVE_IP={address}, but the play stopped there: T-Pot takes it from its "
+                         f"next start (sudo systemctl restart tpot)", console.file)
+            elif kind == "logstash":
+                say.warn(f"{name} has TPOT_HIVE_IP={address}, but its compose file still names logstash, which sends "
+                         f"nothing in this release: on the sensor run ~/tpotce/update.sh --adapt-compose", console.file)
+            elif kind == "none":
+                say.warn(f"{name} has TPOT_HIVE_IP={address}, but runs nothing that sends to this HIVE: on the sensor "
+                         f"run ~/tpotce/update.sh --adapt-compose or tpot customize", console.file)
+            elif name in done:
+                sent.add(name)
+                if kind == "heartbeat":
+                    say.ok(f"{name} sends to {address}.", console.file)
+                else:
+                    say.ok(f"{name} reaches this HIVE, update needed: tpot sensors update {name}", console.file)
             else:
-                say.ok(f"{name} reaches this HIVE, update needed: tpot sensors update {name}", console.file)
-        else:
-            text = f"{name} is not confirmed yet: this HIVE has not heard of it since its restart"
-            if kind == "refused":
-                text += ("; it shows up once it sends an event, tpot sensors list then says update needed "
-                         "(events refused)")
-            say.warn(text, console.file)
-            by_hand.append(name)
-    if by_hand:
-        say.warn(f"By hand for {', '.join(by_hand)}: set TPOT_HIVE_IP={address} in ~/tpotce/.env on the sensor, "
-                 f"copy {registry.cert} of this HIVE to ~/tpotce/data/hive.crt there, restart T-Pot (sudo "
-                 f"systemctl restart tpot), then here for each: tpot sensors set NAME --hive-address {address}",
-                 console.file)
-    if renew:
-        reached = [s.name for s in others if s.name not in cert_failed]
-        if reached:
-            say.ok(f"{', '.join(reached)} {'has' if len(reached) == 1 else 'have'} the new certificate.",
-                   console.file)
-        missed = [s.name for s in registry.sensors() if s.access and s.name not in names
-                  and (s.name in cert_failed | ssh_failed | unchecked or not (s.host and s.ssh_user))]
-        if missed:
-            say.warn(f"By hand for {', '.join(missed)}: copy {registry.cert} of this HIVE to ~/tpotce/data/hive.crt "
-                     f"on the sensor, then restart T-Pot there (sudo systemctl restart tpot).", console.file)
-        for name in sorted(held):
-            say.warn(f"{name} gets the new certificate once the update or migration there is done: tpot sensors "
-                     f"cert --distribute {name}", console.file)
-    back = {}
-    for sensor in sorted(targets, key=lambda s: s.name):
-        before = probes[sensor.name].hive_ip
-        if after.get(sensor.name) == address and before and before != address:
-            back.setdefault(before, []).append(sensor.name)
-    for before, moved in back.items():
-        say.info(f"Back to the old address: tpot sensors hive-address {before} {' '.join(moved)}", console.file)
-    if interrupted:
-        raise interrupted
-    return 0 if sent == names and not cert_failed and not unchecked else 1
+                text = f"{name} is not confirmed yet: this HIVE has not heard of it since its restart"
+                if kind == "refused":
+                    text += ("; it shows up once it sends an event, tpot sensors list then says update needed "
+                             "(events refused)")
+                say.warn(text, console.file)
+                by_hand.append(name)
+        if by_hand:
+            say.warn(f"By hand for {', '.join(by_hand)}: set TPOT_HIVE_IP={address} in ~/tpotce/.env on the sensor, "
+                     f"copy {registry.cert} of this HIVE to ~/tpotce/data/hive.crt there, restart T-Pot (sudo "
+                     f"systemctl restart tpot), then here for each: tpot sensors set NAME --hive-address {address}",
+                     console.file)
+        if renew:
+            reached = [s.name for s in others if s.name not in cert_failed]
+            if reached:
+                say.ok(f"{', '.join(reached)} {'has' if len(reached) == 1 else 'have'} the new certificate.",
+                       console.file)
+            missed = [s.name for s in registry.sensors() if s.access and s.name not in names
+                      and (s.name in cert_failed | ssh_failed | unchecked or not (s.host and s.ssh_user))]
+            if missed:
+                say.warn(f"By hand for {', '.join(missed)}: copy {registry.cert} of this HIVE to ~/tpotce/data/hive.crt "
+                         f"on the sensor, then restart T-Pot there (sudo systemctl restart tpot).", console.file)
+            for name in sorted(held):
+                say.warn(f"{name} gets the new certificate once the update or migration there is done: tpot sensors "
+                         f"cert --distribute {name}", console.file)
+        back = {}
+        for sensor in sorted(targets, key=lambda s: s.name):
+            before = probes[sensor.name].hive_ip
+            if after.get(sensor.name) == address and before and before != address:
+                back.setdefault(before, []).append(sensor.name)
+        for before, moved in back.items():
+            say.info(f"Back to the old address: tpot sensors hive-address {before} {' '.join(moved)}", console.file)
+        if interrupted:
+            raise interrupted
+        return 0 if sent == names and not cert_failed and not unchecked and not registry_errors else 1
 
 
 def sensor_skip_hint(sensor) -> str:
@@ -2661,7 +2679,33 @@ def run_install(classic: bool, *, sudo_nopasswd: bool = False, become_file: str 
 
 def run_service(action: str) -> int:
     ops.require_linux_host(action)
-    return call(ops.service_command(action))
+    if action == "stop":
+        return call(ops.service_command(action))
+
+    def check_hold() -> int:
+        from tpotctl import sensor_probe
+        hold = ops.migration_hold(ops.installation())
+        if hold == "unknown":
+            return call(ops.script_command("update.sh", ["--check-migration-hold"]))
+        if hold:
+            error(ops.MIGRATION_START_HELD.format(guard=sensor_probe.HOLD) + "\n" + "\n".join(ops.MIGRATION_HINTS))
+            return 1
+        return 0
+
+    code = check_hold()
+    if code:
+        return code
+    code = call(ops.service_command(action))
+    if code:
+        return code
+    code = check_hold()
+    if code:
+        return code
+    problem = ops.service_start_problem()
+    if problem:
+        error(problem)
+        return 1
+    return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:

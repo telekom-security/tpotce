@@ -438,7 +438,7 @@ def ensure(need: str):
     current one, so that an update of requirements.txt is picked up.
     """
     directory = venv_dir()
-    # the guard against loops: set by reexec only, the Engine keeps it from the children of the menu
+    # The guard against loops: set by reexec only; Engine and Runner keep it out of menu children.
     if os.environ.get(GUARD):
         if importable(NEEDS[need]):
             return None

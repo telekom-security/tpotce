@@ -67,6 +67,7 @@ myBACKUP_ONLY=""
 # --accept-data-loss-file: confirm only the losses its lines name, as --check-data-loss printed them.
 # A loss that is not confirmed ends the run with exit 5, where the run cannot go on without it.
 myCHECK_LOSS=""
+myCHECK_HOLD=""
 myACCEPT_LOSS=""
 myACCEPT_FILE=""
 myLOSSES=0
@@ -438,6 +439,9 @@ Default: the origin of ~/tpotce, environment: TPOT_REPO_URL" \
 works without passwordless sudo (the T-Pot Manager hands one over)" \
 	  --opt "--check-data-loss" "Only list what the run would lose for good, change nothing (a git
 fetch at most). Exit 0: nothing found, 3: found, 1: it cannot tell." \
+	  --opt "--check-migration-hold" "Only check the migration start guard, with sudo if needed (-B is
+accepted). No files or locks are created. Exit 0: absent,
+1: held or the check failed; nothing is updated or started." \
 	  --opt "--accept-data-loss" "Confirm every loss of data without a terminal, where the run cannot
 ask (for the command line and cron, where you typed it)" \
 	  --opt "--accept-data-loss-file <file>" "Confirm only the losses of this file: the '@@tpot loss' lines
@@ -789,7 +793,9 @@ function fuEND () {
 	      then
 	        fuDID fail "It stopped with an error, see the messages above."
 	    fi
-	    if [ -n "${myMIGRATION_HOLD}" ];
+	    if [ "${myMIGRATION_HOLD}" = "unknown" ];
+	      then fuDID next "The migration guard could not be checked; do not start T-Pot until it is checked."
+	    elif [ -n "${myMIGRATION_HOLD}" ];
 	      then fuDID next "A migration holds T-Pot stopped, the hints above name the ways out."
 	    elif [ -n "${mySTOPPED}" ];
 	      then fuDID next "T-Pot is stopped, 'sudo systemctl start tpot' brings it back."
@@ -891,7 +897,9 @@ function fuBACKUP_SIZE () {
 
 # What a check before the stop left T-Pot as: running, or stopped where a migration holds it.
 function fuLEFT_AS () {
-	if [ -n "${myMIGRATION_HOLD}" ];
+	if [ "${myMIGRATION_HOLD}" = "unknown" ];
+	  then echo "The migration guard could not be checked; T-Pot was not started."
+	elif [ -n "${myMIGRATION_HOLD}" ];
 	  then echo "A migration holds T-Pot stopped."
 	  else echo "T-Pot was left running."
 	fi
@@ -1609,15 +1617,30 @@ function fuCHECK_HOST_PLATFORM () {   # update or backup
 	  "${myPI_OS}" "${myEDITION}" "${myINSTALLED}"
 }
 
-# rc 0 while the start guard of a migration holds T-Pot (fuMIGRATION_HINTS names the ways out). A
-# drop-in folder this user cannot search would hide it: sudo looks there.
+# rc 0 held, 1 absent, 2 unknown. Only a successful probe with a recognised answer establishes
+# absence: sudo's exit 1 also means a refused password, not a missing file.
 function fuMIGRATION_HELD () {
-	local myDIR="${myMIGRATION_GUARD%/*}"
-	if [ -e "${myMIGRATION_GUARD}" ] || [ -L "${myMIGRATION_GUARD}" ];
-	  then return 0
+	local mySTATE="" myPROBE='import os, sys
+try:
+    os.lstat(sys.argv[1])
+except FileNotFoundError:
+    print("clear")
+except OSError as error:
+    print(error, file=sys.stderr)
+    sys.exit(1)
+else:
+    print("held")
+'
+	myMIGRATION_HOLD="unknown"
+	if ! mySTATE=$(python3 -c "${myPROBE}" "${myMIGRATION_GUARD}" 2>/dev/null);
+	  then
+	    mySTATE=$(sudo python3 -c "${myPROBE}" "${myMIGRATION_GUARD}") || return 2
 	fi
-	[ -d "${myDIR}" ] && [ ! -x "${myDIR}" ] || return 1
-	sudo test -e "${myMIGRATION_GUARD}" 2>/dev/null || sudo test -L "${myMIGRATION_GUARD}" 2>/dev/null
+	case "${mySTATE}" in
+	  held) myMIGRATION_HOLD="1"; return 0 ;;
+	  clear) myMIGRATION_HOLD=""; return 1 ;;
+	  *) return 2 ;;
+	esac
 }
 
 function fuMIGRATION_HINTS () {
@@ -1628,8 +1651,15 @@ function fuMIGRATION_HINTS () {
 # An update past the guard would change the source a migration has to find unchanged, or a target
 # before its history is verified. A backup (--backup-only) is fine, it does not start T-Pot then.
 function fuCHECK_MIGRATION_HOLD () {
-	fuMIGRATION_HELD || return 0
-	myMIGRATION_HOLD="1"
+	fuMIGRATION_HELD
+	case "$?" in
+	  1) return 0 ;;
+	  2)
+	    fuUI_ERROR "The migration guard (${myMIGRATION_GUARD}) cannot be checked; nothing is updated."
+	    fuDID fail "The migration guard could not be checked."
+	    return 1
+	    ;;
+	esac
 	fuUI_ERROR "A migration holds T-Pot stopped (${myMIGRATION_GUARD}), it is not updated."
 	fuMIGRATION_HINTS
 	fuUI_HINT "update.sh --backup-only stays available, it leaves T-Pot stopped."
@@ -1818,23 +1848,40 @@ json.dump({'policy': myRAW['tpot']['policy']}, open('${myOUT}/ilm_policy_tpot.js
 
 # Bring T-Pot back up. Only on request, so nothing changes for anyone who relies on
 # the services staying down after a run.
-function fuSTART_TPOT () {
-	# systemctl start ends with 0 when the guard's condition fails, docker compose would go around it
-	if fuMIGRATION_HELD;
-	  then
-	    myMIGRATION_HOLD="1"
+function fuCAN_START_TPOT () {
+	fuMIGRATION_HELD
+	case "$?" in
+	  0)
 	    fuUI_ERROR "A migration holds T-Pot stopped (${myMIGRATION_GUARD}), it is not started."
 	    fuMIGRATION_HINTS
 	    return 2
-	fi
+	    ;;
+	  2)
+	    fuUI_ERROR "The migration guard (${myMIGRATION_GUARD}) cannot be checked; T-Pot is not started."
+	    return 3
+	    ;;
+	esac
+	return 0
+}
+
+function fuSTART_TPOT () {
+	# systemctl start ends with 0 when the guard's condition fails, docker compose would go around it
+	fuCAN_START_TPOT || return "$?"
 	fuUI_INFO "Now starting T-Pot ..."
 	if sudo systemctl start tpot.service 2>/dev/null;
 	  then
+	    fuCAN_START_TPOT || return "$?"
+	    if ! systemctl is-active --quiet tpot.service;
+	      then
+	        fuUI_ERROR "tpot.service did not become active; check 'systemctl status tpot'."
+	        return 1
+	    fi
 	    mySTOPPED=""
 	    mySTARTED="1"
 	    fuUI_OK "T-Pot is started."
 	    return 0
 	fi
+	fuCAN_START_TPOT || return "$?"
 	fuUI_WARN "Could not start tpot.service, trying docker compose."
 	if [ -f "$HOME/tpotce/docker-compose.yml" ] \
 	   && ( cd "$HOME/tpotce" && docker compose up -d ) >/dev/null 2>&1;
@@ -5482,6 +5529,7 @@ for myARG in "$@";
       --start) myARGV+=("-s") ;;
       --backup-only) myARGV+=("-o") ;;
       --check-data-loss) myCHECK_LOSS=1 ;;
+      --check-migration-hold) myCHECK_HOLD=1 ;;
       --accept-data-loss) myACCEPT_LOSS=1 ;;
       --accept-data-loss-file) myACCEPT_FILE_NEXT=1 ;;
       --adapt-compose) myADAPT_COMPOSE=1 ;;
@@ -5568,7 +5616,7 @@ if [ -n "${myBECOME_FILE}" ];
         exit 1
     fi
     myBECOME_FILE=$(cd "$(dirname "${myBECOME_FILE}")" && pwd)/$(basename "${myBECOME_FILE}")
-    sudo () { command sudo -S -p "" -v < "${myBECOME_FILE}" >/dev/null 2>&1; command sudo "$@"; }
+    sudo () { command sudo -S -p "" -v < "${myBECOME_FILE}" >/dev/null 2>&1 && command sudo "$@"; }
 fi
 
 # --accept-data-loss-file: the confirmed losses, read where fuLOSS_CONFIRM asks; the restarted
@@ -5585,6 +5633,14 @@ fi
 myLOSS_ARGS=()
 [ -z "${myACCEPT_LOSS}" ] || myLOSS_ARGS+=(--accept-data-loss)
 [ -z "${myACCEPT_FILE}" ] || myLOSS_ARGS+=(--accept-data-loss-file "${myACCEPT_FILE}")
+
+# The Manager calls this only for an explicit action, never from its polling. It must work
+# before a 24.04.1 checkout has the new modules and must create no lock or other state.
+if [ -n "${myCHECK_HOLD}" ];
+  then
+    fuCHECK_MIGRATION_HOLD
+    exit "$?"
+fi
 
 # --check-data-loss: no -y needed, it changes nothing and asks nothing. It runs for the T-Pot
 # Manager without a terminal, so sudo never asks either: without -B a sudo that needs no
@@ -5646,6 +5702,9 @@ if [ -n "${myBACKUP_ONLY}" ];
         myMIGRATION_HOLD="1"
         fuUI_INFO "A migration holds T-Pot stopped (${myMIGRATION_GUARD}), the backup leaves it stopped."
         fuMIGRATION_HINTS
+    elif [ "${myMIGRATION_HOLD}" = "unknown" ];
+      then
+        fuUI_WARN "The migration guard cannot be checked; the backup will not start T-Pot."
     fi
     fuOLD_UPDATER_CONFIG
     fuCHECK_EDITION
@@ -5654,7 +5713,10 @@ if [ -n "${myBACKUP_ONLY}" ];
     fuEXPORT_ELASTIC
     fuSTOP_TPOT
     fuBACKUP
-    if [ -n "${myMIGRATION_HOLD}" ];
+    if [ "${myMIGRATION_HOLD}" = "unknown" ];
+      then
+        fuDID warn "The backup is written; the migration guard could not be checked, T-Pot stays stopped."
+    elif [ -n "${myMIGRATION_HOLD}" ];
       then
         fuDID next "A migration holds T-Pot stopped, the backup is written."
     elif [ -n "${mySTART}" ];
@@ -5664,6 +5726,7 @@ if [ -n "${myBACKUP_ONLY}" ];
         case "$?" in
           0) fuDID ok "T-Pot is started again." ;;
           2) fuDID next "A migration holds T-Pot stopped, the backup is written." ;;
+          3) fuDID warn "The backup is written; the migration guard could not be checked, T-Pot stays stopped." ;;
           *) fuDID warn "T-Pot did not start again, please start it yourself." ;;
         esac
       else
@@ -5756,6 +5819,11 @@ if [ -n "${mySTART}" ];
       then
         fuMARK phase "done" Done
         fuDID ok "T-Pot is started."
+    elif [ "${myMIGRATION_HOLD}" = "unknown" ];
+      then
+        myEND_TITLE="T-Pot is updated, but the start could not be checked"
+        fuDID fail "The update is through, but the migration guard could not be checked; T-Pot was not started."
+        exit 1
     elif [ -n "${myMIGRATION_HOLD}" ];
       then
         myEND_TITLE="T-Pot is updated, but held by a migration"

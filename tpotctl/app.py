@@ -294,6 +294,8 @@ class Runner:
         asyncio.run, whose handler would cancel the main task of the app, so the first ctrl+c during
         a command would end the T-Pot Manager instead of coming back to the menu."""
         from tpotctl import bootstrap
+        env = dict(os.environ)
+        env.pop(bootstrap.GUARD, None)
         asking = [False]
 
         def on_sigint(_signum, _frame) -> None:
@@ -303,7 +305,7 @@ class Runner:
         with bootstrap.sigint_to(on_sigint), self.app.suspend():
             print(f"\n$ {' '.join(command)}\n", flush=True)
             try:
-                code = bootstrap.wait_child(subprocess.Popen(command, cwd=cwd))
+                code = bootstrap.wait_child(subprocess.Popen(command, cwd=cwd, env=env))
             except OSError as err:
                 print(err)
                 code = 127
@@ -1380,7 +1382,7 @@ class SettingsPane(Vertical):
         elif host:
             self.app.push_screen(ConfirmDialog("Saved. Restart T-Pot now, so that it uses the new settings?",
                                                yes="Restart T-Pot", no="Later"),
-                                 lambda yes: self.app.runner(ops.service_command("restart")) if yes else None)
+                                 lambda yes: self.app.runner([LAUNCHER, "restart"]) if yes else None)
         else:
             self.app.notify("Saved, restart T-Pot to use the new settings.", title="Settings")
 
@@ -3396,7 +3398,9 @@ class UpdatePane(Vertical):
         # what update.sh would refuse, said before it runs (the app checks again on every Update)
         hold = self.app.backend.migration_hold()
         found = self.app.backend.update_platform()
-        if hold:
+        if hold == "unknown":
+            info.append("\n\n" + ops.MIGRATION_UNKNOWN.format(guard=sensor_probe.HOLD), style=theme.color("warn"))
+        elif hold:
             info.append("\n\n" + ops.MIGRATION_HELD.format(guard=sensor_probe.HOLD), style=theme.color("warn"))
             for hint in ops.MIGRATION_HINTS + (ops.MIGRATION_BACKUP_HINT,):
                 info.append(f"\n{hint}", style=theme.color("mist"))
@@ -3899,7 +3903,7 @@ class TpotApp(App):
     def service(self, action: str) -> None:
         def confirmed(yes: bool) -> None:
             if yes:
-                self.runner(ops.service_command(action))
+                self.runner([LAUNCHER, action])
         if action == "start":
             confirmed(True)
         else:
@@ -3923,6 +3927,12 @@ class TpotApp(App):
             for pane in self.query(UpdatePane):
                 pane.show()
             return
+        if self.backend.migration_hold() == "unknown":
+            code = self.runner(ops.script_command("update.sh", ["--check-migration-hold"]))
+            if code:
+                self.notify("The migration guard check did not allow an update; nothing was changed.",
+                            title="Update", severity="error", timeout=10)
+                return
         self.update_checking = True
         self.update_buttons()
         # the check fetches and asks the registry, it may take a while
@@ -3930,10 +3940,9 @@ class TpotApp(App):
         self.run_worker(self.checked_update(args), group="update-check")
 
     def update_block(self) -> str:
-        """What update.sh refuses on this host right now, "" when it would update: a migration that holds T-Pot
-        stopped first (update.sh asks in this order), then the platform."""
+        """Known refusals, guard before platform. An unknown guard is checked with sudo on the action."""
         from tpotctl import sensor_probe
-        if self.backend.migration_hold():
+        if self.backend.migration_hold() in ("source", "held"):
             return ops.MIGRATION_HELD.format(guard=sensor_probe.HOLD)
         return self.backend.update_platform().refusal
 
@@ -3951,7 +3960,11 @@ class TpotApp(App):
         from tpotctl.screens.dialogs import ChoiceDialog
         if self.backend.tpot_type() == "SENSOR":
             # a SENSOR has no Elasticsearch: its history is exported on its HIVE
-            self.start_export(False)
+            body = Text(f"Write the configuration and identity to {MIGRATION_PACKAGE}?\n\n"
+                        "The package includes credentials and private keys. An existing package is not overwritten. "
+                        "T-Pot keeps running.", style=theme.color("glass"))
+            self.push_screen(ConfirmDialog("Export for a migration?", body, yes="Export", no="Back"),
+                             lambda yes: self.start_export(False) if yes else None)
             return
 
         def chosen(index) -> None:
@@ -4019,6 +4032,10 @@ class TpotApp(App):
             # the question nor the task screen lands on top of it, Update checks anew
             self.notify("The check for a loss of data is done, but another screen was open: press Update again.",
                         title="Update", severity="warning", timeout=10)
+            return
+        if not ok and self.backend.migration_hold() == "unknown":
+            self.notify(f"The update check failed while the migration guard is not readable: {why}",
+                        title="Update", severity="error", timeout=10)
             return
         if ok and not items:
             self.start_update(args)

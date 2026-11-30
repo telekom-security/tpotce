@@ -1433,7 +1433,7 @@ PY
         self.assertIn('fuUI_CONFIRM "Start the T-Pot installer?" "Start" "Abort"', base.read("install.sh"))
 
     def test_what_is_there_is_not_installed_again(self):
-        """The T-Pot ISO brings the packages, the clone and the venv: no apt run (Debian, Ubuntu), no info
+        """The T-Pot ISO brings the packages, the clone and the venv: no apt run, no info
         line about a bootstrap, no clone; the assistant starts at once."""
         result = self.run_merged(self.script, "-s", "-t", "s", FAKE_DPKG="ii")
         self.assertEqual(result.returncode, 0, result.stdout[-1500:])

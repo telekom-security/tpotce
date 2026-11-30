@@ -418,6 +418,53 @@ class UpdateMigrationTest(AsyncTestCase):
                 self.assertNotIn(("loss", []), backend.calls)
                 self.assertEqual(FakeEngine.seen, [])
 
+    async def test_unknown_guard_is_shown_without_a_privileged_poll(self):
+        backend = FakeBackend()
+        backend.hold_value = "unknown"
+        app = await self.open(backend)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.show(pilot, app)
+            self.assertIn("cannot be checked", self.info(app))
+            self.assertNotIn("holds T-Pot stopped", self.info(app))
+            self.assertFalse(app.query_one("#run-update").disabled)
+            self.assertFalse(app.query_one("#run-resume").display)
+        self.assertEqual(app.runner.commands, [])
+        self.assertNotIn(("loss", []), backend.calls)
+
+    async def test_unknown_guard_is_checked_before_data_loss_on_action(self):
+        backend = FakeBackend()
+        backend.hold_value = "unknown"
+        app = await self.open(backend)
+        commands = []
+
+        def refuse(command, cwd=None):
+            commands.append(command)
+            return 1
+
+        app.runner = refuse
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.show(pilot, app)
+            app.run_update(["-y"])
+            await pilot.pause(0.3)
+        self.assertEqual(commands, [[os.path.join(tapp.REPO_DIR, "update.sh"), "--check-migration-hold"]])
+        self.assertNotIn(("loss", []), backend.calls)
+        self.assertEqual(FakeEngine.seen, [])
+
+    async def test_a_successful_privileged_check_allows_the_update_check(self):
+        backend = FakeBackend()
+        backend.hold_value = "unknown"
+        tasks = []
+        app = await self.open(backend, tasks)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.show(pilot, app)
+            app.run_update(["-y"])
+            await pilot.pause(0.3)
+        self.assertEqual(app.runner.commands,
+                         [[os.path.join(tapp.REPO_DIR, "update.sh"), "--check-migration-hold"]])
+        self.assertIn(("loss", []), backend.calls)
+        self.assertEqual([task.command for task, _then in tasks],
+                         [[os.path.join(tapp.REPO_DIR, "update.sh"), "-y"]])
+
     async def test_configuration_export_runs_in_the_task_screen(self):
         from tpotctl.screens.task import TaskScreen
         tasks = []
@@ -472,16 +519,26 @@ class UpdateMigrationTest(AsyncTestCase):
                     self.assertEqual(tasks[0][0].become, "-B")          # the password as a file, never in argv
 
     async def test_sensor_exports_the_configuration_only(self):
-        tasks = []
-        app = await self.open(FakeBackend(kind="SENSOR"), tasks)
-        async with app.run_test(size=(120, 40)) as pilot:
-            await self.show(pilot, app)
-            await pilot.click("#run-export")
-            await pilot.pause(0.3)
-            self.assertNotIsInstance(app.screen, (ChoiceDialog, ConfirmDialog))
-        self.assertEqual([task.command for task, _then in tasks],
-                         [[tapp.LAUNCHER, "migrate", "export", "--source", os.path.expanduser("~/tpotce"),
-                           "--output", os.path.expanduser("~/tpot-migration.tar")]])
+        export = [tapp.LAUNCHER, "migrate", "export", "--source", os.path.expanduser("~/tpotce"),
+                  "--output", os.path.expanduser("~/tpot-migration.tar")]
+        for answer, expected in (("no", []), ("yes", [export])):
+            with self.subTest(answer=answer):
+                tasks = []
+                app = await self.open(FakeBackend(kind="SENSOR"), tasks)
+                async with app.run_test(size=(80, 24)) as pilot:
+                    await self.show(pilot, app)
+                    app.run_export()
+                    await pilot.pause(0.3)
+                    self.assertIsInstance(app.screen, ConfirmDialog)
+                    self.assertEqual(app.focused.id, "no")
+                    shown = " ".join("".join(str(w.render()) for w in app.screen.query("Static")).split())
+                    for what in ("~/tpot-migration.tar", "credentials", "keys", "keeps running", "not overwritten"):
+                        self.assertIn(what, shown)
+                    await pilot.click(f"#{answer}")
+                    await pilot.pause(0.3)
+                self.assertEqual([task.command for task, _then in tasks], expected)
+                if tasks:
+                    self.assertEqual(tasks[0][0].become, "")
 
     async def test_resume_asks_and_runs_resume_source(self):
         resume = [tapp.LAUNCHER, "migrate", "resume-source", "--source", os.path.expanduser("~/tpotce"), "-y"]
@@ -672,7 +729,7 @@ class MenuTest(AsyncTestCase):
             self.assertIn("Honeypots 0 0 0 0 2", flat(app.query_one("#operation")))
             self.assertIn("0 of 2 containers running", str(app.query_one("#status-info").render()))
 
-    async def test_restart_asks_then_runs_systemctl(self):
+    async def test_restart_asks_then_runs_the_guarded_cli(self):
         runner = Recorder()
         app = tapp.TpotApp(backend=FakeBackend(), runner=runner)
         async with app.run_test(size=(120, 40)) as pilot:
@@ -682,7 +739,7 @@ class MenuTest(AsyncTestCase):
             self.assertIsInstance(app.screen, ConfirmDialog)
             await pilot.click("#yes")
             await pilot.pause(0.2)
-        self.assertEqual(runner.commands, [["sudo", "systemctl", "restart", "tpot"]])
+        self.assertEqual(runner.commands, [[tapp.LAUNCHER, "restart"]])
 
     async def test_update_runs_in_the_task_screen_and_restarts_the_app(self):
         from tpotctl.screens.task import TaskScreen
@@ -3644,7 +3701,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(code, 130)                                  # 128 + SIGINT
         self.assertEqual(len(children), 1)
         self.assertEqual(children[0].args, (["/x/update.sh", "-y"],))
-        self.assertEqual(children[0].kwargs, {"cwd": "/x"})
+        self.assertEqual(children[0].kwargs["cwd"], "/x")
         self.assertEqual(children[0].waits, 2)                       # the ctrl+c only waited on
         self.assertIn("$ /x/update.sh -y", out)
         self.assertEqual(asked.call_count, 1)
@@ -3656,6 +3713,58 @@ class RunnerTest(unittest.TestCase):
                                                        mock.Mock(side_effect=EOFError))
         self.assertEqual(code, 127)
         self.assertIn("[exit code 127]", asked.call_args[0][0])
+
+    @unittest.skipIf(os.geteuid() == 0, "the launcher intentionally refuses root")
+    def test_service_launcher_reenters_the_healthy_environment(self):
+        import contextlib
+        import io
+        import json
+        from pathlib import Path
+        import shlex
+        import shutil
+        import tempfile
+        from types import SimpleNamespace
+        from tpotctl import bootstrap
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo, bin_dir = root / "tpotce", root / "bin"
+            package = repo / "tpotctl"
+            package.mkdir(parents=True)
+            bin_dir.mkdir()
+            launcher = repo / "tpot"
+            shutil.copy(Path(tapp.REPO_DIR) / "tpot", launcher)
+            for name in ("__init__.py", "bootstrap.py", "prefs.py", "say.py", "requirements.txt"):
+                shutil.copy(Path(tapp.REPO_DIR) / "tpotctl" / name, package / name)
+            (package / "cli.py").write_text(
+                "import json, os, sys\nfrom pathlib import Path\n"
+                "def main(argv):\n"
+                "    Path(os.environ['RUNNER_RESULT']).write_text(json.dumps([argv, sys.executable]))\n"
+                "    return 0\n")
+            system_python = bin_dir / "python3"
+            system_python.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -S \"$@\"\n")
+            system_python.chmod(0o755)
+            venv = root / "data" / "tpotce" / "venv"
+            python = Path(bootstrap.venv_python(str(venv)))
+            python.parent.mkdir(parents=True)
+            python.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+            python.chmod(0o755)
+            (venv / bootstrap.MARKER).write_text(bootstrap.requirements_hash())
+            self.assertTrue(bootstrap.venv_current(str(venv)))
+            result = root / "result.json"
+            env = dict(os.environ, HOME=str(root), XDG_DATA_HOME=str(root / "data"),
+                       PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                       TPOT_VENV="1", RUNNER_RESULT=str(result))
+            env.pop("PYTHONPATH", None)
+            env.pop("PYTHONHOME", None)
+            app = SimpleNamespace(suspend=contextlib.nullcontext)
+            for action in ("start", "stop", "restart"):
+                with self.subTest(action=action), mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch("builtins.input", return_value=""), contextlib.redirect_stdout(io.StringIO()):
+                    code = tapp.Runner(app)([str(launcher), action], cwd=str(repo))
+                    self.assertEqual(code, 0)
+                    self.assertEqual(json.loads(result.read_text()), [[action], sys.executable])
+                    self.assertEqual(os.environ[bootstrap.GUARD], "1")
 
 
 RUNNER_APP = r'''

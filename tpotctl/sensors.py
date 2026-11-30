@@ -541,15 +541,16 @@ def _probe_answer(answer) -> bool:
             and all(PROBE_SERVICE.fullmatch(name) for name in answer["services"]))
 
 
-def probe_sensor(sensor: Sensor, run: Callable = subprocess.run) -> Probe:
+def probe_sensor(sensor: Sensor, run: Callable = subprocess.run, *, protected: bool = False) -> Probe:
     """What the sensor says of itself: tpotctl/sensor_probe.py over SSH to python3 - on its stdin. Its last line
-    is the answer (a login file of the sensor may print before it)."""
+    is the answer (a login file of the sensor may print before it). Protected read-back runs outside the
+    terminal's process group; the caller defers SIGINT while this bounded probe completes."""
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sensor_probe.py"), encoding="utf-8") as handle:
         source = handle.read()
     command = ssh_command(sensor.host, sensor.ssh_user, "python3", "-", port=sensor.ssh_port)
     try:
         proc = run(command, input=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-                   timeout=PROBE_TIMEOUT)
+                   timeout=PROBE_TIMEOUT, start_new_session=protected)
     except subprocess.TimeoutExpired:
         raise SensorsError(f"{sensor.name} cannot be checked (no answer within {PROBE_TIMEOUT} s)") from None
     except (OSError, UnicodeError) as err:

@@ -359,6 +359,8 @@ class ContainerOpener(urllib.request.OpenerDirector):
             args += ["--header", key + ": " + value]
         local = None
         remote = None
+        failure = None
+        response = None
         try:
             if request.data is not None:
                 fd, local = tempfile.mkstemp(prefix=".http-", dir=self.runtime.journal.directory)
@@ -369,22 +371,47 @@ class ContainerOpener(urllib.request.OpenerDirector):
                 self.runtime.docker("cp", local, self.name + ":" + remote)
                 args += ["--data-binary", "@" + remote]
             value = self.runtime.docker(*args, request.full_url)
+            body, separator, status = value.rpartition("\n")
+            if not separator or not re.fullmatch(r"[1-5][0-9][0-9]", status):
+                raise urllib.error.URLError("maintenance API returned an invalid HTTP status")
+            stream = io.BytesIO(body.encode("utf-8"))
+            code = int(status)
+            if not 200 <= code < 300:
+                response = urllib.error.HTTPError(request.full_url, code, "maintenance API request failed", {}, stream)
+                raise response
+            response = urllib.response.addinfourl(stream, {}, request.full_url, code)
+            return response
         except RuntimeError as err:
-            raise urllib.error.URLError(str(err)) from err
+            failure = urllib.error.URLError(str(err))
+            raise failure from err
+        except (OSError, KeyboardInterrupt, SystemExit) as err:
+            failure = err
+            raise
         finally:
+            errors = []
             if local is not None:
-                os.unlink(local)
+                try:
+                    os.unlink(local)
+                except OSError as err:
+                    errors.append(f"local request file {local}: {err}")
             if remote is not None:
-                self.runtime._owned("container", self.name)
-                self.runtime.docker("exec", "--user", "0", self.name, "rm", "--", remote)
-        body, separator, status = value.rpartition("\n")
-        if not separator or not re.fullmatch(r"[1-5][0-9][0-9]", status):
-            raise urllib.error.URLError("maintenance API returned an invalid HTTP status")
-        stream = io.BytesIO(body.encode("utf-8"))
-        code = int(status)
-        if not 200 <= code < 300:
-            raise urllib.error.HTTPError(request.full_url, code, "maintenance API request failed", {}, stream)
-        return urllib.response.addinfourl(stream, {}, request.full_url, code)
+                try:
+                    self.runtime._owned("container", self.name)
+                    self.runtime.docker("exec", "--user", "0", self.name, "rm", "--", remote)
+                except RuntimeError as err:
+                    errors.append(f"remote request file {self.name}:{remote}: {err}")
+            if errors:
+                if response is not None:
+                    response.close()
+                detail = "maintenance request cleanup failed: " + "; ".join(errors)
+                if isinstance(failure, (KeyboardInterrupt, SystemExit)):
+                    from tpotctl import say
+                    say.warn(detail, sys.stderr)
+                else:
+                    if failure is not None:
+                        detail = f"{failure}; {detail}"
+                    # A cleanup failure must not look like an ordinary HTTP status callers can ignore.
+                    raise urllib.error.URLError(detail) from failure
 
 
 # a pull of the 8.19 images or a recursive chown over hundreds of GB outlasts an ordinary Docker call

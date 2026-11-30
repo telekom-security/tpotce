@@ -680,10 +680,13 @@ class MigrationHoldTest(Scripts):
         os.chmod(hidden, 0o600)
         self.addCleanup(os.chmod, hidden, 0o700)
         self.stub("sudo", '#!/bin/sh\necho "sudo $*" >> "$HOME/calls"\n'
-                          f'[ "$1 $2 $3" = "test -e {guard}" ] && exit 0\nexit 1\n')
-        result = self.source_update('fuMIGRATION_HELD; echo "rc=$?"', TPOT_MIGRATION_GUARD=guard)
-        self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
-        self.assertIn(f"sudo test -e {guard}", self.calls())
+                          f'chmod 700 {shlex.quote(hidden)}\n"$@"\nrc=$?\n'
+                          f'chmod 600 {shlex.quote(hidden)}\nexit "$rc"\n')
+        for path, expected in ((guard, 0), (os.path.join(hidden, "missing.conf"), 1)):
+            result = self.source_update('fuMIGRATION_HELD; echo "rc=$?"', TPOT_MIGRATION_GUARD=path)
+            self.assertIn(f"rc={expected}", result.stdout, result.stdout + result.stderr)
+        self.assertIn("sudo python3", self.calls())
+        self.assertEqual(os.listdir(self.tpotce), [])
 
     def test_t_pot_is_not_started_past_the_guard(self):
         result = self.source_update('fuSTART_TPOT; echo "rc=$?"', TPOT_MIGRATION_GUARD=self.guard)
@@ -699,6 +702,74 @@ class MigrationHoldTest(Scripts):
                                     TPOT_MIGRATION_GUARD=os.path.join(self.home, "missing.conf"))
         self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
         self.assertIn("systemctl start tpot.service", self.calls())
+
+    def test_read_only_guard_check_makes_no_lock_or_checkout_changes(self):
+        for present in (True, False):
+            with self.subTest(present=present):
+                guard = self.guard if present else os.path.join(self.home, "missing.conf")
+                result = self.run_plain(UPDATE_SH, "--check-migration-hold", TPOT_MIGRATION_GUARD=guard)
+                self.assertEqual(result.returncode, 1 if present else 0, result.stdout + result.stderr)
+                self.assertEqual(os.listdir(self.tpotce), [])
+                self.assertFalse(os.path.exists(os.path.join(self.home, "data", "tpotce", "update.lock")))
+                self.assertEqual(self.calls(), "")
+                if present:
+                    self.assert_names_the_ways_out(result.stdout + result.stderr)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can search every folder")
+    def test_failed_privileged_guard_check_is_not_absence(self):
+        hidden = os.path.join(self.home, "private")
+        os.mkdir(hidden)
+        guard = os.path.join(hidden, "90-tpot-migration.conf")
+        os.chmod(hidden, 0o600)
+        self.addCleanup(os.chmod, hidden, 0o700)
+        self.stub("sudo", '#!/bin/sh\necho "sudo $*" >> "$HOME/calls"\n'
+                          'echo "sudo denied" >&2\nexit 1\n')
+        result = self.source_update('fuCHECK_MIGRATION_HOLD; echo "rc=$?"',
+                                    TPOT_MIGRATION_GUARD=guard)
+        self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
+        self.assertIn("cannot be checked", (result.stdout + result.stderr).lower())
+        self.assertNotIn("holds T-Pot stopped", result.stdout + result.stderr)
+        self.assertNotIn("systemctl", self.calls())
+
+    def test_guard_appearing_at_systemd_start_prevents_false_success(self):
+        os.unlink(self.guard)
+        self.stub("systemctl", '#!/bin/sh\necho "systemctl $*" >> "$HOME/calls"\n'
+                              f': > {shlex.quote(self.guard)}\nexit 0\n')
+        result = self.source_update('fuSTART_TPOT; echo "rc=$?"', TPOT_MIGRATION_GUARD=self.guard)
+        self.assertIn("rc=2", result.stdout, result.stdout + result.stderr)
+        self.assertNotIn("T-Pot is started.", result.stdout)
+        self.assert_names_the_ways_out(result.stdout + result.stderr)
+        self.assertNotIn("docker compose", self.calls())
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can search every folder")
+    def test_a_refused_password_file_stops_the_privileged_check(self):
+        hidden = os.path.join(self.home, "private")
+        os.mkdir(hidden)
+        os.chmod(hidden, 0o600)
+        self.addCleanup(os.chmod, hidden, 0o700)
+        password = os.path.join(self.home, "password")
+        Path(password).write_text("test-password\n", encoding="utf-8")
+        os.chmod(password, 0o600)
+        self.stub("sudo", '#!/bin/sh\necho "sudo $*" >> "$HOME/calls"\n'
+                          '[ "$1" = "-S" ] && exit 1\n'
+                          f'chmod 700 {shlex.quote(hidden)}\n"$@"\nrc=$?\n'
+                          f'chmod 600 {shlex.quote(hidden)}\nexit "$rc"\n')
+        result = self.run_plain(UPDATE_SH, "--check-migration-hold", "-B", password,
+                                TPOT_MIGRATION_GUARD=os.path.join(hidden, "missing.conf"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cannot be checked", result.stderr)
+        self.assertNotIn("sudo python3", self.calls())
+
+    def test_unknown_final_start_does_not_claim_a_known_hold(self):
+        text = base.read("update.sh")
+        block = text[text.index('if [ -n "${mySTART}" ];\n  then\n    # A failed pull alone'):
+                     text.index("# E2: on a SENSOR")]
+        result = self.source_update('myRUNNING=1 mySTART=1 myPULLOK=1\n'
+                                    'fuSTART_TPOT () { myMIGRATION_HOLD=unknown; return 3; }\n' + block)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("guard could not be checked", result.stdout)
+        self.assertNotIn("holds T-Pot stopped", result.stdout)
+        self.assertNotIn("held by a migration", result.stdout)
 
 
 class RefusalRollbackTest(Scripts):
@@ -1883,12 +1954,14 @@ class EsHarness(base.Harness):
         script = textwrap.dedent(f"""
             myOLDVERSION=24.04.1 myARCHIVE="{archive}" myPREPARED="{prepared}" myDATE=20261014120000
             myBACKUP_RETAIN=10 myBACKUP_RETAIN_FULL=2
+            myMIGRATION_GUARD="$HOME/migration-hold"
             export TPOT_UPDATE_ARCHIVE="{archive}"
             myDONE=("ok:The backup is {archive}.")
             trap '[ -z "${{myTMPDIR}}" ] || rm -rf "${{myTMPDIR}}"; printf "ITEM %s\\n" "${{myDONE[@]}}"; echo "HANDOVER $TPOT_UPDATE_ARCHIVE"' EXIT
         """) + self.DOCKER + extra + self.functions("fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuENV_VALUE", "fuDATA_PATH", "fuCOMPOSE_HAS",
                               "fuES_IMAGE_VERSION", "fuOLD_ES_VERSION", "fuCAN_ROLLBACK", "fuROLLBACK_CHECKOUT",
-                              "fuSTART_TPOT", "fuELASTIC_REFUSED", "fuOLD_RELEASE_BACKUP", "fuTMPDIR",
+                              "fuMIGRATION_HELD", "fuMIGRATION_HINTS", "fuCAN_START_TPOT", "fuSTART_TPOT",
+                              "fuELASTIC_REFUSED", "fuOLD_RELEASE_BACKUP", "fuTMPDIR",
                               "fuOLD_UPDATER_ARCHIVE", "fuOLD_UPDATER_FRESH", "fuOLD_UPDATER_READ",
                               "fuOLD_UPDATER_FILE", "fuARCHIVE_MEMBER", "fuARCHIVE_MEMBER_NAME", "fuARCHIVE_ENV", *base.ES_APPEND,
                               "fuCHECK_ELASTIC") + late + 'fuCHECK_ELASTIC\necho "went on"\n'

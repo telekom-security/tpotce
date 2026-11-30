@@ -604,6 +604,15 @@ The *Update & backup* page of the T-Pot Manager, also started from the tools che
 the same: *Export for a migration ...* writes `~/tpot-migration.tar`, or, on a HIVE after a
 question, `~/tpot-history.tar` with the history; *Resume the source* appears while a history
 export holds this T-Pot stopped. `inspect`, `validate` and `import` stay on the command line.
+On a SENSOR, the configuration export asks first and names the package path and its sensitive
+contents; an existing package is never overwritten, and T-Pot keeps running.
+
+If this user cannot inspect the start guard, the page says its state is unknown; polling never
+asks for sudo. Choosing Start or Update checks it with sudo first (in the terminal), and a
+failed check prevents the action. `update.sh --check-migration-hold [-B FILE]` performs only
+that read-only check: exit `0` means absent, `1` means held or not verifiable; it creates no
+lock or other file. `tpot start` and `tpot restart`, including the Manager's controls, explain
+an active hold and verify the actual systemd start result. Stop remains available.
 
 `--history` plans a maintenance window: it requires confirmation (`-y` for an unattended run),
 checks the actual source images, versions and Elasticsearch data mount while the source runs,
@@ -691,6 +700,12 @@ T-Pot has started, the retry can no longer finish the migration. A small private
 in `~/.local/share/tpotce/migration` after success, so a repeated run does not restore twice. Never
 copy Elasticsearch's live data directory to the new host instead; only the verified snapshot route
 is supported.
+
+After completion, the staged package, prepared configuration and snapshot working directories are
+removed; only the private released history journal and its persistent lock are retained. A
+configuration-only import removes its empty staging directory too. Unexpected files are kept and
+reported before the staged package is removed. Cleanup errors are never treated as success; an HTTP
+request failure and any failures removing its temporary request files are reported together.
 
 **Elasticsearch upgrade routes.** A source on Elasticsearch 8.19 or later (the published 24.04.1
 images can already ship 9.x) is restored directly into the target's version. A source before 8.19
@@ -1195,7 +1210,13 @@ or with *HIVE address...* on the *Sensors* page (all registered sensors). Option
 5. waits up to 5 minutes until the **Hive** hears of each sensor at the new address: a heartbeat of its restarted Fluent Bit, for a sensor of 24.04.1 its refused events,
 6. reads `TPOT_HIVE_IP` back on every sensor it changed (also after Ctrl+C), records the new address of each that has it, names what is left to do by hand and the command back to the old address.
 
-Before the first run from a new **Hive** (i.e. after a migration) it needs a key login on every sensor: `ssh-keygen` once, then `ssh-copy-id -p 64295 <Sensor_SSH_USER>@<Sensor_IP>`. Sensors deployed with an earlier release need their address first: `tpot sensors set NAME --host <Sensor_IP> --ssh-user <Sensor_SSH_USER>`. Change the address of a sensor of 24.04.1 first, then update it with `tpot sensors update`: the update waits for the heartbeat of the sensor on this **Hive**. Exit codes: `0` every sensor it tried sends to the new address, `1` one does not, none could be tried or one that should get the new certificate could not be asked, `2` a wrong option, an address or certificate it cannot take or no terminal to ask (use `-y`), `130` cancelled.
+After Ctrl+C no further changes are started. The final read-back and report still finish, even after another Ctrl+C; each SSH probe keeps its 15-second timeout. A local registry write failure does not stop the remaining probes or hide the actual sensor state: the report names the failure and the command to repair that entry.
+Each probe reads the selected Compose file with `docker compose config --services` (at most 10 seconds),
+using the sensor checkout and its `.env`. Networks and volumes do not count as shippers. A missing or
+invalid configuration, unavailable Compose or timeout fails the check explicitly; Compose error output
+is not forwarded because it may include credentials.
+
+Before the first run from a new **Hive** (i.e. after a migration) it needs a key login on every sensor: `ssh-keygen` once, then `ssh-copy-id -p 64295 <Sensor_SSH_USER>@<Sensor_IP>`. Sensors deployed with an earlier release need their address first: `tpot sensors set NAME --host <Sensor_IP> --ssh-user <Sensor_SSH_USER>`. Change the address of a sensor of 24.04.1 first, then update it with `tpot sensors update`: the update waits for the heartbeat of the sensor on this **Hive**. Exit codes: `0` every sensor it tried sends to the new address and its registry entry was saved, `1` one does not, none could be tried, a registry entry could not be saved or one that should get the new certificate could not be asked, `2` a wrong option, an address or certificate it cannot take or no terminal to ask (use `-y`), `130` cancelled, including after a registry error.
 
 By hand: first on the **Hive**, if `tpot sensors cert` does not list the new address among those the certificate covers (i.e. after a migration, its `nginx.crt` came along with the old address), issue it anew with the new one: `tpot sensors cert --renew --add <new address>` (a certificate of a CA: reissue it there); a **Sensor** refuses a **Hive** whose certificate does not name the address it sends to. Then on the **Sensor**: set `TPOT_HIVE_IP=<new address>` in `~/tpotce/.env`, copy `~/tpotce/data/nginx/cert/nginx.crt` of the **Hive** to `~/tpotce/data/hive.crt` and restart T-Pot (`sudo systemctl restart tpot`). Then on the **Hive**: `tpot sensors set NAME --hive-address <new address>`, which only records the address, it changes nothing on the sensor.
 

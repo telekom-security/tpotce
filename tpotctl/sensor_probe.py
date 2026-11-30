@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import re
+import subprocess
 from typing import List, Optional
 
 # the guard of a migration (tpotctl.migration_runtime), update.sh refuses while it is there
@@ -24,8 +25,6 @@ HIVE_IP = _setting("TPOT_HIVE_IP")
 COMPOSE = _setting("TPOT_DOCKER_COMPOSE")
 ROLE = _setting("TPOT_TYPE")
 OS_ID = re.compile(r"^ID=", re.M)
-# the rule of tpotinit's fuCOMPOSE_HAS and sensor_cert.yml: every name indented by two spaces
-SERVICE = re.compile(r"^  ([A-Za-z0-9_.-]+):", re.M)
 
 
 def _read(path: str) -> Optional[str]:
@@ -91,8 +90,20 @@ def _update_locked(home: str) -> bool:
 
 def _services(repo: str, settings: Optional[str]) -> List[str]:
     compose = _last(COMPOSE, settings) or "./docker-compose.yml"
-    text = _read(compose if compose.startswith("/") else os.path.join(repo, compose))
-    return SERVICE.findall(text or "")
+    path = compose if os.path.isabs(compose) else os.path.join(repo, compose)
+    try:
+        result = subprocess.run(
+            ["docker", "compose", "--project-directory", repo, "--env-file", os.path.join(repo, ".env"),
+             "-f", path, "config", "--services"],
+            cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        raise RuntimeError(f"cannot read compose services: {err}") from err
+    if result.returncode:
+        # Compose diagnostics can contain expanded configuration values, including credentials.
+        raise RuntimeError(f"docker compose config --services failed (exit code {result.returncode})")
+    return result.stdout.splitlines()
 
 
 def probe(home: str, os_release: str = "/etc/os-release", hold: str = HOLD) -> dict:

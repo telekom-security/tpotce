@@ -1542,8 +1542,7 @@ check_port_conflicts() {
     # a socket is listed without root, only the process behind it is not
     myLINE=$(ss -H -ln --"${myPROTO}" "sport = :${myPORT}" 2>/dev/null | head -n 1)
     [ -z "${myLINE}" ] && continue
-    # naming the process needs root, and on the Debian branch below `sudo` may
-    # not be installed yet - the occupied port is reported either way
+    # Naming the process needs root; the occupied port is reported even without sudo.
     myPROC=""
     if type -P sudo >/dev/null;
       then
@@ -1562,66 +1561,14 @@ check_port_conflicts() {
   done
 }
 
-rhel_version() {
-  # special case for RHEL due to its complicated repo infrastructure
-  # primarily used for EPEL repo selection
-  # T-Pot follows the current release, which is RHEL 10
-  myRHEL_VERSION=$(grep PLATFORM_ID /etc/os-release | cut -d ':' -f2 | grep -Eo '([0-9]{1,2})')
-  if [ "$myRHEL_VERSION" -lt 10 ]; then
-    echo "Error: RHEL < 10 not supported!" >&2
-    exit 1
-  fi
-  echo "$myRHEL_VERSION"
-}
-
-rhel_ansible_repo() {
-  # rhel uses a dedicated repo for ansible that we need to enable through subscription-manager
-  myRHEL_ANSIBLE_REPO=$(sudo subscription-manager repos --list \
-    | grep -E "ansible-automation-platform-[0-9]{1}\.[0-9]{1}-for-rhel-$(rhel_version)-$(arch)-rpms" \
-    | awk -F':' '{print $2}' \
-    | tr -d ' ' \
-    | sort -nr \
-    | head -n 1
-)
-  echo "$myRHEL_ANSIBLE_REPO"
-}
-
 install_packages() {
-  # the packages the installer needs, per distribution; runs in the background of
-  # fuUI_SPIN, so sudo has to be refreshed before (it cannot prompt here)
-  case ${myCURRENT_DISTRIBUTION} in
-    "Fedora Linux")
-      sudo dnf -y --refresh install ${myPACKAGES_FEDORA}
-      ;;
-    "Debian GNU/Linux"|"Ubuntu")
-      sudo apt update && sudo NEEDRESTART_SUSPEND=1 apt install -y ${myPACKAGES_DEBIAN}
-      ;;
-    "openSUSE Tumbleweed")
-      sudo zypper refresh && sudo zypper install -y ${myPACKAGES_OPENSUSE} \
-        && echo "export ANSIBLE_PYTHON_INTERPRETER=/bin/python3" | sudo tee /etc/profile.d/ansible.sh >/dev/null
-      ;;
-    "AlmaLinux"|"Rocky Linux")
-      sudo dnf -y --refresh install ${myPACKAGES_ROCKY} && ansible-galaxy collection install ansible.posix
-      ;;
-    "Red Hat Enterprise Linux")
-      echo "RHEL detected - configuring version and Ansible repo strings"
-      rhel_version && rhel_ansible_repo || return 1
-      sudo yum -y update || return 1
-      # extra repo required for EPEL on RHEL
-      sudo subscription-manager repos --enable codeready-builder-for-rhel-"$myRHEL_VERSION"-$(arch)-rpms || return 1
-      # epel installer is not standard on RHEL
-      sudo dnf -y install https://dl.fedoraproject.org/pub/epel/epel-release-latest-"$myRHEL_VERSION".noarch.rpm || return 1
-      # ansible comes from rhel subscription manager
-      sudo subscription-manager repos --enable "$(rhel_ansible_repo)" || return 1
-      sudo dnf -y --refresh install ${myPACKAGES_RHEL} && ansible-galaxy collection install ansible.posix
-      ;;
-  esac
+  # fuUI_SPIN runs this in the background; sudo must be ready without a prompt.
+  sudo apt update && sudo NEEDRESTART_SUSPEND=1 apt install -y ${myPACKAGES_DEBIAN}
 }
 
 packages_installed() {
-  # Debian and Ubuntu: are all of them there already (the T-Pot ISO brings them)? Then no apt run.
-  [[ "${myCURRENT_DISTRIBUTION}" =~ ^(Debian\ GNU/Linux|Ubuntu)$ ]] && type -P sudo >/dev/null \
-    && command -v dpkg-query >/dev/null || return 1
+  # The T-Pot ISO brings these packages; avoid apt when they are all installed.
+  type -P sudo >/dev/null && command -v dpkg-query >/dev/null || return 1
   local mySTATES
   mySTATES=$(dpkg-query -W -f='${db:Status-Abbrev}\n' ${myPACKAGES_DEBIAN} 2>/dev/null) || return 1
   [ -n "${mySTATES}" ] && ! printf '%s\n' "${mySTATES}" | grep -qv '^ii'
@@ -1664,10 +1611,6 @@ get_packages() {
     "Run the installer again"
   [ "${myRC}" -eq 0 ] || install_failed "The packages the installer needs could not be installed" \
     "Review ${myLOG}, then run the installer again"
-  if [ "${myCURRENT_DISTRIBUTION}" = "openSUSE Tumbleweed" ];
-    then
-      source /etc/profile.d/ansible.sh
-  fi
   echo
 }
 
@@ -1680,9 +1623,7 @@ check_ports () {
     then
       fuUI_ERROR "‘ss‘ was not found, so the check for conflicting services cannot run."
       fuUI_INFO "Install it and run the installer again:"
-      fuUI_HINT "Debian, Ubuntu:                 sudo apt install iproute2" \
-                "AlmaLinux, Fedora, RHEL, Rocky: sudo dnf install iproute" \
-                "openSUSE Tumbleweed:            sudo zypper install iproute2"
+      fuUI_HINT "sudo apt install iproute2"
       install_failed "‘ss‘ is missing" "Install it (see above), then run the installer again"
   fi
   fuUI_INFO "Now checking for services on ports T-Pot needs ..."
@@ -2666,11 +2607,8 @@ root_handover() {
   type -P sudo >/dev/null || myROOT_PACKAGES+=(sudo)
   type -P python3 >/dev/null || myROOT_PACKAGES+=(python3)
   if [ "${#myROOT_PACKAGES[@]}" -gt 0 ]; then
-    case "${myCURRENT_DISTRIBUTION}" in
-      "Debian GNU/Linux"|"Ubuntu") apt-get update && apt-get install -y "${myROOT_PACKAGES[@]}" ;;
-      "openSUSE Tumbleweed") zypper --non-interactive install "${myROOT_PACKAGES[@]}" ;;
-      *) dnf -y install "${myROOT_PACKAGES[@]}" ;;
-    esac || install_failed "Root installer dependencies could not be installed" "Install sudo and python3 as root, then try again."
+    apt-get update && apt-get install -y "${myROOT_PACKAGES[@]}" \
+      || install_failed "Root installer dependencies could not be installed" "Install sudo and python3 as root, then try again."
   fi
   for myX in runuser flock visudo ps systemctl python3; do
     command -v "${myX}" >/dev/null || usage_error "The root installer requires ${myX}."
@@ -3143,10 +3081,6 @@ myMIGRATION_STATE="${XDG_DATA_HOME:-${HOME}/.local/share}/tpotce/migration"
 # git and the Python venv module: the assistant (tpot install) runs before the
 # playbook, from a clone the installer makes itself
 myPACKAGES_DEBIAN="ansible apache2-utils cracklib-runtime git python3-venv wget"
-myPACKAGES_FEDORA="ansible cracklib git httpd-tools python3 wget"
-myPACKAGES_ROCKY="ansible-core epel-release cracklib git httpd-tools python3 wget"
-myPACKAGES_RHEL="ansible-core ansible-collection-redhat-rhel_mgmt cracklib git httpd-tools python3 wget"
-myPACKAGES_OPENSUSE="ansible apache2-utils cracklib git python3 wget"
 # Ports a honeypot needs that a distribution service is likely to hold. A
 # service on 127.0.0.1 conflicts with a container publishing the same port on
 # 0.0.0.0, so a loopback listener counts as well.
@@ -3298,12 +3232,6 @@ myUI_VERSION=$(install_version)
   "Source: ${myTPOT_REPO_URL} at ${myTPOT_BRANCH}" "${myCURRENT_DISTRIBUTION} ${myVERSION_ID}"
 
 fuUI_INFO "New installations require Debian GNU/Linux 13. Raspberry Pi OS is supported for the built-in T-Pot Mobile edition."
-case ${myCURRENT_DISTRIBUTION} in
-  "Debian GNU/Linux") ;;
-  *)
-    fuUI_WARN "${myCURRENT_DISTRIBUTION} is best effort only: no equal test coverage or guaranteed distribution-specific fixes."
-    ;;
-esac
 
 # A person at a terminal gets the assistant: the installer only gets what it needs
 # to start (packages, the repository, the Python packages of tpot) and hands over.
@@ -3398,16 +3326,15 @@ if [ -n "${myBECOME_FILE}" ] && type -P sudo >/dev/null && ! command sudo -S -k 
 fi
 
 # Fail before anything is installed: -s promises an unattended run, but Ansible
-# would ask for the become password. Only possible where sudo already exists -
-# the Debian branch below installs it and the check is repeated afterwards.
+# would ask for the become password. A root start has already prepared sudo;
+# a regular start without it is refused by get_packages.
 if [ "${myUNATTENDED}" = "y" ] && [ -z "${myBECOME_FILE}" ] && type -P sudo >/dev/null && sudo_password_required;
   then
     abort_unattended
 fi
 
 # Same here: a become password will be needed, so settle the sudo-rs question
-# before anything is installed. On the Debian branch below sudo may not exist
-# yet, the check is repeated with the become option further down.
+# before anything is installed.
 if type -P sudo >/dev/null && sudo_password_required;
   then
     sudo_rs_become_exe
@@ -3415,23 +3342,10 @@ if type -P sudo >/dev/null && sudo_password_required;
 fi
 
 check_ports
-# Install packages based on the distribution
 get_packages
 check_new_password_strength
 
-# Define tag for Ansible
-myANSIBLE_DISTRIBUTIONS=("Debian GNU/Linux")
-if [[ "${myANSIBLE_DISTRIBUTIONS[@]}" =~ "${myCURRENT_DISTRIBUTION}" ]];
-  then
-    # special case AGAIN, /etc/os-release doesn't match Ansible's tagging conventions
-    if [[ "${myCURRENT_DISTRIBUTION}" == "Red Hat Enterprise Linux" ]]; then
-      myANSIBLE_TAG="RedHat"
-    else
-      myANSIBLE_TAG=$(echo ${myCURRENT_DISTRIBUTION} | cut -d " " -f 1)
-    fi
-  else
-    myANSIBLE_TAG=${myCURRENT_DISTRIBUTION}
-fi
+myANSIBLE_TAG="Debian"
 
 # The playbook comes from the clone of the repository, made now unless it is there
 # already (the assistant and a local clone have it). The playbook keeps it.

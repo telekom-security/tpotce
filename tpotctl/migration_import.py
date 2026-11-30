@@ -647,7 +647,7 @@ def apply_import(target_dir: str, state_dir: str) -> None:
 
 
 def finish_import(state_dir: str) -> None:
-    """Remove only the verified private stage after the standard installation succeeds."""
+    """Remove verified working files, keeping a released history receipt and its persistent lock."""
     state_dir = os.path.abspath(state_dir)
     _private_directory(state_dir, create=False)
     marker_path = os.path.join(state_dir, PENDING_NAME)
@@ -659,12 +659,24 @@ def finish_import(state_dir: str) -> None:
     if _digest(package_path) != marker.get("package_sha256"):
         raise _migration_error("staged migration package changed; refusing to remove it")
     manifest = migration.validate_package(package_path)
-    if "history" in manifest["scope"]:
+    keep_history = "history" in manifest["scope"]
+    if keep_history:
         from tpotctl import migration_history
 
         if not migration_history.history_released(state_dir, marker):
             raise _migration_error("the Elastic history has not been restored and released yet; "
                                    "the private stage is kept")
+    expected = {PREPARED_NAME, PACKAGE_NAME, PENDING_NAME}
+    if keep_history:
+        expected.add("history")
+    directories = [(state_dir, expected)]
+    if keep_history:
+        directories.append((os.path.join(state_dir, "history"), {"lock", "state.json"}))
+    for directory, allowed in directories:
+        unexpected = set(os.listdir(directory)) - allowed
+        if unexpected:
+            raise _migration_error(f"unexpected import state entries in {directory}: "
+                                   f"{', '.join(sorted(unexpected))}; the private stage is kept")
     prepared = os.path.join(state_dir, PREPARED_NAME)
     if os.path.lexists(prepared):
         _private_directory(prepared, create=False)
@@ -672,7 +684,11 @@ def finish_import(state_dir: str) -> None:
     os.unlink(package_path)
     os.unlink(marker_path)
     _fsync_directory(state_dir)
+    if keep_history:
+        if set(os.listdir(state_dir)) != {"history"}:
+            raise _migration_error("unexpected files remain beside the completed history receipt")
+        return
     try:
         os.rmdir(state_dir)
-    except OSError:
-        pass
+    except OSError as err:
+        raise _migration_error(f"cannot remove the completed import stage directory {state_dir}: {err}") from err

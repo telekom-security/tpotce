@@ -508,7 +508,7 @@ class SettingsPaneTest(AsyncTestCase):
             await pilot.pause(0.3)
         values = settings.load(repo).values
         self.assertEqual((values["TPOT_PERSISTENCE_CYCLES"], values["TPOT_BLACKHOLE"]), ("45", "ENABLED"))
-        self.assertEqual(commands, [["sudo", "systemctl", "restart", "tpot"]])
+        self.assertEqual(commands, [[os.path.join(ops.REPO_DIR, "tpot"), "restart"]])
 
 
 def standard_backend(repo):

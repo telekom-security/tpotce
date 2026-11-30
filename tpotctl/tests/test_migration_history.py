@@ -4,6 +4,7 @@ import importlib
 import copy
 import io
 import fcntl
+import gc
 from contextlib import ExitStack, redirect_stdout, redirect_stderr
 import json
 import os
@@ -15,6 +16,8 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+import urllib.error
+import warnings
 from unittest import mock
 from tpotctl import migration, migration_cli, migration_import, snapshots
 from tpotctl.envfile import EnvFile
@@ -1801,9 +1804,26 @@ class HistoryRestoreTest(HistoryImportFixture, unittest.TestCase):
             migration_import.finish_import(str(self.state))
         self.assertTrue((self.state / migration_import.PACKAGE_NAME).exists())
         self.restore()
+        receipt = (self.state / "history" / "state.json").read_bytes()
         migration_import.finish_import(str(self.state))
         self.assertFalse((self.state / migration_import.PACKAGE_NAME).exists())
+        self.assertFalse((self.state / migration_import.PENDING_NAME).exists())
+        self.assertFalse((self.state / migration_import.PREPARED_NAME).exists())
+        self.assertEqual((self.state / "history" / "state.json").read_bytes(), receipt)
+        self.assertEqual(sorted(path.name for path in (self.state / "history").iterdir()), ["lock", "state.json"])
         self.assertEqual(json.loads((self.state / "history" / "state.json").read_text())["phase"], "released")
+
+    def test_finish_preserves_unexpected_history_files_and_the_pending_package(self):
+        self.ready()
+        self.hold()
+        self.restore()
+        foreign = self.state / "history" / "keep-me"
+        foreign.write_text("not a migration work file")
+        with self.assertRaisesRegex(migration.MigrationError, "unexpected"):
+            migration_import.finish_import(str(self.state))
+        self.assertEqual(foreign.read_text(), "not a migration work file")
+        self.assertTrue((self.state / migration_import.PACKAGE_NAME).exists())
+        self.assertTrue((self.state / migration_import.PENDING_NAME).exists())
 
 
 class DockerResourceTest(unittest.TestCase):
@@ -1814,6 +1834,100 @@ class DockerResourceTest(unittest.TestCase):
         self.journal.__enter__()
         self.addCleanup(self.journal.__exit__, None, None, None)
         self.commands = []
+
+    def opener(self, request_error=None, cleanup_error=False, response="{}\n200"):
+        name = "tpot-migration-" + self.journal.run_id + "-source"
+
+        def execute(*args, **_options):
+            self.commands.append(args)
+            command = args[1:]
+            if command[:2] == ("container", "inspect"):
+                return json.dumps([{"Name": "/" + name,
+                                    "Config": {"Labels": {"tpot.migration": self.journal.run_id}}}])
+            if command[0] == "cp":
+                return ""
+            if command[:4] == ("exec", "--user", "0", name):
+                if command[4] == "curl":
+                    if request_error is not None:
+                        raise request_error
+                    return response
+                if command[4] == "rm":
+                    if cleanup_error:
+                        raise runtime.RuntimeError("remote cleanup failed")
+                    return ""
+            self.fail(f"unexpected Docker operation: {args}")
+
+        return runtime.ContainerOpener(runtime.DockerRuntime(self.journal, execute), name, 9200)
+
+    def test_request_error_keeps_both_cleanup_errors_and_attempts(self):
+        unlink = os.unlink
+        for local_fail, remote_fail in ((True, False), (False, True), (True, True)):
+            with self.subTest(local=local_fail, remote=remote_fail):
+                self.commands.clear()
+                opener = self.opener(runtime.RuntimeError("request failed"), remote_fail)
+                local_attempts = []
+
+                def remove(path, *args, **kwargs):
+                    local_attempts.append(path)
+                    if local_fail:
+                        raise PermissionError("local cleanup failed")
+                    return unlink(path, *args, **kwargs)
+
+                with mock.patch.object(runtime.os, "unlink", side_effect=remove), \
+                        self.assertRaises((OSError, runtime.RuntimeError)) as failure:
+                    opener.open("http://127.0.0.1:9200/check", data=b"request body")
+                self.assertIsInstance(failure.exception, urllib.error.URLError)
+                self.assertIn("request failed", str(failure.exception))
+                for failed, message in ((local_fail, "local cleanup failed"), (remote_fail, "remote cleanup failed")):
+                    if failed:
+                        self.assertIn(message, str(failure.exception))
+                self.assertEqual(len(local_attempts), 1)
+                self.assertEqual(sum(command[1] == "exec" and command[5] == "rm" for command in self.commands), 1)
+                if local_fail:
+                    unlink(local_attempts[0])
+
+    def test_cleanup_failure_is_visible_even_after_a_valid_http_reply(self):
+        for response, primary in (("{}\n200", None), ("unavailable\n503", "503")):
+            with self.subTest(response=response):
+                opener = self.opener(cleanup_error=True, response=response)
+                with self.assertRaises((OSError, runtime.RuntimeError)) as failure:
+                    opener.open("http://127.0.0.1:9200/check", data=b"request body")
+                self.assertIsInstance(failure.exception, urllib.error.URLError)
+                self.assertNotIsInstance(failure.exception, urllib.error.HTTPError)
+                self.assertIn("remote cleanup failed", str(failure.exception))
+                if primary:
+                    self.assertIn(primary, str(failure.exception))
+
+    def test_cleanup_failure_does_not_replace_cancellation(self):
+        opener = self.opener(KeyboardInterrupt(), cleanup_error=True)
+        errors = io.StringIO()
+        with redirect_stderr(errors), self.assertRaises((KeyboardInterrupt, runtime.RuntimeError)) as failure:
+            opener.open("http://127.0.0.1:9200/check", data=b"request body")
+        self.assertIsInstance(failure.exception, KeyboardInterrupt)
+        self.assertIn("remote cleanup failed", errors.getvalue())
+
+    def test_cleanup_failure_explicitly_closes_undelivered_responses(self):
+        with warnings.catch_warnings(record=True) as emitted:
+            warnings.simplefilter("always", ResourceWarning)
+            for reply in ("{}\n200", "unavailable\n503"):
+                with self.assertRaises(urllib.error.URLError) as failure:
+                    self.opener(cleanup_error=True, response=reply).open(
+                        "http://127.0.0.1:9200/check", data=b"request body")
+                cause = failure.exception.__cause__
+                if isinstance(cause, urllib.error.HTTPError):
+                    self.assertTrue(cause.closed)
+                del failure, cause
+            gc.collect()
+        self.assertEqual([str(item.message) for item in emitted if item.category is ResourceWarning], [])
+
+    def test_normal_http_success_and_failure_keep_their_response_types(self):
+        with self.opener(response="reply\n200").open("http://127.0.0.1:9200/check", data=b"body") as response:
+            self.assertEqual(response.read(), b"reply")
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.opener(response="unavailable\n503").open("http://127.0.0.1:9200/check", data=b"body")
+        with failure.exception as response:
+            self.assertEqual(response.code, 503)
+            self.assertEqual(response.read(), b"unavailable")
 
     def test_cleanup_removes_own_resources_but_refuses_foreign_label_collisions(self):
         prefix = "tpot-migration-" + self.journal.run_id

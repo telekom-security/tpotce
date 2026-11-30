@@ -423,18 +423,21 @@ class HiveAddressDialog(HiveField, NavModal):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield DialogTitle("Change the HIVE address")
-            yield Static(Text(f"The sensors reach this HIVE on {', '.join(self.current) or 'no recorded address'}. "
-                              f"Each registered sensor gets the new address over SSH (sudo password) and restarts "
-                              f"T-Pot; the certificate is renewed if it does not cover the address. It runs in the "
-                              f"terminal."), classes="hint")
-            yield NavInput(placeholder=HIVE_PLACEHOLDER, id="hive-address")
-            yield Checkbox("sudo on the sensors needs no password", id="hive-address-nopass")
-            yield Label("", id="hive-address-hint")
+            with NavScroll():
+                yield Static(Text(f"The sensors reach this HIVE on {', '.join(self.current) or 'no recorded address'}. "
+                                  f"Each registered sensor gets the new address over SSH (sudo password) and restarts "
+                                  f"T-Pot; the certificate is renewed if it does not cover the address. It runs in the "
+                                  f"terminal."), classes="hint")
+                yield Static("", id="hive-address-proposal", classes="hint")
+                yield NavInput(placeholder=HIVE_PLACEHOLDER, id="hive-address")
+                yield Checkbox("sudo on the sensors needs no password", id="hive-address-nopass")
+                yield Label("", id="hive-address-hint")
             with Horizontal(classes="actions"):
                 yield Button("Change", variant="primary", id="hive-address-change")
                 yield Button("Back", id="hive-address-back")
 
     def on_mount(self) -> None:
+        self.query_one("#hive-address-proposal").display = False
         self.query_one("#hive-address", Input).focus()
         if self.propose is not None:
             self.look_up()
@@ -454,7 +457,9 @@ class HiveAddressDialog(HiveField, NavModal):
         if not self.is_mounted:
             return
         self.proposal = proposal
-        self.query_one("#hive-address", Input).placeholder = HIVE_PLACEHOLDER + (f" [{proposal}]" if proposal else "")
+        hint = self.query_one("#hive-address-proposal", Static)
+        hint.update(Text(f"Suggested (leave the field empty to use it):\n{proposal}" if proposal else ""))
+        hint.display = bool(proposal)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         self.hive_changed(event)
@@ -471,12 +476,14 @@ class HiveAddressDialog(HiveField, NavModal):
         if not address:
             hint.update(Text("Enter the address the sensors reach this HIVE on.",
                              style=f"bold {theme.color('error')}"))
+            hint.scroll_visible(animate=False)
             return
         try:
             if self.check_hive is not None:
                 self.check_hive(address)
         except Exception as err:   # SensorsError, kept generic to stay UI-only
             hint.update(Text(str(err), style=f"bold {theme.color('error')}"))
+            hint.scroll_visible(animate=False)
             return
         self.dismiss({"address": address, "nopass": self.query_one("#hive-address-nopass", Checkbox).value})
 

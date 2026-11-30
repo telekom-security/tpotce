@@ -457,6 +457,22 @@ def service_command(action: str) -> List[str]:
     return ["sudo", "systemctl", action, SERVICE]
 
 
+def service_start_problem(run: Callable = subprocess.run) -> str:
+    """A successful systemctl exit can mean a skipped condition, not a started service."""
+    try:
+        proc = run(["systemctl", "show", SERVICE, "--property=ActiveState", "--property=ConditionResult"],
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as err:
+        return f"Cannot verify the T-Pot start: {err}"
+    if proc.returncode:
+        return f"Cannot verify the T-Pot start: {(proc.stderr or '').strip() or 'systemctl failed'}"
+    values = dict(line.split("=", 1) for line in (proc.stdout or "").splitlines() if "=" in line)
+    if values.get("ActiveState") == "active" and values.get("ConditionResult") == "yes":
+        return ""
+    return ("T-Pot did not start: ActiveState={}, ConditionResult={}. Check 'systemctl status tpot'."
+            .format(values.get("ActiveState", "unknown"), values.get("ConditionResult", "unknown")))
+
+
 def script_command(name: str, args: List[str], repo_dir: str = REPO_DIR) -> List[str]:
     if name not in ("update.sh", "restore.sh"):
         raise OpsError(f"unknown script {name}")
@@ -523,6 +539,9 @@ _UPDATE_MACHINES = ("x86_64", "amd64", "aarch64", "arm64")
 
 # what update.sh says of the start guard of a migration (fuCHECK_MIGRATION_HOLD, fuMIGRATION_HINTS)
 MIGRATION_HELD = "A migration holds T-Pot stopped ({guard}), it is not updated."
+MIGRATION_START_HELD = "A migration holds T-Pot stopped ({guard}), it is not started."
+MIGRATION_UNKNOWN = ("The migration guard ({guard}) cannot be checked as this user. "
+                     "Start or Update checks it with sudo when you choose the action.")
 MIGRATION_HINTS = (
     "Source of the migration: './tpot migrate resume-source --source ~/tpotce' in the checkout you exported "
     "with starts it again (then export anew).",
@@ -614,11 +633,15 @@ def update_platform(repo_dir: str = REPO_DIR, os_release: str = "/etc/os-release
 def migration_hold(repo_dir: str = REPO_DIR, guard: Optional[str] = None) -> str:
     """The start guard of a migration (update.sh fuMIGRATION_HELD): "" without one, "source" when the history
     export of this checkout stopped T-Pot and resume_source starts it again (its journal says so), "held"
-    otherwise (the target of a migration, or a journal that cannot be read). Only reads: no lock, no file
-    made. A drop-in folder this user cannot search hides the guard; update.sh looks there with sudo."""
+    otherwise (the target of a migration, or a journal that cannot be read), "unknown" if the guard's
+    presence cannot be checked. Only reads: no lock, file creation or sudo."""
     from tpotctl import sensor_probe
-    if not os.path.lexists(sensor_probe.HOLD if guard is None else guard):
+    try:
+        os.lstat(sensor_probe.HOLD if guard is None else guard)
+    except FileNotFoundError:
         return ""
+    except OSError:
+        return "unknown"
     from tpotctl import migration_history
     try:
         fd = os.open(migration_history.export_state(repo_dir), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

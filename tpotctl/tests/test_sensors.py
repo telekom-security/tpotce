@@ -8,8 +8,10 @@ import io
 import json
 import os
 import re
+import select
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -3015,7 +3017,7 @@ class SensorsPaneTest(AsyncTestCase):
         async with app.run_test() as pilot:
             app.push_screen(dialog, results.append)
             await pilot.pause(0.3)
-            self.assertEqual(dialog.query_one("#hive-address").placeholder, f"{HIVE_PLACEHOLDER} [198.51.100.7]")
+            self.assertEqual(dialog.query_one("#hive-address").placeholder, HIVE_PLACEHOLDER)
             dialog.query_one("#hive-address").value = "2001:db8::1"
             await pilot.click("#hive-address-change")
             await pilot.pause(0.3)          # a button takes no second click while it is -active (0.2 s)
@@ -3054,6 +3056,48 @@ class SensorsPaneTest(AsyncTestCase):
                     text = flat(" ".join(str(widget.render()) for widget in dialog.query(Static)))
                 for address in current:
                     self.assertIn(address, text)
+
+    async def test_hive_address_proposal_is_visible_at_80x24(self):
+        from tpotctl import app as tapp
+        from tpotctl.screens.dialogs import HiveAddressDialog
+        long_name = ".".join(("a" * 63, "b" * 63, "c" * 63, "d" * 56, "test"))
+        for proposal in ("198.51.100.7", long_name):
+            with self.subTest(proposal=proposal):
+                _repo, backend = self.hive_address_backend()
+                app = tapp.TpotApp(backend=backend, runner=lambda *args, **kwargs: 0)
+                dialog = HiveAddressDialog(["192.0.2.1"])
+                async with app.run_test(size=(80, 24)) as pilot:
+                    await pilot.pause(0.2)
+                    app.push_screen(dialog)
+                    await pilot.pause()
+                    dialog.proposed(proposal)
+                    await pilot.pause()
+                    card = dialog.query_one(".dialog").content_region
+                    strips = app.screen._compositor.render_strips()
+                    pixels = "\n".join(strip.crop(card.x, card.right).text
+                                       for strip in strips[max(0, card.y):min(app.size.height, card.bottom)])
+                    visible = re.sub(r"[^A-Za-z0-9.-]", "", pixels)
+                    self.assertIn(proposal, visible, pixels)
+                    self.assertEqual(dialog.query_one("#hive-address").value, "")
+
+    async def test_hive_address_late_proposal_keeps_the_typed_address(self):
+        from tpotctl import app as tapp
+        from tpotctl.screens.dialogs import HiveAddressDialog
+        _repo, backend = self.hive_address_backend()
+        app = tapp.TpotApp(backend=backend, runner=lambda *args, **kwargs: 0)
+        dialog = HiveAddressDialog(["192.0.2.1"])
+        results = []
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause(0.2)
+            app.push_screen(dialog, results.append)
+            await pilot.pause()
+            await pilot.press(*"203.0.113.4")
+            dialog.proposed("198.51.100.7")
+            await pilot.pause()
+            self.assertEqual(dialog.query_one("#hive-address").value, "203.0.113.4")
+            await pilot.click("#hive-address-change")
+            await pilot.pause()
+        self.assertEqual(results, [{"address": "203.0.113.4", "nopass": False}])
 
     def hive_address_backend(self):
         """The Sensors page of a HIVE with one sensor whose place is known (host, login, HIVE address)."""
@@ -3616,8 +3660,17 @@ class SensorProbeTest(unittest.TestCase):
             handle.write(text)
         return path
 
-    def probe(self):
-        return sensor_probe.probe(self.home, os_release=self.os_release, hold=self.hold)
+    def probe(self, *, compose=False):
+        if compose:
+            return sensor_probe.probe(self.home, os_release=self.os_release, hold=self.hold)
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                ["docker", "compose"], 0, "tpotinit\nlogstash\n", "")):
+            return sensor_probe.probe(self.home, os_release=self.os_release, hold=self.hold)
+
+    def docker_stub(self, script):
+        path = self.write("bin/docker", "#!/bin/sh\n" + script)
+        os.chmod(path, 0o755)
+        return {"HOME": self.home, "PATH": os.path.dirname(path) + os.pathsep + os.environ.get("PATH", "")}
 
     def test_probe_reads_a_24041_sensor(self):
         self.assertEqual(self.probe(), {"version": "24.04.1", "os_id": "debian", "hold": False,
@@ -3687,17 +3740,63 @@ class SensorProbeTest(unittest.TestCase):
         os.remove(os.path.join(self.repo, ".env"))
         self.assertIsNone(self.probe()["hive_ip"])
 
+    @unittest.skipUnless(shutil.which("docker"), "needs docker compose")
     def test_probe_follows_tpot_docker_compose(self):
-        self.write(os.path.join("compose", "x.yml"), "services:\n  tpotinit:\n  fluentbit:\n")
-        self.write(".env", "TPOT_HIVE_IP=192.0.2.1\nTPOT_DOCKER_COMPOSE=./compose/x.yml\n")
-        self.assertEqual(self.probe()["services"], ["tpotinit", "fluentbit"])
+        self.write(os.path.join("compose", "x.yml"),
+                   'services:\n  tpotinit:\n    image: busybox\n  fluentbit:\n'
+                   '    image: "${SHIPPER_IMAGE:?missing}"\n    env_file: .env\n')
+        self.write(".env", "SHIPPER_IMAGE=busybox\nTPOT_HIVE_IP=192.0.2.1\nTPOT_DOCKER_COMPOSE=./compose/x.yml\n")
+        self.assertCountEqual(self.probe(compose=True)["services"], ["tpotinit", "fluentbit"])
         elsewhere = os.path.join(self.home, "elsewhere.yml")
         with open(elsewhere, "w", encoding="utf-8") as handle:
-            handle.write("services:\n  nginx:\n")
+            handle.write("services:\n  nginx:\n    image: busybox\n")
         self.write(".env", f'TPOT_DOCKER_COMPOSE: "{elsewhere}"\n')
-        self.assertEqual(self.probe()["services"], ["nginx"])
+        self.assertEqual(self.probe(compose=True)["services"], ["nginx"])
         self.write(".env", "TPOT_DOCKER_COMPOSE=./missing.yml\n")
-        self.assertEqual(self.probe()["services"], [])
+        with self.assertRaisesRegex(RuntimeError, "compose.*services"):
+            self.probe(compose=True)
+
+    @unittest.skipUnless(shutil.which("docker"), "needs docker compose")
+    def test_probe_does_not_treat_networks_or_volumes_as_shippers(self):
+        self.write("docker-compose.yml", "services:\n  tpotinit:\n    image: busybox\n"
+                   "networks:\n  fluentbit: {}\nvolumes:\n  logstash: {}\n")
+        result = self.probe(compose=True)
+        self.assertEqual(result["services"], ["tpotinit"])
+        self.assertEqual(sensors.check_kind(sensors.Probe(**result)), "none")
+
+    @unittest.skipUnless(shutil.which("docker"), "needs docker compose")
+    def test_probe_recognizes_quoted_services_at_other_indentation(self):
+        self.write("docker-compose.yml", 'services:\n    "fluentbit":\n        image: busybox\n')
+        self.assertEqual(self.probe(compose=True)["services"], ["fluentbit"])
+
+    @unittest.skipUnless(shutil.which("docker"), "needs docker compose")
+    def test_probe_refuses_invalid_compose_instead_of_reporting_no_shipper(self):
+        self.write("docker-compose.yml", "services:\n  fluentbit: [broken\n")
+        with self.assertRaisesRegex(RuntimeError, "compose.*services"):
+            self.probe(compose=True)
+
+    def test_probe_reports_missing_docker_and_a_bounded_compose_timeout(self):
+        for error in (FileNotFoundError("no docker"), subprocess.TimeoutExpired("docker", 10)):
+            def run(_command, **kwargs):
+                self.assertGreater(kwargs["timeout"], 0)
+                self.assertLess(kwargs["timeout"], sensors.PROBE_TIMEOUT)
+                raise error
+
+            with self.subTest(error=error), mock.patch.object(subprocess, "run", side_effect=run), \
+                    self.assertRaisesRegex(RuntimeError, "compose.*services"):
+                self.probe(compose=True)
+
+    def test_compose_failure_reaches_the_hive_without_exposing_config_values(self):
+        env = self.docker_stub("echo 'invalid value: private-config-value' >&2\nexit 17\n")
+
+        def local_ssh(_command, **kwargs):
+            return subprocess.run([sys.executable, "-"], cwd=self.home, env=env, **kwargs)
+
+        with self.assertRaises(sensors.SensorsError) as error:
+            sensors.probe_sensor(sensors.Sensor("s1", host="192.0.2.10", ssh_user="tester"), run=local_ssh)
+        self.assertIn("compose", str(error.exception))
+        self.assertIn("17", str(error.exception))
+        self.assertNotIn("private-config-value", str(error.exception))
 
     def test_probe_sees_a_held_update_lock_and_creates_none(self):
         lock = os.path.join(self.home, ".local", "share", "tpotce", "update.lock")
@@ -3740,7 +3839,7 @@ class SensorProbeTest(unittest.TestCase):
         with open(sensor_probe.__file__, encoding="utf-8") as handle:
             source = handle.read()
         done = subprocess.run([sys.executable, "-"], input=source, capture_output=True, text=True, timeout=60,
-                              cwd=self.home, env={"HOME": self.home, "PATH": os.environ.get("PATH", "")})
+                              cwd=self.home, env=self.docker_stub("printf 'tpotinit\\nlogstash\\n'\n"))
         self.assertEqual(done.returncode, 0, done.stderr)
         answer = json.loads(done.stdout)
         self.assertEqual(set(answer), {"version", "os_id", "hold", "update_locked", "hive_ip", "services", "role"})
@@ -3781,6 +3880,99 @@ class SensorProbeTest(unittest.TestCase):
                 sensors.probe_sensor(sensor, run=answering(result))
         with self.assertRaisesRegex(sensors.SensorsError, "Connection refused"):
             sensors.probe_sensor(sensor, run=answering(subprocess.CompletedProcess([], 255, "", refused)))
+
+    def signal_probe(self, protected, *, timeout=False):
+        """Only SSH is replaced; real subprocesses receive terminal-style group signals."""
+        ready_read, ready_write = os.pipe()
+        continue_read, continue_write = os.pipe()
+        program = r"""
+import json, os, subprocess, sys
+from tpotctl import bootstrap, sensors
+ready, proceed = map(int, sys.argv[1:3])
+protected, timeout = sys.argv[3] == "yes", sys.argv[4] == "yes"
+sensor = sensors.Sensor("s1", host="192.0.2.10", ssh_user="tester")
+worker = '''
+import json, os, sys
+ready, proceed = map(int, sys.argv[1:])
+os.write(ready, (str(os.getpid()) + "\\n").encode())
+os.read(proceed, 1)
+print(json.dumps(dict(version="24.04.1", os_id="debian", hold=False,
+    update_locked=False, hive_ip="192.0.2.55", services=["logstash"], role="SENSOR")))
+'''
+def run(_command, **kwargs):
+    return subprocess.run([sys.executable, "-c", worker, str(ready), str(proceed)],
+        pass_fds=(ready, proceed), **kwargs)
+def interrupt(_signum, _frame):
+    os.write(ready, b"interrupt\n")
+if timeout:
+    protected = True
+    sensors.PROBE_TIMEOUT = 0.3
+try:
+    if protected:
+        with bootstrap.sigint_to(interrupt):
+            result = sensors.probe_sensor(sensor, run=run, protected=True)
+    else:
+        result = sensors.probe_sensor(sensor, run=run)
+    print(result.hive_ip)
+except KeyboardInterrupt:
+    sys.exit(130)
+except sensors.SensorsError as error:
+    print(error)
+    sys.exit(1)
+"""
+        child = None
+        proc = subprocess.Popen(
+            [sys.executable, "-c", program, str(ready_write), str(continue_read),
+             "yes" if protected else "no", "yes" if timeout else "no"],
+            cwd=REPO_DIR, pass_fds=(ready_write, continue_read), start_new_session=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        os.close(ready_write)
+        os.close(continue_read)
+        try:
+            with os.fdopen(ready_read, "rb", buffering=0) as ready:
+                self.assertTrue(select.select([ready], [], [], 10)[0], "probe did not start")
+                first = ready.readline()
+                if not first:
+                    stdout, stderr = proc.communicate(timeout=10)
+                    self.fail(f"probe exited before starting SSH: {stdout}{stderr}")
+                child = int(first)
+                if not timeout:
+                    for _ in range(2 if protected else 1):
+                        os.killpg(proc.pid, signal.SIGINT)
+                        if protected:
+                            self.assertTrue(select.select([ready], [], [], 10)[0], "missing signal acknowledgement")
+                            self.assertEqual(ready.readline(), b"interrupt\n")
+                    if protected:
+                        os.write(continue_write, b"x")
+                stdout, stderr = proc.communicate(timeout=10)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child, 0)
+            child = None
+            return proc.returncode, stdout, stderr
+        finally:
+            os.close(continue_write)
+            if child is not None:
+                try:
+                    os.kill(child, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate()
+
+    def test_protected_readback_survives_repeated_group_interrupts(self):
+        code, stdout, stderr = self.signal_probe(True)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stdout.strip(), "192.0.2.55")
+
+    def test_normal_probe_remains_interruptible(self):
+        code, _stdout, stderr = self.signal_probe(False)
+        self.assertEqual(code, 130, stderr)
+
+    def test_protected_readback_timeout_reaps_the_probe(self):
+        code, stdout, stderr = self.signal_probe(True, timeout=True)
+        self.assertEqual(code, 1, stderr)
+        self.assertIn("no answer within", stdout)
 
     def test_probe_sensor_cleans_what_the_sensor_says(self):
         sensor = sensors.Sensor("s1", host="192.0.2.10", ssh_user="tsec", ssh_port=64295)
@@ -4023,7 +4215,9 @@ class SensorHivePlayTest(unittest.TestCase):
                 with open(env_file, encoding="utf-8") as handle:
                     self.assertEqual(handle.read(), after)
                 self.assertEqual(stat.S_IMODE(os.stat(env_file).st_mode), 0o640)
-                self.assertEqual(sensor_probe.probe(home)["hive_ip"], new)
+                with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                        ["docker", "compose"], 0, "tpotinit\nlogstash\n", "")):
+                    self.assertEqual(sensor_probe.probe(home)["hive_ip"], new)
 
 
 class FakeClock:
@@ -4100,10 +4294,12 @@ class HiveAddressCliTest(unittest.TestCase):
             seen.ssh.append(host)
             return (ssh or {}).get(host, "ok")
 
-        def probe_sensor(sensor, run=None):
+        def probe_sensor(sensor, run=None, *, protected=False):
             seen.probes.append(sensor.name)
             answers = probes.setdefault(sensor.name, [probe(), probe(hive_ip=self.NEW)])
             answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            if callable(answer):
+                answer = answer()
             if isinstance(answer, BaseException):
                 raise answer
             return answer
@@ -4400,6 +4596,81 @@ class HiveAddressCliTest(unittest.TestCase):
         self.assertEqual(seen.beats, 1)                             # no wait after a cancelled play
         self.assertIn(f"s1 keeps TPOT_HIVE_IP={self.OLD}", text)
         self.assertEqual(self.registry().get("s1").hive_address, self.OLD)
+
+    def test_registry_failure_still_reports_and_reads_every_sensor(self):
+        update = self.Registry.update
+
+        def save(registry, name, **values):
+            if name == "s1":
+                raise sensors.SensorsError("registry is not writable")
+            return update(registry, name, **values)
+
+        beats = [({}, {}), ({name: sensors.Heartbeat(received_at=1005.0, started_at="B")
+                            for name in ("s1", "s2")}, {})]
+        with mock.patch.object(self.Registry, "update", autospec=True, side_effect=save):
+            code, text, seen = self.hive(self.NEW, "s1", "s2", "-y", beats=beats)
+        self.assertEqual(code, 1, text)
+        self.assertEqual(seen.probes, ["s1", "s2", "s1", "s2"])
+        self.assertEqual(self.registry().get("s1").hive_address, self.OLD)
+        self.assertEqual(self.registry().get("s2").hive_address, self.NEW)
+        self.assertIn("registry is not writable", text)
+        self.assertIn(f"s1 sends to {self.NEW}", text)
+        self.assertIn(f"s2 sends to {self.NEW}", text)
+        self.assertIn(f"tpot sensors set s1 --hive-address {self.NEW}", text)
+        self.assertIn("Back to the old address", text)
+
+    def test_interrupt_of_successful_play_stops_certificate_fanout(self):
+        wait = Child.wait
+        interrupted = []
+
+        def interrupt(child, *args, **kwargs):
+            if not interrupted:
+                interrupted.append(True)
+                os.kill(os.getpid(), signal.SIGINT)
+            return wait(child, *args, **kwargs)
+
+        with mock.patch.object(Child, "wait", interrupt):
+            code, text, seen = self.hive(self.NEW, "s1", "-y", info=cert([f"IP:{self.OLD}"]))
+        self.assertEqual(code, 130, text)
+        self.assertNotIn("copy", [event[0] for event in seen.events])
+        self.assertEqual(seen.probes.count("s1"), 2)
+        self.assertEqual(self.registry().get("s1").hive_address, self.NEW)
+
+    def test_interrupt_during_readback_finishes_report_and_exits_130(self):
+        def interrupt():
+            os.kill(os.getpid(), signal.SIGINT)
+            os.kill(os.getpid(), signal.SIGINT)
+            return probe(hive_ip=self.NEW)
+
+        before = signal.getsignal(signal.SIGINT)
+        beats = [({}, {}), ({name: sensors.Heartbeat(received_at=1005.0, started_at="B")
+                            for name in ("s1", "s2")}, {})]
+        code, text, seen = self.hive(self.NEW, "s1", "s2", "-y", beats=beats,
+                                     probes={"s1": [probe(), interrupt]})
+        self.assertEqual(code, 130, text)
+        self.assertEqual(seen.probes, ["s1", "s2", "s1", "s2"])
+        self.assertEqual(self.registry().get("s2").hive_address, self.NEW)
+        self.assertIn("Back to the old address", text)
+        self.assertEqual(signal.getsignal(signal.SIGINT), before)
+
+    def test_interrupt_during_report_finishes_every_sensor(self):
+        from tpotctl import cli
+        ok = cli.say.ok
+
+        def interrupt(text, *args, **kwargs):
+            if text.startswith("s1 sends"):
+                os.kill(os.getpid(), signal.SIGINT)
+                os.kill(os.getpid(), signal.SIGINT)
+            return ok(text, *args, **kwargs)
+
+        beats = [({}, {}), ({name: sensors.Heartbeat(received_at=1005.0, started_at="B")
+                            for name in ("s1", "s2")}, {})]
+        with mock.patch.object(cli.say, "ok", interrupt):
+            code, text, _seen = self.hive(self.NEW, "s1", "s2", "-y", beats=beats)
+        self.assertEqual(code, 130, text)
+        self.assertIn(f"s1 sends to {self.NEW}", text)
+        self.assertIn(f"s2 sends to {self.NEW}", text)
+        self.assertIn("Back to the old address", text)
 
     def test_set_help_points_to_hive_address(self):
         code, text = self.run_cli("sensors", "set", "-h")

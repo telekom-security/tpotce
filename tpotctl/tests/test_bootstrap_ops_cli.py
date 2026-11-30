@@ -56,6 +56,15 @@ class Child:
     def kill(self):
         self.returncode = self.returncode if self.returncode is not None else -9
 
+    def communicate(self, _input=None, timeout=None):
+        if self.args != ["systemctl", "show", "tpot", "--property=ActiveState", "--property=ConditionResult"]:
+            raise AssertionError(f"unexpected captured command: {self.args}")
+        self.returncode = 0
+        return "ActiveState=active\nConditionResult=yes\n", ""
+
+    def poll(self):
+        return self.returncode
+
     def __enter__(self):            # subprocess.call and run use it so
         return self
 
@@ -714,6 +723,96 @@ class UpdatePlatformTest(unittest.TestCase):
             self.assertEqual(ops.migration_hold(repo, guard), "held")
 
 
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can search every folder")
+    def test_an_unsearchable_guard_parent_is_unknown_not_absent(self):
+        parent = self.write("private/90-tpot-migration.conf", "")
+        folder = os.path.dirname(parent)
+        os.chmod(folder, 0o600)
+        self.addCleanup(os.chmod, folder, 0o700)
+        self.assertEqual(ops.migration_hold(self.root, parent), "unknown")
+        self.assertEqual(ops.migration_hold(self.root, os.path.join(folder, "absent.conf")), "unknown")
+
+
+class MigrationServiceTest(unittest.TestCase):
+    def setUp(self):
+        from tpotctl import sensor_probe
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.guard = os.path.join(self.folder.name, "hold.conf")
+        for patch in (mock.patch.object(sensor_probe, "HOLD", self.guard),
+                      mock.patch.object(ops, "linux_host", return_value=True),
+                      mock.patch.object(cli.os, "geteuid", return_value=1000, create=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_held_start_and_restart_name_the_migration_without_starting(self):
+        with open(self.guard, "w", encoding="utf-8"):
+            pass
+        for action in ("start", "restart"):
+            with self.subTest(action=action):
+                output = io.StringIO()
+                with mock.patch.object(cli, "call") as call, mock.patch("sys.stderr", output):
+                    self.assertEqual(cli.main([action]), 1)
+                self.assertEqual(call.call_args_list, [])
+                self.assertIn("migration", output.getvalue())
+                self.assertIn("resume-source", output.getvalue())
+                self.assertIn("install.sh --migration", output.getvalue())
+
+    def test_stop_stays_available_under_a_guard(self):
+        with open(self.guard, "w", encoding="utf-8"):
+            pass
+        with mock.patch.object(cli, "call", return_value=0) as call:
+            self.assertEqual(cli.main(["stop"]), 0)
+        self.assertEqual(call.call_args.args[0], ["sudo", "systemctl", "stop", "tpot"])
+
+    def test_unknown_guard_requires_successful_action_check(self):
+        calls = []
+
+        def call(command):
+            calls.append(command)
+            return 1 if "--check-migration-hold" in command else 0
+
+        with mock.patch.object(ops, "migration_hold", return_value="unknown"), \
+                mock.patch.object(cli, "call", side_effect=call):
+            self.assertEqual(cli.main(["start"]), 1)
+        self.assertEqual(calls, [[os.path.join(cli.REPO_DIR, "update.sh"), "--check-migration-hold"]])
+
+    def test_a_guard_appearing_during_start_is_not_reported_as_success(self):
+        def start(command):
+            with open(self.guard, "w", encoding="utf-8"):
+                pass
+            return 0
+
+        output = io.StringIO()
+        with mock.patch.object(cli, "call", side_effect=start), mock.patch("sys.stderr", output):
+            self.assertEqual(cli.main(["start"]), 1)
+        self.assertIn("migration", output.getvalue())
+
+    def test_inactive_or_skipped_systemd_start_fails(self):
+        output = io.StringIO()
+        with mock.patch.object(cli, "call", return_value=0), mock.patch("sys.stderr", output), \
+                mock.patch.object(ops, "service_start_problem",
+                                  return_value="T-Pot did not start: ConditionResult=no.", create=True):
+            self.assertEqual(cli.main(["start"]), 1)
+        self.assertIn("ConditionResult=no", output.getvalue())
+
+    def test_start_result_requires_active_and_satisfied_conditions(self):
+        for code, output, clear in (
+                (0, "ActiveState=active\nConditionResult=yes\n", True),
+                (0, "ActiveState=inactive\nConditionResult=no\n", False),
+                (0, "ActiveState=active\nConditionResult=no\n", False),
+                (0, "", False),
+                (1, "", False)):
+            with self.subTest(code=code, output=output):
+                def run(command, **kwargs):
+                    self.assertIn("show", command)
+                    return subprocess.CompletedProcess(command, code, output, "bus unavailable" if code else "")
+                problem = ops.service_start_problem(run=run)
+                self.assertEqual(not problem, clear)
+                if code:
+                    self.assertIn("bus unavailable", problem)
+
+
 class CliTest(unittest.TestCase):
 
     def setUp(self):
@@ -791,7 +890,8 @@ class CliTest(unittest.TestCase):
         popen, children = fake_popen(0)
         with mock.patch("subprocess.Popen", side_effect=popen):
             self.assertEqual(cli.main(["restart"]), 0)
-        self.assertEqual([c.args for c in children], [["sudo", "systemctl", "restart", "tpot"]])
+        self.assertEqual([c.args for c in children if c.args[0] == "sudo"],
+                         [["sudo", "systemctl", "restart", "tpot"]])
 
     def test_ctrl_c_during_a_child_is_cancelled_with_130(self):
         """The child gets the ^C as well and ends; the T-Pot Manager waits for it, then says so."""

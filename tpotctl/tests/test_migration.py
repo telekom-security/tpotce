@@ -755,6 +755,23 @@ class MigrationImportTest(ImportFixture, unittest.TestCase):
         self.assertFalse((self.state / "pending.json").exists())
         self.assertFalse((self.state / "prepared").exists())
 
+    def test_finish_preserves_unexpected_state_before_removing_the_package(self):
+        self.stage()
+        foreign = self.state / "keep-me"
+        foreign.write_text("not a migration work file")
+        with self.assertRaisesRegex(migration.MigrationError, "unexpected"):
+            migration_import.finish_import(str(self.state))
+        self.assertEqual(foreign.read_text(), "not a migration work file")
+        self.assertTrue((self.state / migration_import.PACKAGE_NAME).exists())
+        self.assertTrue((self.state / migration_import.PENDING_NAME).exists())
+
+    def test_finish_reports_a_failed_stage_directory_removal(self):
+        self.stage()
+        with mock.patch.object(migration_import.os, "rmdir", side_effect=PermissionError("stage removal denied")), \
+                self.assertRaisesRegex(migration.MigrationError, "stage removal denied"):
+            migration_import.finish_import(str(self.state))
+        self.assertTrue(self.state.is_dir())
+
     def test_pending_import_allows_retry_after_tpot_service_is_installed(self):
         self.stage()
         (self.target / "compose" / "customizer.py").write_text("", encoding="utf-8")
