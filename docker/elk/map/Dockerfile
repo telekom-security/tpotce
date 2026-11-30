@@ -18,7 +18,7 @@ RUN apk --no-cache -U upgrade && \
 # Install from GitHub and setup
     mkdir -p /opt && \
     cd /opt/ && \
-    git clone https://github.com/telekom-security/t-pot-attack-map -b 4.0.0 && \
+    git clone https://github.com/telekom-security/t-pot-attack-map -b next && \
     cd t-pot-attack-map && \
     mv DataServer.py DataServer_v2.py && \
 #

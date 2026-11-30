@@ -1321,6 +1321,8 @@ The T-Pot Kibana image disables telemetry (`telemetry.optIn: false`) and its *He
 ## Attack Map
 On the T-Pot Landing Page just click on `Attack Map` and you will be forwarded to the Attack Map. Since the Attack Map utilizes web sockets you may need to re-enter the `<WEB_USER>` credentials.
 
+The `map` image builds from the upstream [`next` branch](https://github.com/telekom-security/t-pot-attack-map/tree/next), without a commit pin. Rebuild the image without Docker's build cache to pick up newer commits on that branch.
+
 ![AttackMap](doc/attackmap.png)
 <br><br>
 
