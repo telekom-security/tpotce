@@ -99,6 +99,18 @@ class PageTest(unittest.TestCase):
     def setUp(self):
         self.page = read(PAGE)
 
+    def test_header_mark_is_local_and_separate_from_the_honey_effect(self):
+        header = self.page.split("<header", 1)[1].split("</header>", 1)[0]
+        mark = re.search(r'<img\b[^>]*\balt="Telekom"[^>]*>', header)
+        self.assertIsNotNone(mark, "missing Telekom mark in the header")
+        src = re.search(r'src="(assets/img/[^"]+)"', mark[0])
+        self.assertIsNotNone(src)
+        self.assertTrue((HTML / src[1]).is_file())
+        for link in re.findall(r"<a\b[^>]*>.*?</a>", header, re.S):
+            self.assertNotIn(mark[0], link)
+        images = re.findall(r'<img\b[^>]*\bclass="([^"]*)"[^>]*src="([^"]+)"[^>]*>', self.page)
+        self.assertEqual([src for classes, src in images if "logo" in classes.split()], ["assets/img/logo.webp"])
+
     def test_every_script_and_stylesheet_is_checked_by_its_hash(self):
         refs = re.findall(r'<(?:script|link)\b[^>]*?(?:src|href)="(assets/(?:js|css)/[^"]+)"[^>]*>', self.page)
         self.assertEqual(sorted(refs), sorted(["assets/css/tpot.css"] + ["assets/js/" + p.name for p in JS]))

@@ -38,6 +38,7 @@
 
   --hex: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
   --gutter: clamp(16px, 4vw, 56px);
+  --hit: 40px;
   --display: "Russo One", "Atkinson Hyperlegible Next", sans-serif;
   --text: "Atkinson Hyperlegible Next", system-ui, sans-serif;
 
@@ -111,7 +112,7 @@ main {
 .top {
   z-index: 30;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 14rem;
+  grid-template-columns: auto minmax(0, 1fr) auto 14rem;
   align-items: center;
   gap: 12px 28px;
   min-height: 80px;
@@ -120,9 +121,17 @@ main {
   margin: 0 auto;
 }
 
+.telekom {
+  display: block;
+  width: auto;
+  height: 32px;
+}
+
 .brand {
   display: flex;
+  justify-content: center;
   align-items: baseline;
+  white-space: nowrap;
   margin: 0;
   font-family: var(--display);
   font-weight: 400;
@@ -144,8 +153,8 @@ main {
   align-self: center;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: var(--hit);
+  height: var(--hit);
   margin-left: 8px;
   border-radius: 6px;
   color: var(--mist);
@@ -194,10 +203,10 @@ main {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
+  height: var(--hit);
   padding: 0 12px 0 14px;
   border: 1px solid var(--petrol);
-  border-radius: 20px;
+  border-radius: 999px;
   background: var(--ink);
   color: var(--glass);
   font-family: var(--text);
@@ -290,11 +299,14 @@ main {
   cursor: pointer;
 }
 
-[role="menuitemradio"]:hover,
-[role="menuitemradio"]:focus-visible {
+[role="menuitemradio"]:hover {
   background: var(--comb);
-  outline: none;
   box-shadow: inset 0 0 0 1px var(--wax);
+}
+
+[role="menuitemradio"]:focus-visible {
+  position: relative;
+  background: var(--comb);
 }
 
 [role="menuitemradio"] .glyph {
@@ -1125,9 +1137,14 @@ main {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 940px) {
   .top {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 12px;
+  }
+
+  .brand {
+    justify-content: flex-start;
   }
 
   .menus {
@@ -1138,12 +1155,15 @@ main {
 
   .menu {
     position: static;
-    flex: 1;
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
-  .menu-button {
+  #range-button,
+  #effect-button {
     width: 100%;
-    justify-content: space-between;
+    gap: 6px;
+    padding: 0 10px;
   }
 
   .menu-panel {
@@ -1151,6 +1171,14 @@ main {
     right: 0;
     min-width: 0;
   }
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+  :root { --hit: 44px; }
+}
+
+@media (max-width: 767px) {
+  .telekom { height: 28px; }
 
   .facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1164,8 +1192,21 @@ main {
     display: none;
   }
 
+  .cell .tool {
+    font-size: max(14px, calc(var(--h) * 0.085));
+    line-height: 1.15;
+  }
+
+  .cell-in {
+    padding-inline: 8%;
+  }
+
   .series {
     grid-template-columns: minmax(5rem, 7rem) minmax(0, 1fr) 4.5rem;
+  }
+
+  @media (max-width: 400px) {
+    .brand .version { display: none; }
   }
 
   .series .peak {

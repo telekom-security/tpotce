@@ -9,7 +9,7 @@
     <link rel="icon" href="assets/icons/favicon.png" type="image/png">
     <!-- No inline code: the CSP of tpotweb.conf allows only these files. Integrity of a changed file:
          openssl dgst -sha384 -binary FILE | openssl base64 -A (tpotctl/tests/test_landing.py checks it) -->
-    <link rel="stylesheet" href="assets/css/tpot.css" integrity="sha384-+DBbVo275SG+1yTzY+vYBjVtI8xHugjB6ZloMwKORq3V9Ki95+FB1Hs04ZawBb7l" crossorigin="anonymous">
+    <link rel="stylesheet" href="assets/css/tpot.css" integrity="sha384-Z15mfRg3bojepocatU2vpOpTwe3TmObmjYR42ebgYJkLezVXCWbZlDfqhd/wYqQw" crossorigin="anonymous">
     <script src="assets/js/hexgrid.js" defer integrity="sha384-sA0GgVlaw99VMpyL8tH+dItlcAeVQSBv1zA2MbJQoxYaZalM8fzN5PffZ6YyZTFQ" crossorigin="anonymous"></script>
     <script src="assets/js/effect-comb.js" defer integrity="sha384-A+HK/dJIMZpO7IbaHQeDJMjI27jtMzivrxy5gGpyhOlUxzze7QHhOPspX1oO+7ft" crossorigin="anonymous"></script>
     <script src="assets/js/effect-honey.js" defer integrity="sha384-x6dCpUy02uo1D1AH3fATVj7VVqigbHt/PbitdQ+4X79KRRn9gEydUXv614VFngEc" crossorigin="anonymous"></script>
@@ -25,6 +25,7 @@
 <canvas id="backdrop" aria-hidden="true"></canvas>
 
 <header class="top">
+    <img class="telekom" src="assets/img/telekom-logo-magenta.svg" alt="Telekom" width="32" height="38">
     <h1 class="brand">T-Pot<span class="version">24.04.2</span><a class="readme" href="https://github.com/telekom-security/tpotce/blob/master/README.md" target="_blank" rel="noopener noreferrer" title="T-Pot readme" aria-label="T-Pot readme"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2.5C2 2.2 2.2 2 2.5 2H6c.9 0 1.6.4 2 1 .4-.6 1.1-1 2-1h3.5c.3 0 .5.2.5.5v10c0 .3-.2.5-.5.5H10c-.8 0-1.5.4-1.5 1h-1C7.5 13.4 6.8 13 6 13H2.5c-.3 0-.5-.2-.5-.5zM7.4 4.5C7.4 3.7 6.8 3 6 3H3v9h3c.5 0 1 .1 1.4.4zm1.2 7.9c.4-.3.9-.4 1.4-.4h3V3h-3c-.8 0-1.4.7-1.4 1.5z"/></svg></a></h1>
     <div class="menus">
         <div class="menu" id="range-menu">
@@ -113,7 +114,7 @@
             <a class="cell ext at-w" href="https://sicherheitstacho.eu/" target="_blank" rel="noopener noreferrer">
                 <span class="cell-in">
                     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 17a9 9 0 1 1 17 0M12 13l4-5"/><circle cx="12" cy="14" r="1.6"/></svg>
-                    <span class="tool">SecurityMeter</span>
+                    <span class="tool">Security<wbr>Meter</span>
                     <span class="what">Attacks on the honeypots of Deutsche Telekom</span>
                     <svg class="away" viewBox="0 0 12 12" aria-hidden="true"><path d="M5 2H2v8h8V7M7 1.5h3.5V5M10.5 1.5L5.5 6.5"/></svg>
                 </span>
