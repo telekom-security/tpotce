@@ -9,18 +9,20 @@
     <link rel="icon" href="assets/icons/favicon.png" type="image/png">
     <!-- No inline code: the CSP of tpotweb.conf allows only these files. Integrity of a changed file:
          openssl dgst -sha384 -binary FILE | openssl base64 -A (tpotctl/tests/test_landing.py checks it) -->
-    <link rel="stylesheet" href="assets/css/tpot.css" integrity="sha384-Z15mfRg3bojepocatU2vpOpTwe3TmObmjYR42ebgYJkLezVXCWbZlDfqhd/wYqQw" crossorigin="anonymous">
-    <script src="assets/js/hexgrid.js" defer integrity="sha384-sA0GgVlaw99VMpyL8tH+dItlcAeVQSBv1zA2MbJQoxYaZalM8fzN5PffZ6YyZTFQ" crossorigin="anonymous"></script>
-    <script src="assets/js/effect-comb.js" defer integrity="sha384-A+HK/dJIMZpO7IbaHQeDJMjI27jtMzivrxy5gGpyhOlUxzze7QHhOPspX1oO+7ft" crossorigin="anonymous"></script>
-    <script src="assets/js/effect-honey.js" defer integrity="sha384-x6dCpUy02uo1D1AH3fATVj7VVqigbHt/PbitdQ+4X79KRRn9gEydUXv614VFngEc" crossorigin="anonymous"></script>
-    <script src="assets/js/effect-net.js" defer integrity="sha384-HFjoSqFEC/4mO5mggzd0KjFRCOoY6F+aHXqcfmDjpy3Ji77kd8SD9I6EEAHWqZYO" crossorigin="anonymous"></script>
+    <link rel="stylesheet" href="assets/css/tpot.css" integrity="sha384-QAC0WN2Ys1ZghVyMoki1m5ehsibPGm7cMXehMWXYHVXzwG5Bk3hnYjl+jqpRbVr6" crossorigin="anonymous">
+    <script src="assets/js/hexgrid.js" defer integrity="sha384-uA4al0lRcKQ3QZSNZpJCdB6pf89y2ndWlCtL3H6EmXBFpImNy/YdJLf1uqhpHK1o" crossorigin="anonymous"></script>
+    <script src="assets/js/effect-comb.js" defer integrity="sha384-ooCc/DdkGk4ILHT438o07/JAVkjeahk6uFkLcoRltq+VLWo/7gcj7MrvyBfcWtpy" crossorigin="anonymous"></script>
+    <script src="assets/js/honey-model.js" defer integrity="sha384-LK1qBFiO8Moa1SIlABzx5YkUjqbgdiIPq9Zrc8CKsHnPdC9Z6xSy6D5QokeOcM5i" crossorigin="anonymous"></script>
+    <script src="assets/js/honey-renderer.js" defer integrity="sha384-yZxAY6HGHHTU4HJD2X10VbY6X77B0POSc3N+LLrsrtI8rDeT8y+dq2R0ptBfhVbv" crossorigin="anonymous"></script>
+    <script src="assets/js/effect-honey.js" defer integrity="sha384-RAfou+uL7NCmFt0SZzAnOcsTZwbq0H9fIwsXzWeVa9iJPmVVsMLiutxH6D6+CWEE" crossorigin="anonymous"></script>
+    <script src="assets/js/effect-net.js" defer integrity="sha384-efV8anAbSy7+zIUVHNo1MYV7t0G4c7HXvcoB+yKalwSgYFnjiClmTQpDUBlOHECY" crossorigin="anonymous"></script>
     <script src="assets/js/menu.js" defer integrity="sha384-OLdIijSpiwH/FJcTfwXLV2YPfYAYUOU+oU3tR7qcVoRrTjCSQAbw9b3LvFZx0IXD" crossorigin="anonymous"></script>
-    <script src="assets/js/pulse.js" defer integrity="sha384-wBlhKAIfmO95CL4EpBZ3ABWDaklFo0/4ycRehpj071lF/9/YXPBd2+N5tSXCaWCU" crossorigin="anonymous"></script>
+    <script src="assets/js/pulse.js" defer integrity="sha384-DUf7HdHJ2wffYLo5wTznLVjD3dKNKSHO8B6GpjSodZirlW0LJNyaZ1UF8cylLeV4" crossorigin="anonymous"></script>
     <script src="assets/js/graph.js" defer integrity="sha384-NhsGJ29kZO1/QD0Ynh2V7RJuha9PTka682sUsbGBOubnW76uY/ey1Zr3j87FM01U" crossorigin="anonymous"></script>
     <script src="assets/js/view.js" defer integrity="sha384-wn1MFgNUT2gfvPSMBSsRZFSlXeKGyNn8lvccGlkBC/26wl78elOhvVx9eoKwpCS4" crossorigin="anonymous"></script>
-    <script src="assets/js/app.js" defer integrity="sha384-B1nOthjKMZmrlnFYPhGIdeRykKZUkM8Ew8OD1b4xtUtLFQVMtRdqayRMhlqI4qnN" crossorigin="anonymous"></script>
+    <script src="assets/js/app.js" defer integrity="sha384-i2SfQCF1hye/Mk/Jr4rMvNhWMjL+iTZHmRscV0p4WpQHZ0mZRj85Pce3/gvtuSdf" crossorigin="anonymous"></script>
 </head>
-<body class="effect-comb">
+<body class="effect-honey">
 
 <canvas id="backdrop" aria-hidden="true"></canvas>
 
@@ -42,12 +44,12 @@
         </div>
         <div class="menu" id="effect-menu">
             <button type="button" class="menu-button" id="effect-button" aria-haspopup="menu" aria-expanded="false" aria-controls="effect-list" title="Background effect">
-                <svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M7 1l1.4 4.6L13 7l-4.6 1.4L7 13 5.6 8.4 1 7l4.6-1.4zM13 10l.7 1.8L15.5 12.5l-1.8.7L13 15l-.7-1.8-1.8-.7 1.8-.7z"/></svg><span class="menu-label">Comb</span><svg class="chevron" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>
+                <svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M7 1l1.4 4.6L13 7l-4.6 1.4L7 13 5.6 8.4 1 7l4.6-1.4zM13 10l.7 1.8L15.5 12.5l-1.8.7L13 15l-.7-1.8-1.8-.7 1.8-.7z"/></svg><span class="menu-label">Honey</span><svg class="chevron" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>
             </button>
             <div class="menu-panel" id="effect-list">
                 <ul role="menu" aria-labelledby="effect-button">
-                    <li role="none"><button type="button" role="menuitemradio" data-value="comb" aria-checked="true"><svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4.5 1l3 1.75v3.5L4.5 8l-3-1.75v-3.5zM11.5 1l3 1.75v3.5L11.5 8l-3-1.75v-3.5zM8 8.5l3 1.75v3.5L8 15.5l-3-1.75v-3.5z"/></svg><span class="item-name">Comb</span><span class="item-note">a cell lights up for every attack</span><svg class="check" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></button></li>
-                    <li role="none"><button type="button" role="menuitemradio" data-value="honey" aria-checked="false"><svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1c0 0-5 5.6-5 9a5 5 0 0 0 10 0c0-3.4-5-9-5-9z"/></svg><span class="item-name">Honey</span><span class="item-note">a drop falls into the pot for every attack</span><svg class="check" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></button></li>
+                    <li role="none"><button type="button" role="menuitemradio" data-value="honey" aria-checked="true"><svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1c0 0-5 5.6-5 9a5 5 0 0 0 10 0c0-3.4-5-9-5-9z"/></svg><span class="item-name">Honey</span><span class="item-note">Honey follows current activity; bursts are grouped.</span><svg class="check" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></button></li>
+                    <li role="none"><button type="button" role="menuitemradio" data-value="comb" aria-checked="false"><svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4.5 1l3 1.75v3.5L4.5 8l-3-1.75v-3.5zM11.5 1l3 1.75v3.5L11.5 8l-3-1.75v-3.5zM8 8.5l3 1.75v3.5L8 15.5l-3-1.75v-3.5z"/></svg><span class="item-name">Comb</span><span class="item-note">a cell lights up for every attack</span><svg class="check" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></button></li>
                     <li role="none"><button type="button" role="menuitemradio" data-value="net" aria-checked="false"><svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.2 4.4l4.6-2 .4 1-4.6 2zM8.6 2.6l4.2 3-.6.8-4.2-3zM12 6l-.8 5.6-1-.2.8-5.6zM10.6 12.4l-5.2 1.4-.2-1 5.2-1.4zM4.6 12.6L2.4 5.8l1-.4 2.2 6.8z"/><circle cx="3" cy="5" r="2"/><circle cx="8" cy="2.5" r="2"/><circle cx="12.8" cy="6" r="2"/><circle cx="11" cy="12" r="2"/><circle cx="5" cy="13.4" r="2"/></svg><span class="item-name">Network</span><span class="item-note">a node flashes for every attack</span><svg class="check" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg></button></li>
                 </ul>
             </div>
@@ -120,7 +122,16 @@
                 </span>
             </a>
             <img class="logo" src="assets/img/logo.webp" alt="T-Pot logo" width="777" height="900">
-            <canvas id="honey" class="honey" aria-hidden="true"></canvas>
+            <canvas id="honey-scene" class="honey-scene" aria-hidden="true"></canvas>
+            <img id="honey-still" class="honey-still-static" src="assets/img/tpot-honey-still.svg" alt="">
+            <div class="honey-still-dynamic" aria-hidden="true">
+                <img data-honey-base alt="">
+                <svg viewBox="0 0 1057.3408 1220.0457">
+                    <defs><clipPath id="honey-fill-clip"><path id="honey-glass-boundary"></path></clipPath></defs>
+                    <path id="honey-surface" clip-path="url(#honey-fill-clip)" fill="#c98212"></path>
+                </svg>
+                <img data-honey-front alt="">
+            </div>
             <a class="cell ext at-e" href="https://github.com/telekom-security/tpotce/" target="_blank" rel="noopener noreferrer">
                 <span class="cell-in">
                     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>
@@ -144,6 +155,7 @@
                 </span>
             </a>
         </div>
+        <p id="honey-notice" role="status"></p>
     </nav>
 
     <div class="side">

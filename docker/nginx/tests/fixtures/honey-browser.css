@@ -1,0 +1,53 @@
+.stage {
+  display: grid;
+  place-items: center;
+  min-height: 700px;
+}
+
+.honey-scene,
+.honey-still-static,
+.honey-still-dynamic {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.honey-still-static,
+.honey-still-dynamic {
+  display: none;
+}
+
+.honey-fallback .honey-still-static {
+  display: block;
+}
+
+.honey-fallback.honey-data-ready .honey-still-static {
+  display: none;
+}
+
+.honey-fallback.honey-data-ready .honey-still-dynamic {
+  display: block;
+}
+
+.honey-still-static,
+.honey-still-dynamic > img {
+  object-fit: contain;
+}
+
+.honey-still-dynamic > img,
+.honey-still-dynamic > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.honey-ready .logo {
+  visibility: hidden;
+}
+
+#honey-notice:empty {
+  display: none;
+}

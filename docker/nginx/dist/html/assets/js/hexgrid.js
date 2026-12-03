@@ -84,11 +84,69 @@
     return layer;
   };
 
+  // Both comb effects reveal the same cached grid; only Comb paints activity on top.
+  function CombBackdrop(env, intro) {
+    this.bd = env.backdrop;
+    this.logo = env.logo;
+    this.last = intro ? performance.now() : null;
+    this.age = 0;
+    this.resize();
+  }
+
+  CombBackdrop.prototype.radius = 22;
+  CombBackdrop.prototype.resize = function () {
+    var bd = this.bd;
+    bd.resize();
+    this.cells = TPot.combCells(bd.width, bd.height, this.radius);
+    this.layer = TPot.combLayer(bd, this.cells, this.radius, TPot.color('comb'));
+  };
+
+  CombBackdrop.prototype.finish = function () {
+    var active = this.last !== null;
+    this.last = null;
+    return active;
+  };
+
+  CombBackdrop.prototype.draw = function (now) {
+    var bd = this.bd, ctx = bd.ctx, cells = this.cells;
+    bd.clear();
+    if (this.last !== null) {
+      // Initial graphics setup can block a frame; do not skip the entire wave on a slow device.
+      this.age += Math.max(0, Math.min(100, now - this.last));
+      this.last = now;
+    }
+    if (this.last === null || this.age >= 1400) {
+      this.last = null;
+      ctx.drawImage(this.layer, 0, 0, bd.width, bd.height);
+      return false;
+    }
+    // The layout can still move as the page loads. Follow the actual logo.
+    var origin = TPot.centreOf(this.logo), far = 0, i, c;
+    for (i = 0; i < cells.length; i++) {
+      c = cells[i];
+      c.d = Math.hypot(c.x - origin.x, c.y - origin.y);
+      far = Math.max(far, c.d);
+    }
+    var front = this.age / 1400 * far * 1.1, magenta = TPot.color('magenta'), comb = TPot.color('comb');
+    ctx.lineWidth = 1;
+    for (i = 0; i < cells.length; i++) {
+      c = cells[i];
+      if (c.d > front) continue;
+      var edge = Math.max(0, 1 - (front - c.d) / 160);
+      ctx.strokeStyle = edge > 0 ? TPot.rgba(magenta, 0.15 + edge * 0.5) : comb;
+      TPot.hexPath(ctx, c.x, c.y, this.radius * 0.9);
+      ctx.stroke();
+    }
+    return true;
+  };
+
+  TPot.CombBackdrop = CombBackdrop;
+
   // Small marks (icons, outlines, the curves) on whole device pixels: a box that a centred layout puts
   // between two pixels is moved by the rest of a pixel, so its lines are not drawn half in each.
   // Read everything first, then write, so the layout is computed once.
   // Two passes: the boxes first, then the marks inside them, which move with their box.
-  var SNAP = ['.cell, .logo, .honey, .fact-icon, #band-canvas, .series canvas, .menu-button, .readme, .live',
+  var SNAP = ['.cell, .logo, .honey-still-static, .honey-still-dynamic, .fact-icon, #band-canvas, .series canvas, .menu-button, .readme, .live',
               '.cell .icon, .cell .away, .menu-button svg, .readme svg, .live svg, .fact-icon svg, .sensor-rows .dot'];
 
   function snapPass(selector, dpr) {

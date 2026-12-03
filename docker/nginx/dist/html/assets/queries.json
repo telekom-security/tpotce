@@ -138,6 +138,16 @@
             "max": {
               "field": "@timestamp"
             }
+          },
+          "activity": {
+            "filter": {
+              "range": {
+                "@timestamp": {
+                  "gte": "now-60s",
+                  "lt": "now"
+                }
+              }
+            }
           }
         }
       },
@@ -389,6 +399,16 @@
             "max": {
               "field": "@timestamp"
             }
+          },
+          "activity": {
+            "filter": {
+              "range": {
+                "@timestamp": {
+                  "gte": "now-60s",
+                  "lt": "now"
+                }
+              }
+            }
           }
         }
       },
@@ -639,6 +659,16 @@
           "latest": {
             "max": {
               "field": "@timestamp"
+            }
+          },
+          "activity": {
+            "filter": {
+              "range": {
+                "@timestamp": {
+                  "gte": "now-60s",
+                  "lt": "now"
+                }
+              }
             }
           }
         }

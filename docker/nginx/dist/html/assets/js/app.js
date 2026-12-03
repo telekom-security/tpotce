@@ -7,11 +7,10 @@
   var MOST_EVENTS = 40;       // visible attacks per interval, more only make them brighter
   var KEY_EFFECT = 'tpot.effect';
   var KEY_RANGE = 'tpot.range';
-  // the attacks that fill the glass of the honey effect, per range (log scale)
-  var FULL = { '24h': 1e7, '1h': 5e5, '1m': 1e4 };
-
   var current = null, name = null, env = null, timers = [], rangeMenu = null, effectMenu = null;
   var range = null, previous = null, down = false, overviewTimer = 0, listsTimer = 0;
+  var generation = 0, paused = document.hidden, lastActivity = null, activityError = null, expiry = 0;
+  var honeyBaseline = null;
 
   // ---------- small helpers ----------
 
@@ -61,23 +60,43 @@
     return out;
   }
 
-  function useEffect(next) {
-    if (!TPot.effects[next]) next = 'comb';
-    if (current) current.stop();
+  function clearEvents() {
     timers.forEach(clearTimeout);
     timers = [];
-    document.body.classList.remove('effect-' + name);
+  }
+
+  function layout() {
+    if (env.honeyScene) env.honeyScene.layout();
+    else TPot.snap();
+  }
+
+  function publishActivity() {
+    if (lastActivity && performance.now() - lastActivity.receivedAt >= lastActivity.staleAfterMs && !activityError) {
+      activityError = 'Activity reading has expired.';
+    }
+    if (current && current.data) {
+      current.data({ activity: activityError ? {ratePerMinute: null, reason: activityError} : lastActivity });
+      if (activityError) current.rest(true);
+    }
+  }
+
+  function useEffect(next, intro) {
+    if (!Object.hasOwn(TPot.effects, next)) next = 'honey';
+    if (current) current.stop();
+    clearEvents();
+    honeyBaseline = null;
+    document.body.classList.remove('effect-' + (name || 'honey'));
     document.body.classList.add('effect-' + next);
     if (effectMenu) effectMenu.set(next);
     name = next;
-    current = TPot.effects[next];
-    current.start(env);
-    if (previous && current.data) current.data({ total: previous.total, full: FULL[range] });
-    if (down) current.rest(true);
+    current = next === 'honey' && !env.honeyScene ? null : TPot.effects[next];
+    if (current) current.start(env, intro && !env.reduced && !paused);
+    publishActivity();
+    if (down && current) current.rest(true);
   }
 
   // the attacks of one interval as single events at random moments of it
-  function spread(attacks, sources, every) {
+  function spread(attacks, sources, every, model) {
     if (!current || attacks <= 0) return;
     var events = Math.min(attacks, MOST_EVENTS);
     var strength = attacks > MOST_EVENTS ? 1 : 0.85;
@@ -89,7 +108,9 @@
     }
     for (var i = 0; i < events; i++) {
       (function (isFresh) {
-        timers.push(setTimeout(function () { if (current) current.attack(isFresh, strength); }, Math.random() * every));
+        timers.push(setTimeout(function () {
+          if (current && (!model || env.honeyScene.model === model)) current.attack(isFresh, strength);
+        }, Math.random() * every));
       })(i < fresh);
     }
   }
@@ -98,56 +119,76 @@
 
   function overview() {
     clearTimeout(overviewTimer);
-    var want = range, m = meta(), every = m.every * 1000;
+    var token = generation, want = range, m = meta(), every = m.every * 1000;
     TPot.pulse.overview(want).then(function (o) {
-      if (want !== range) return;
+      if (token !== generation || paused) return;
       var first = !previous;
       var news = TPot.pulse.fresh(previous, o);
-      if (!news) {
+      if (!news && name !== 'honey') {
         // the first answer of a range: as many as the last full point brings in an interval
         var s = o.slots, width = s.length > 1 ? s[1].key - s[0].key : 0;
         var full = s.length > 1 ? s[s.length - 2].n : 0;
         news = { attacks: width ? Math.round(full * every / width) : 0, sources: 0 };
       }
       var wasDown = down;
+      var hadActivity = lastActivity && !activityError &&
+        performance.now() - lastActivity.receivedAt < lastActivity.staleAfterMs;
+      clearTimeout(expiry);
+      activityError = o.activity.reason;
+      if (o.activity.ratePerMinute !== null) {
+        lastActivity = Object.assign({receivedAt: performance.now(), staleAfterMs: 2 * every + 5000}, o.activity);
+        expiry = setTimeout(function () {
+          activityError = 'Activity reading has expired.';
+          if (name === 'honey') clearEvents();
+          publishActivity();
+        }, lastActivity.staleAfterMs);
+      }
       down = false;
       previous = o;
       TPot.view.overview(o, m, first);
       TPot.graph.render(o, m, first);
       TPot.view.status('live', '');
       TPot.view.updated(m.every);
-      TPot.snap();
+      layout();
       if (current) {
         if (wasDown) current.rest(false);
-        if (current.data) current.data({ total: o.total, full: FULL[range] });
+        publishActivity();
       }
       if (wasDown) lists();
       timers = timers.slice(-MOST_EVENTS);     // the ones of the interval before have fired
-      spread(news.attacks, news.sources, every);
+      var model = name === 'honey' && !activityError && env.honeyScene && env.honeyScene.model;
+      if (name === 'honey' && (!model || honeyBaseline !== model)) clearEvents();
+      else if (news && (name !== 'honey' || hadActivity)) spread(news.attacks, news.sources, every, model);
+      honeyBaseline = model;
     }, function () {
-      if (want !== range) return;
+      if (token !== generation || paused) return;
       down = true;
       previous = null;
+      clearTimeout(expiry);
+      clearEvents();
+      activityError = 'Activity unavailable: Elasticsearch is not reachable.';
+      publishActivity();
       TPot.view.down();
       TPot.view.status('down', 'Elasticsearch is not reachable. Kibana and the Attack Map need it too; ' +
                                'after a start it can take a few minutes.');
       if (current) current.rest(true);
       TPot.snap();
-    }).then(function () {
-      if (want === range && !document.hidden) overviewTimer = setTimeout(overview, every);
+    }).finally(function () {
+      if (token === generation && !paused) overviewTimer = setTimeout(overview, every);
     });
   }
 
   function lists() {
     clearTimeout(listsTimer);
-    var want = range, m = meta();
+    var token = generation, want = range, m = meta();
     var quiet = function () { /* the overview reports the state */ };
     Promise.all([
-      TPot.pulse.sources(want).then(function (s) { if (want === range) TPot.view.sources(s, m); }, quiet),
-      TPot.pulse.sensors(want).then(function (s) { if (want === range) TPot.view.sensors(s, m); }, quiet)
+      TPot.pulse.sources(want).then(function (s) { if (token === generation) TPot.view.sources(s, m); }, quiet),
+      TPot.pulse.sensors(want).then(function (s) { if (token === generation) TPot.view.sensors(s, m); }, quiet)
     ]).then(function () {
-      TPot.snap();
-      if (want === range && !document.hidden) listsTimer = setTimeout(lists, m.lists * 1000);
+      if (token !== generation || paused) return;
+      listsTimer = setTimeout(lists, m.lists * 1000);
+      layout();
     });
   }
 
@@ -156,13 +197,12 @@
     if (!ranges[next]) next = Object.keys(ranges)[0];
     if (next === range) return;
     range = next;
+    generation++;
     if (remembered) save(KEY_RANGE, next);
     previous = null;
-    timers.forEach(clearTimeout);
-    timers = [];
+    clearEvents();
     if (rangeMenu) rangeMenu.set(next);
-    overview();
-    lists();
+    if (!paused) { overview(); lists(); }
   }
 
   // ---------- wall mode: ?kiosk, or the key f (full screen, esc ends it) ----------
@@ -171,8 +211,7 @@
 
   function kiosk(on) {
     document.body.classList.toggle('kiosk', on);
-    if (env && current) useEffect(name);
-    TPot.snap();
+    layout();
   }
 
   function still() {
@@ -204,21 +243,30 @@
 
     env = {
       backdrop: new TPot.Backdrop(document.getElementById('backdrop')),
-      honey: document.getElementById('honey'),
       logo: document.querySelector('.logo'),
       avoid: avoid,
       reduced: TPot.reducedMotion()
     };
+    var notice = document.getElementById('honey-notice');
+    if (typeof TPot.HoneyScene === 'function' && TPot.effects.honey) {
+      env.honeyScene = new TPot.HoneyScene({
+        root: document.querySelector('.cluster'), canvas: document.getElementById('honey-scene'),
+        logo: env.logo, reduced: env.reduced,
+        onNotice: function (message) { notice.textContent = message || ''; }
+      });
+    } else {
+      notice.textContent = 'Honey graphics unavailable. Showing the static view.';
+    }
 
     effectMenu = TPot.menu(document.getElementById('effect-menu'), function (next) {
       if (next === name) return;
       save(KEY_EFFECT, next);
-      useEffect(next);
+      useEffect(next, true);
     });
-    var effect = load(KEY_EFFECT);
-    useEffect(effect && TPot.effects[effect] ? effect : 'comb');
-
     if (asked('kiosk') !== null) { kiosk(true); still(); }
+    var effect = load(KEY_EFFECT);
+    useEffect(effect, true);
+
     document.addEventListener('keydown', keys);
     document.addEventListener('pointermove', still, { passive: true });
     document.addEventListener('fullscreenchange', function () {
@@ -226,14 +274,11 @@
     });
 
     // whole device pixels again after the fonts came in and after every change of the size
-    TPot.snap();
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(TPot.snap);
     var resized = 0;
     var later = function () {
       cancelAnimationFrame(resized);
-      resized = requestAnimationFrame(TPot.snap);
+      resized = requestAnimationFrame(layout);
     };
-    window.addEventListener('resize', later);
     // a block that grows (the lists come in later) moves the centred layout by parts of a pixel
     if (typeof ResizeObserver === 'function') {
       var watch = new ResizeObserver(later);
@@ -241,14 +286,35 @@
     }
 
     // a hidden tab asks nothing; back in view it asks at once
-    document.addEventListener('visibilitychange', function () {
-      if (document.hidden) {
+    function pause(on) {
+      if (paused === on) return;
+      paused = on;
+      generation++;
+      previous = null;
+      clearEvents();
+      if (env.honeyScene) env.honeyScene.setVisible(!on);
+      if (on) {
+        if (current && current.finishIntro) current.finishIntro();
         clearTimeout(overviewTimer);
         clearTimeout(listsTimer);
       } else if (range) {
+        publishActivity();
         overview();
         lists();
       }
+    }
+    document.addEventListener('visibilitychange', function () { pause(document.hidden); });
+    window.addEventListener('pagehide', function (event) {
+      pause(true);
+      if (!event.persisted && env.honeyScene) env.honeyScene.dispose();
+    });
+    window.addEventListener('pageshow', function (event) { if (event.persisted) pause(document.hidden); });
+    window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', function (event) {
+      env.reduced = event.matches;
+      clearEvents();
+      if (current && current.setReduced) current.setReduced(env.reduced);
+      else if (name !== 'honey') useEffect(name, false);
+      else if (env.reduced && current) current.finishIntro();
     });
 
     TPot.pulse.load().then(function () {
@@ -256,6 +322,8 @@
       useRange(asked('range') || load(KEY_RANGE), false);
     }, function () {
       down = true;
+      activityError = 'Activity unavailable: the page could not load its queries.';
+      publishActivity();
       TPot.view.status('down', 'The page could not load its queries (assets/queries.json).');
     });
   });

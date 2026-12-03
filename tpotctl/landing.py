@@ -59,6 +59,7 @@ def overview(r: dict) -> dict:
             "previous": {"filter": {"range": {"@timestamp": {"gte": f"now-{r['before']}", "lt": f"now-{r['span']}"}}},
                          "aggs": {"slots": histogram(r, before=True)}},
             "latest": {"max": {"field": "@timestamp"}},
+            "activity": {"filter": {"range": {"@timestamp": {"gte": "now-60s", "lt": "now"}}}},
         },
     }
 

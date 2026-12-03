@@ -24,6 +24,7 @@ LSPASSWD_FILE=""
 MAPPED_HTTPS_PORT=""
 WEB_USER="smoke"
 WEB_PASSWORD=""
+BROWSER=false
 
 usage() {
   cat <<EOF
@@ -45,6 +46,7 @@ Options:
   --timeout SEC      Timeout for startup and checks. Default: 30.
   --bind-ip IP       Host IP to bind. Default: 127.0.0.1.
   --keep-artifacts   Keep temporary compose file, certificate and logs for debugging.
+  --browser          Also check Honey in a local Playwright browser (loopback only).
   -h, --help         Show this help message.
 EOF
 }
@@ -52,6 +54,10 @@ EOF
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --browser)
+        BROWSER=true
+        shift
+        ;;
       --image)
         [[ $# -ge 2 ]] || test_die "--image requires an argument"
         IMAGE="$2"
@@ -114,6 +120,9 @@ parse_args() {
 
 validate_args() {
   test_validate_timeout
+  if [[ "${BROWSER}" == true && "${TEST_BIND_IP}" != 127.0.0.1 ]]; then
+    test_die "--browser requires --bind-ip 127.0.0.1"
+  fi
 
   if [[ -n "${HTTPS_PORT}" ]]; then
     test_validate_port "${HTTPS_PORT}"
@@ -215,6 +224,7 @@ run_checks() {
   python3 - "${TEST_BIND_IP}" "${MAPPED_HTTPS_PORT}" "${WEB_USER}" "${WEB_PASSWORD}" "${TEST_TIMEOUT}" \
     "${CERT_DIR}/nginx.crt" <<'PY'
 import base64
+import gzip
 import http.client
 import re
 import ssl
@@ -228,12 +238,17 @@ auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
 failures = []
 
 
-def ask(method, path, login=True):
+def ask(method, path, login=True, encoding=None):
     conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
     headers = {"Authorization": auth} if login else {}
+    if encoding:
+        headers["Accept-Encoding"] = encoding
     conn.request(method, path, body=b"" if method == "POST" else None, headers=headers)
     response = conn.getresponse()
-    body = response.read().decode("utf-8", errors="replace")
+    raw = response.read()
+    if response.getheader("Content-Encoding") == "gzip":
+        raw = gzip.decompress(raw)
+    body = raw.decode("utf-8", errors="replace")
     conn.close()
     return response.status, response.headers, body
 
@@ -291,6 +306,20 @@ if src:
     check("the script is revalidated", once(headers, "Cache-Control") and headers.get("Cache-Control") == "no-cache")
 status, _, body = ask("GET", "/assets/queries.json")
 check("the queries are served", status == 200 and '"ranges"' in body)
+for asset, mime in [
+    ("js/honey-model.js", "javascript"), ("js/honey-renderer.js", "javascript"),
+    ("honey/geometry.json", "application/json"), ("honey/profiles.json", "application/json"),
+    *((f"img/tpot-honey-{name}.svg", "image/svg+xml") for name in ("base", "front", "still")),
+]:
+    path = "/assets/" + asset
+    status, _, _ = ask("GET", path, login=False)
+    check(f"{asset} requires login", status == 401)
+    status, headers, body = ask("GET", path, encoding="gzip")
+    check(f"{asset} available with correct type", status == 200 and mime in headers.get("Content-Type", ""))
+    check(f"{asset} keeps page headers", headers.get("Content-Security-Policy") == csp and
+          headers.get("Cache-Control") == "no-cache")
+    if asset == "honey/profiles.json":
+        check("gzip profile bank", headers.get("Content-Encoding") == "gzip" and '"families"' in body)
 
 # errors behind the login: neutral as well
 status, _, body = ask("POST", "/")
@@ -737,6 +766,17 @@ main() {
   test_info "Nginx is listening on https://${TEST_BIND_IP}:${MAPPED_HTTPS_PORT}"
 
   run_checks || test_die "Nginx checks failed"
+  if [[ "${BROWSER}" == true ]]; then
+    local config="${TEST_TMP_ROOT}/browser.json"
+    (umask 077; printf '%s' "${WEB_PASSWORD}" | python3 -c '
+import json, sys
+print(json.dumps(dict(baseURL="https://127.0.0.1:" + sys.argv[1], username=sys.argv[2], password=sys.stdin.read())))
+' "${MAPPED_HTTPS_PORT}" "${WEB_USER}" > "${config}")
+    local browser_rc=0
+    TPOT_TEST_NGINX_CONFIG="${config}" node --test "${SCRIPT_DIR}/../../nginx/tests/nginx-browser.cjs" || browser_rc=$?
+    rm -f -- "${config}"
+    [[ "${browser_rc}" == 0 ]] || test_die "Nginx browser checks failed"
+  fi
   MAPPED_INGEST_PORT="$(test_get_mapped_port nginx 64294)" || test_die "Could not resolve the mapped ingest port"
   test_info "The ingest listener is on https://${TEST_BIND_IP}:${MAPPED_INGEST_PORT}"
   run_ingest_checks || test_die "Nginx ingest checks failed"

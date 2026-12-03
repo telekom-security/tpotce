@@ -81,6 +81,30 @@
     return (answer && answer.aggregations) || {};
   }
 
+  function activity(answer) {
+    if (answer && answer.timed_out !== undefined) {
+      if (answer.timed_out === true) return { ratePerMinute: null, reason: 'Elasticsearch response timed out' };
+      if (answer.timed_out !== false) return { ratePerMinute: null, reason: 'Elasticsearch timeout status is invalid' };
+    }
+
+    if (answer && answer._shards !== undefined) {
+      var failed = answer._shards && answer._shards.failed;
+      if (!Number.isSafeInteger(failed) || failed < 0) {
+        return { ratePerMinute: null, reason: 'Elasticsearch shard status is invalid' };
+      }
+      if (failed > 0) return { ratePerMinute: null, reason: 'Elasticsearch response contains failed shards' };
+    }
+
+    var bucket = aggs(answer).activity;
+    if (!bucket || !Object.prototype.hasOwnProperty.call(bucket, 'doc_count')) {
+      return { ratePerMinute: null, reason: 'Activity aggregation is missing' };
+    }
+    if (typeof bucket.doc_count !== 'number' || !Number.isSafeInteger(bucket.doc_count) || bucket.doc_count < 0) {
+      return { ratePerMinute: null, reason: 'Activity count is invalid' };
+    }
+    return { ratePerMinute: bucket.doc_count, reason: null };
+  }
+
   function slots(histogram, points) {
     return ((histogram || {}).buckets || []).map(function (b) {
       return { key: count(b.key), n: count(b.doc_count) };
@@ -104,7 +128,8 @@
       types: types.slice(0, SHOWN),
       sources: count((cur.sources || {}).value),
       honeypots: count((cur.honeypots || {}).value),
-      latest: stamp((a.latest || {}).value)
+      latest: stamp((a.latest || {}).value),
+      activity: activity(answer)
     };
   }
 

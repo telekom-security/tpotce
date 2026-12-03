@@ -5,18 +5,22 @@ login and must not tell that this is a T-Pot.
 """
 
 import base64
+import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from tpotctl import events, landing  # noqa: E402
+from tpotctl import events, landing, landing_honey  # noqa: E402
 
 ROOT = Path(landing.REPO)
 HTML = ROOT / "docker" / "nginx" / "dist" / "html"
@@ -75,8 +79,120 @@ class QueriesTest(unittest.TestCase):
                         self.assertNotIn(kind, allowed)
                     self.assertEqual(clause, events.query()["query"]["bool"]["filter"][1])
 
+    def test_overview_has_fixed_activity_minute_in_every_range(self):
+        expected = {"filter": {"range": {"@timestamp": {"gte": "now-60s", "lt": "now"}}}}
+        for r in landing.RANGES:
+            with self.subTest(range=r["key"]):
+                aggs = landing.overview(r)["aggs"]
+                self.assertIn("activity", aggs)
+                self.assertEqual(aggs["activity"], expected)
+
     def test_the_sources_are_the_query_of_the_manager(self):
         self.assertEqual(landing.sources(landing.RANGES[0]), events.sources_query(24, 12))
+
+
+class HoneyAssetsTest(unittest.TestCase):
+
+    SOURCES = (
+        Path("docker/nginx/tools/honey-profile-bank.json"),
+        Path("docker/nginx/tools/honey_profiles.py"),
+        Path("docker/nginx/dist/html/assets/img/tpot_nodrop.svg"),
+        Path("docker/nginx/dist/html/assets/img/tpot_drop.svg"),
+    )
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        for relative in self.SOURCES:
+            target = self.root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, target)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_compacted_profiles_preserve_trajectories_within_budget(self):
+        source = json.loads((self.root / self.SOURCES[0]).read_text(encoding="utf-8"))
+        original_bytes = {(self.root / path): (self.root / path).read_bytes() for path in self.SOURCES}
+        assets = landing_honey.build_assets(self.root)
+        self.assertEqual(assets, landing_honey.build_assets(self.root))
+
+        profile_path = self.root / "docker/nginx/dist/html/assets/honey/profiles.json"
+        profile_bytes = assets[profile_path]
+        self.assertLessEqual(len(gzip.compress(profile_bytes, compresslevel=6)), 1_200_000)
+        compact = json.loads(profile_bytes)
+        self.assertEqual([family["id"] for family in compact["families"]],
+                         [family["id"] for family in source["families"]])
+        self.assertEqual(compact["schema"], source["schema"])
+
+        max_coordinate_error = 0.
+        for original_family, compact_family in zip(source["families"], compact["families"]):
+            self.assertEqual(compact_family["splitTime"], original_family["splitTime"])
+            self.assertEqual([frame["time"] for frame in compact_family["frames"]],
+                             [frame["time"] for frame in original_family["frames"]])
+            self.assertEqual([len(frame["bodies"]) for frame in compact_family["frames"]],
+                             [len(frame["bodies"]) for frame in original_family["frames"]])
+            profile_pairs = [(original_family["pinchBody"], compact_family["pinchBody"])]
+            profile_pairs.extend(
+                (old_body, new_body)
+                for old_frame, new_frame in zip(original_family["frames"], compact_family["frames"])
+                for old_body, new_body in zip(old_frame["bodies"], new_frame["bodies"])
+            )
+            for old_body, new_body in profile_pairs:
+                self.assertEqual(len(old_body), len(new_body))
+                for old_point, new_point in zip(old_body, new_body):
+                    self.assertTrue(math.isfinite(new_point[0]) and math.isfinite(new_point[1]))
+                    self.assertGreaterEqual(new_point[1], 0)
+                    max_coordinate_error = max(
+                        max_coordinate_error,
+                        abs(old_point[0] - new_point[0]),
+                        abs(old_point[1] - new_point[1]),
+                    )
+                self.assertTrue(all(new_body[i][0] < new_body[i + 1][0] for i in range(len(new_body) - 1)))
+        self.assertLessEqual(max_coordinate_error, 0.0000500001)
+        for path, content in original_bytes.items():
+            self.assertEqual(content, path.read_bytes())
+
+    def test_svg_layers_are_safe_and_keep_the_v8_geometry(self):
+        assets = landing_honey.build_assets(self.root)
+        html = Path("docker/nginx/dist/html")
+        geometry = json.loads(assets[self.root / html / "assets/honey/geometry.json"])
+        self.assertEqual(geometry["schema"], 1)
+        self.assertEqual(set(geometry["layers"]), {"base", "front", "still"})
+        self.assertEqual(set(geometry) & {"viewBox", "spoonPath", "glassPath"},
+                         {"viewBox", "spoonPath", "glassPath"})
+
+        def parse_layer(name):
+            relative = Path(geometry["layers"][name])
+            self.assertFalse(relative.is_absolute())
+            self.assertTrue(relative.as_posix().startswith("assets/img/"))
+            root = ET.fromstring(assets[self.root / html / relative])
+            self.assertEqual(root.attrib["viewBox"], geometry["viewBox"])
+            for element in root.iter():
+                tag = element.tag.rsplit("}", 1)[-1]
+                self.assertNotIn(tag.lower(), {"script", "foreignobject"})
+                self.assertNotIn("style", element.attrib)
+                for key, value in element.attrib.items():
+                    if key.endswith("href"):
+                        self.assertTrue(value.startswith("#"))
+                    self.assertNotRegex(value, r"url\((?!#)")
+            return root
+
+        base = parse_layer("base")
+        front = parse_layer("front")
+        parse_layer("still")
+        elements = {element.attrib["id"]: element for element in base.iter() if "id" in element.attrib}
+        front_ids = {element.attrib["id"] for element in front.iter() if "id" in element.attrib}
+        self.assertEqual(front_ids, set(elements) - {"polygon3801", "path5", "path7"})
+        self.assertEqual(geometry["spoonPath"], elements["path37"].attrib["d"])
+        self.assertEqual(geometry["glassPath"], elements["path5"].attrib["d"])
+
+    def test_invalid_profile_source_is_rejected_before_assets_are_written(self):
+        source = self.root / self.SOURCES[0]
+        source.write_text("{invalid json", encoding="utf-8")
+        with self.assertRaises((ValueError, json.JSONDecodeError)):
+            landing_honey.build_assets(self.root)
+        self.assertFalse((self.root / "docker/nginx/dist/html/assets/honey/geometry.json").exists())
 
 
 class LookTest(unittest.TestCase):

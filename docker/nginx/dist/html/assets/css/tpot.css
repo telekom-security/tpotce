@@ -683,7 +683,8 @@ main {
 /* axial coordinates: q to the right, r down to the right */
 .cell,
 .logo,
-.honey {
+.honey-still-static,
+.honey-still-dynamic {
   --q: 0;
   --r: 0;
   position: absolute;
@@ -703,33 +704,86 @@ main {
 .logo {
   object-fit: contain;
   user-select: none;
+  z-index: 0;
 }
 
-.honey {
+.honey-scene {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
+  z-index: 1;
+  visibility: hidden;
+}
+
+.honey-ready .honey-scene {
+  visibility: visible;
+}
+
+.honey-still-static,
+.honey-still-dynamic {
+  display: none;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.effect-honey .cluster:not(.honey-ready) .honey-still-static {
+  display: block;
+}
+
+.effect-honey .cluster.honey-fallback.honey-data-ready .honey-still-static {
   display: none;
 }
 
-.effect-honey .honey {
+.effect-honey .honey-fallback.honey-data-ready .honey-still-dynamic {
   display: block;
+}
+
+.honey-still-static {
+  object-fit: contain;
+}
+
+.honey-still-dynamic > img,
+.honey-still-dynamic > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.honey-still-dynamic > img {
+  object-fit: contain;
+}
+
+.effect-honey .logo {
+  visibility: hidden;
+}
+
+#honey-notice {
+  color: var(--mist);
+  text-align: center;
+}
+
+#honey-notice:empty {
+  display: none;
 }
 
 .cell {
   --edge: var(--petrol);
   --inside: var(--deep);
-  --honey: var(--magenta);
   display: block;
   clip-path: var(--hex);
   background: var(--edge);
   text-decoration: none;
   transition: background-color 0.25s;
+  z-index: 2;
 }
 
 /* links that leave T-Pot wear the wax of the comb and let it shine through */
 .cell.ext {
   --edge: var(--wax);
   --inside: rgba(28, 0, 14, 0.82);
-  --honey: var(--wax);
 }
 
 .cell-in {
@@ -747,30 +801,20 @@ main {
   overflow: hidden;
 }
 
-/* honey rises in a cell under the pointer or the keyboard */
-.cell-in::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--honey);
-  opacity: 0.3;
-  transform: translateY(100%);
-  transition: transform 0.5s cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-
-.cell.ext .cell-in::before {
-  opacity: 0.7;
-}
-
 .cell:hover,
 .cell:focus-visible {
-  background: var(--magenta);
+  --edge: var(--magenta);
   outline: none;
 }
 
-.cell:hover .cell-in::before,
-.cell:focus-visible .cell-in::before {
-  transform: translateY(42%);
+.honey-ready .cell,
+.honey-ready .cell-in {
+  background-color: transparent;
+  transition: none;
+}
+
+.cell:focus-visible .tool {
+  text-decoration: underline;
 }
 
 .cell-in > * {
@@ -839,7 +883,8 @@ main {
 
   .cell,
   .logo,
-  .honey {
+  .honey-still-static,
+  .honey-still-dynamic {
     left: round(calc(var(--cw) / 2 - var(--w) / 2 + (var(--q) + var(--r) / 2) * var(--w) * var(--s)), 1px);
     top: round(calc(var(--ch) / 2 - var(--h) / 2 + var(--r) * var(--h) * 0.75 * var(--s)), 1px);
   }

@@ -357,6 +357,14 @@ Content-Security-Policy, Referrer-Policy and `Cache-Control: no-cache` (once)
 while HSTS and X-Frame-Options of the server block stay, and neutral error
 pages for 405 and 502 (no Elasticsearch behind `/es/`).
 
+The smoke test also requests the Honey renderer, SVG layers, geometry and gzip-compressed
+profiles. With `docker/_tests/tests/nginx.sh --browser`, it opens the freshly built image in
+a local test browser using the throwaway login and simulated Elasticsearch replies.
+For the source-level checks, use `python3 -m tpotctl.landing --check` (queries),
+`python3 -m tpotctl.landing_honey --check` (SVGs and profiles), `node --test docker/nginx/tests/honey.test.cjs`
+and `npm --prefix docker/nginx/tests run test:browser` (after `npm --prefix docker/nginx/tests ci`
+and installing the Playwright browser). The scientific profile solver is not a build or runtime dependency.
+
 The Redis test runs the image of the Attack Map's `map_redis` read-only and
 without a host port, checks PING, SET / GET, uid 2000 and that it keeps its
 data in memory only (`/etc/redis.conf`).

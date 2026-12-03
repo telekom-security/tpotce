@@ -1307,6 +1307,16 @@ According to the [User Types](#user-types) you can open the T-Pot Landing Page f
 - user: **[`<WEB_USER>`]**
 - pass: **[password]**
 
+**Honey** is the default effect on a first visit; the page keeps your saved choice of Honey, Comb or Network.
+Honey and Comb open with a wave of hexagons spreading from the T-Pot logo. In Network, light branches
+from the logo along the links before the nodes drift on. These animations play when you open the page
+or choose a different effect, not when the dashboard refreshes. Reduced motion shows the finished background immediately.
+Hover over a tool or focus it with the keyboard to fill its cell. In Honey mode, new attacks feed drops from
+the dipper; bursts are grouped. The glass level follows the last 60 seconds on a logarithmic scale up to
+10,000 events per minute, regardless of the dashboard time range. Missing readings hold the level rather
+than emptying the glass. With reduced motion or without WebGL 2, the glass uses a still SVG and the links
+work as usual.
+
 ![T-Pot-WebUI](doc/tpotwebui.png)
 <br><br>
 

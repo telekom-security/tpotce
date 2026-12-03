@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/assets/css/tpot.css">
+    <link rel="stylesheet" href="/fixtures/browser.css">
+    <script src="/assets/js/hexgrid.js" defer></script>
+    <script src="/assets/js/honey-model.js" defer></script>
+    <script src="/assets/js/honey-renderer.js" defer></script>
+    <script src="/fixtures/browser-driver.js" defer></script>
+</head>
+<body class="effect-honey">
+<main class="stage">
+    <nav class="cluster" id="cluster" aria-label="Tools">
+        <a class="cell at-nw" href="/?tool=nw"><span class="cell-in"><span>NW</span></span></a>
+        <a class="cell at-ne" href="/?tool=ne"><span class="cell-in"><span>NE</span></span></a>
+        <a class="cell at-w" href="/?tool=w"><span class="cell-in"><span>W</span></span></a>
+        <a class="cell at-e" href="/?tool=e"><span class="cell-in"><span>E</span></span></a>
+        <a class="cell at-sw" href="/?tool=sw"><span class="cell-in"><span>SW</span></span></a>
+        <a class="cell at-se" href="/?tool=se"><span class="cell-in"><span>SE</span></span></a>
+        <img class="logo" src="/assets/img/logo.webp" alt="T-Pot logo" width="777" height="900">
+        <canvas id="honey-scene" class="honey honey-scene" aria-hidden="true"></canvas>
+        <img id="honey-still" class="honey-still-static" src="/assets/img/tpot-honey-still.svg" alt="">
+        <div class="honey-still-dynamic" aria-hidden="true">
+            <img data-honey-base alt="">
+            <svg viewBox="0 0 1057.3408 1220.0457">
+                <defs><clipPath id="honey-fill-clip"><path id="honey-glass-boundary"></path></clipPath></defs>
+                <path id="honey-surface" clip-path="url(#honey-fill-clip)" fill="#c98212"></path>
+            </svg>
+            <img data-honey-front alt="">
+        </div>
+    </nav>
+</main>
+<p id="honey-notice" role="status" aria-live="polite"></p>
+</body>
+</html>
