@@ -2,8 +2,11 @@
 
 This directory contains post-build smoke tests for T-Pot Docker images.
 
-The tests expect images to exist locally. They do not build images, and they do
-not touch production `data/` or `data_backup/` paths.
+Direct runs expect the images under test to exist locally. With `builder.sh -T`,
+the `logstash_es` preflight pulls its pinned upstream Elasticsearch image only
+if it is missing. Images built by the current run are never replaced with
+registry copies. The tests do not build images or touch production `data/` or
+`data_backup/` paths.
 
 ## Usage
 

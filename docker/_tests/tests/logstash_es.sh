@@ -39,7 +39,8 @@ Dockerfile (every 5 s), es_retention.sh of this checkout runs in the tpotinit im
 
 The network is internal: nothing outside it is reached, Listbot least of all (a fresh
 cache and stand-in dictionaries, the log must show no download). Nothing is published,
-the requests run inside the network. Uses local images only; never builds or pulls.
+the requests run inside the network. Direct runs require local images; the builder's
+-T pulls the pinned Elasticsearch image if missing before any container starts.
 
 Options:
   --image IMAGE           Logstash image. Default: docker.elastic.co/logstash/logstash:<LS_VER>.
@@ -385,7 +386,7 @@ main() {
   ES_IMAGE="docker.elastic.co/elasticsearch/elasticsearch:${es_version}"
   INIT_IMAGE="${INIT_IMAGE:-$(test_read_compose_image tpotinit "")}"
   test_require_image "${IMAGE}" "docker pull ${IMAGE}"
-  test_require_image "${ES_IMAGE}" "docker pull ${ES_IMAGE}"
+  test_require_image "${ES_IMAGE}" "docker pull ${ES_IMAGE}" external
   test_require_image "${INIT_IMAGE}" "cd docker/tpotinit && docker compose build"
   test_prepare_harness "${TEST_NAME}"
   test_enable_cleanup

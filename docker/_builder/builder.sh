@@ -1528,7 +1528,7 @@ fuSMOKE_TESTS () {
     read -r -a myARGS <<< "${mySMOKE_ARGS[myI]}"
     : > "${myLOGDIR}/test-${mySMOKE_NAMES[myI]}.log"
     if fuSPIN "Smoke test ${mySMOKE_NAMES[myI]} ..." "${myLOGDIR}/test-${mySMOKE_NAMES[myI]}.log" \
-         bash "${myTESTDIR}/${mySMOKE_NAMES[myI]}.sh" "${myARGS[@]}";
+         env TPOT_SMOKE_PULL_DEPS=1 bash "${myTESTDIR}/${mySMOKE_NAMES[myI]}.sh" "${myARGS[@]}";
       then mySUMMARY+=("ok:Smoke test ${mySMOKE_NAMES[myI]}")
       else mySUMMARY+=("fail:Smoke test ${mySMOKE_NAMES[myI]}, see ${myLOGDIR}/test-${mySMOKE_NAMES[myI]}.log"); myRC=4
     fi

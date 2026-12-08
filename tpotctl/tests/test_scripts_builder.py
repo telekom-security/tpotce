@@ -38,6 +38,8 @@ THIRTEEN = ("linux/arm64, linux/amd64, linux/amd64/v2, linux/amd64/v3, linux/ris
 DOCKER = r"""#!/bin/sh
 echo "docker $* | TPOT_VERSION=${TPOT_VERSION:-} TPOT_DOCKER_REPO=${TPOT_DOCKER_REPO:-} TPOT_GHCR_REPO=${TPOT_GHCR_REPO:-}" >> "$HOME/calls"
 case "$*" in
+  'image inspect '*) case " ${STUB_MISSING_IMAGES:-} " in *" $3 "*) exit 1 ;; esac; exit 0 ;;
+  'pull '*) [ "${STUB_PULL_RC:-0}" = 0 ] || echo "registry unavailable" >&2; exit "${STUB_PULL_RC:-0}" ;;
   info) exit "${STUB_INFO_RC:-0}" ;;
   'info --format'*)
     [ "${STUB_INFO_RC:-0}" = 0 ] || exit "${STUB_INFO_RC}"
@@ -1277,6 +1279,34 @@ class SmokeTest(BuilderHarness):
         # logstash_es takes the tpotinit of the run: built for this host with the logstash image
         self.assertTrue(any(" build logstash tpotinit " in line and "override-load.yml" in line
                             for line in self.calls()), self.calls())
+
+    def test_logstash_pulls_only_missing_external_dependencies_under_the_builder(self):
+        script = os.path.join(REPO, "docker", "_tests", "tests", "logstash_es.sh")
+        self.stub("logstash_es.sh", f'#!/bin/sh\nexec bash {shlex.quote(script)} "$@"\n', self.tests)
+        version = re.search(r"^ARG ES_VER=(\S+)$", base.read("docker/elk/elasticsearch/Dockerfile"), re.M)[1]
+        es = f"docker.elastic.co/elasticsearch/elasticsearch:{version}"
+        init = "hub/tpotinit:pull-test"
+        # A missing build output stops the real preflight before it starts containers.
+        for missing, pull_rc, pulls, reason in (
+                (f"{es} {init}", "0", [es], f"Image not found: {init}"),
+                (init, "0", [], f"Image not found: {init}"),
+                (es, "1", [es], "registry unavailable")):
+            with self.subTest(missing=missing, pull_rc=pull_rc):
+                self.calls_reset()
+                rc, out = self.builder("-i", "logstash", "-a", "host", "-T", "-t", "pull-test",
+                                       "--docker-repo", "hub", TPOT_BUILDER_TESTS_DIR=self.tests,
+                                       STUB_MISSING_IMAGES=missing, STUB_PULL_RC=pull_rc)
+                self.assertEqual(rc, 4, out)
+                self.assertEqual([line.split()[2] for line in self.calls() if line.startswith("docker pull ")], pulls)
+                with open(os.path.join(self.log, "test-logstash_es.log"), encoding="utf-8") as handle:
+                    self.assertIn(reason, handle.read())
+
+        self.calls_reset()
+        direct = self.run_script(script, "--image", "hub/logstash:pull-test", "--tpotinit-image", init,
+                                 env=self.env(STUB_MISSING_IMAGES=es, TPOT_SMOKE_PULL_DEPS=""))
+        self.assertNotEqual(direct.returncode, 0)
+        self.assertIn(f"Image not found: {es}", direct.stderr)
+        self.assertFalse(any(line.startswith("docker pull ") for line in self.calls()))
 
     def test_smoke_tests_after_build(self):
         rc, out = self.builder("-i", "cowrie,tpotinit", "-T", "--docker-repo", "hub", STUB_TEST_FAIL="tpotinit_env",

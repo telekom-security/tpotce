@@ -123,7 +123,13 @@ test_require_image() {
   local image="$1"
   local build_hint="$2"
 
-  docker image inspect "${image}" >/dev/null 2>&1 || test_die "Image not found: ${image}. Build it first, for example: ${build_hint}"
+  docker image inspect "${image}" >/dev/null 2>&1 && return 0
+  if [[ "${3:-}" == external && "${TPOT_SMOKE_PULL_DEPS:-}" == 1 ]]; then
+    test_info "Pulling missing smoke test dependency: ${image}"
+    docker pull "${image}" || test_die "Could not pull smoke test dependency: ${image}"
+  else
+    test_die "Image not found: ${image}. Build it first, for example: ${build_hint}"
+  fi
 }
 
 test_ensure_port_free() {
