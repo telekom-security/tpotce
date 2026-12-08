@@ -1896,6 +1896,17 @@ docker/_builder/builder.sh --show-config                            # every sett
 - The logs are in `docker/_builder/log/`: `builder.log`, one log per image, `load.log` for the build of the smoke tests and `test-<name>.log`. A run empties `builder.log`, the logs of the images it builds, `load.log` when it makes that build and the logs of the tests it runs; the logs of other images stay. It removes the overrides of the last run. Exit codes: 0 done, 1 an image failed, 2 a wrong option or setting, 3 the environment (Linux, Docker, builder, QEMU, login, tc, root for the limit), 4 built but a smoke test failed, 130 interrupted. `setup_builder.sh` is gone, use `docker/_builder/builder.sh --setup` / `--uninstall`.
 <br><br>
 
+### Building Logstash with local Listbot maps
+
+To avoid Listbot requests during a Logstash build, place `cve.yaml.bz2` and `iprep.yaml.bz2` in `docker/elk/logstash/listbot/` before building. For example, from the checkout root, with an existing T-Pot data directory:
+
+```bash
+mkdir -p docker/elk/logstash/listbot
+cp data/elk/listbot/{cve,iprep}.yaml.bz2 docker/elk/logstash/listbot/
+```
+
+Both the multi-architecture builder and the standalone Compose build use each local archive when present and download only missing ones. A damaged archive fails the build. The archives are ignored by Git; the image contains the unpacked maps. Logstash's runtime cache is unchanged.
+
 ## Daily Reboot
 By default T-Pot will add a daily reboot including some cleaning up. You can adjust this line with `sudo crontab -e` 
 ```
