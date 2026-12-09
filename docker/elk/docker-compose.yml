@@ -5,6 +5,7 @@ services:
   elasticsearch:
     build: elasticsearch/.
     container_name: elasticsearch
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
     environment:
      - bootstrap.memory_lock=true
@@ -44,6 +45,7 @@ services:
   logstash:
     build: logstash/.
     container_name: logstash
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
 #    environment:
 #     - LS_JAVA_OPTS=-Xms2048m -Xmx2048m

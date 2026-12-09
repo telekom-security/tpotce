@@ -1,0 +1,1 @@
+../docker/tpotinit/dist/bin/nginx_passwd.py

@@ -408,6 +408,8 @@ class DeployEnvTest(Harness):
             self.assert_deployed(self.deploy())
             self.assertEqual(self.env_text(), f"TPOT_TYPE=HIVE\nWEB_USER=x\nLS_WEB_USER={self.entry()}\n")
             self.assertEqual(self.lswebpasswd(), f"{SENSOR}:{HASH}\n")
+            path = os.path.join(self.tpotce, "data", "nginx", "conf", "lswebpasswd")
+            self.assertFalse(os.stat(path).st_mode & 0o007)
 
     def test_an_empty_ls_web_user_is_filled_in_place(self):
         write(self.env_file, "TPOT_TYPE=HIVE\nLS_WEB_USER=\nWEB_USER=x\n")
@@ -456,6 +458,7 @@ class DeployKeepTest(Harness):
         write(self.env_file, f"TPOT_TYPE=HIVE\nLS_WEB_USER={old}\n")
         write(self.path(), f"sensor-old-one:$apr1$x$y\n{self.OTHER}\nlegacy:$1$salt$hash\n")
         write(self.path("lswebpasswd.lost"), "legacy:$1$salt$hash\n")
+        inode = os.stat(self.path()).st_ino
         result = self.deploy()
         self.assert_deployed(result)
         self.assertIn("1 line(s) of lswebpasswd that LS_WEB_USER does not name are kept in lswebpasswd.lost",
@@ -463,6 +466,19 @@ class DeployKeepTest(Harness):
         with open(self.path("lswebpasswd.lost"), encoding="utf-8") as handle:
             self.assertEqual(handle.read(), f"legacy:$1$salt$hash\n{self.OTHER}\n")
         self.assertEqual(self.lswebpasswd(), f"sensor-old-one:$apr1$x$y\n{SENSOR}:{HASH}\n")
+        self.assertEqual(os.stat(self.path()).st_ino, inode)
+        for path in (self.path(), self.path("lswebpasswd.lost")):
+            self.assertFalse(os.stat(path).st_mode & 0o007)
+
+    def test_linked_live_file_stops_enrollment_before_play(self):
+        target = os.path.join(self.home, "outside")
+        write(target, "unchanged\n")
+        os.link(target, self.path())
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("ansible-playbook", self.calls())
+        with open(target) as handle:
+            self.assertEqual(handle.read(), "unchanged\n")
 
     def test_nothing_is_deployed_when_they_cannot_be_kept(self):
         for _ in self.both():

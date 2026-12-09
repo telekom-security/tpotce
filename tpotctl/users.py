@@ -29,7 +29,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional
 
-from tpotctl import ops
+from tpotctl import nginx_passwd, ops
 from tpotctl.bootstrap import REPO_DIR
 from tpotctl.envfile import EnvError, EnvFile
 
@@ -94,7 +94,7 @@ class FileEntry:
 def _lines(path: str, strict: bool = False) -> List[str]:
     """The lines of a passwd file, [] if it is not there; strict: OSError for one that cannot be read."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
+        with os.fdopen(nginx_passwd.open_regular(path, os.O_RDONLY), encoding="utf-8", errors="replace") as handle:
             return [line.rstrip("\r\n") for line in handle]
     except FileNotFoundError:
         return []
@@ -170,6 +170,8 @@ def keep_lines(path: str, lines: List[str]) -> int:
     """Append the lines to path.lost as tpotinit does (one that is there already is not added again);
     how many went in. OSError if it cannot: .lost is a link or no regular file, or the write fails."""
     lost = path + ".lost"
+    if os.path.isfile(lost) and not os.path.islink(lost):
+        nginx_passwd.protect_existing(lost)
     if not lines:
         return 0
     if os.path.islink(lost):
@@ -179,18 +181,14 @@ def keep_lines(path: str, lines: List[str]) -> int:
     there = set(_lines(lost, strict=True))
     new = [line for line in dict.fromkeys(lines) if line not in there]
     if new:
-        created = not os.path.exists(lost)
-        with open(lost, "a", encoding="utf-8") as handle:
+        with nginx_passwd.open_passwd(lost, append=True) as handle:
             handle.write("".join(line + "\n" for line in new))
-        if created:
-            os.chmod(lost, 0o660)
     return len(new)
 
 
 def drop_lost(path: str, names: Iterable[str]) -> None:
     """Remove the lines of these users from path.lost; nothing if it is not there. .lost is not bind
-    mounted, so it is replaced as a whole: a new file in the same folder (mode 660, the group of the
-    folder), renamed over it."""
+    mounted, so it is replaced as a whole in the same folder, private to the admin group."""
     lost = path + ".lost"
     names = set(names)
     if not os.path.isfile(lost) or os.path.islink(lost):
@@ -203,12 +201,8 @@ def drop_lost(path: str, names: Iterable[str]) -> None:
     handle, temp = tempfile.mkstemp(prefix=".nginx-lost-", dir=folder)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as out:
+            nginx_passwd.protect(out.fileno())
             out.write("".join(line + "\n" for line in rest))
-        os.chmod(temp, 0o660)
-        try:
-            os.chown(temp, -1, os.stat(folder).st_gid)
-        except OSError:
-            pass
         os.replace(temp, lost)
     except BaseException:
         try:
@@ -226,6 +220,19 @@ def keep_or_refuse(path: str, lines: List[str], error: Callable[[str], Exception
         name = os.path.basename(path)
         raise error(f"{len(lines)} line(s) of {name} cannot be kept in {path}.lost ({err.strerror or err}), "
                     f"{name} stays as it is")
+
+
+def write_live(path: str, value: str) -> str:
+    data = "".join(user.line + "\n" for user in parse(value) if user.line)
+    try:
+        previous = os.lstat(path)
+    except FileNotFoundError:
+        previous = None
+    with nginx_passwd.open_passwd(path) as handle:
+        same_inode = previous is not None and os.path.samestat(previous, os.fstat(handle.fileno()))
+        handle.write(data)
+    return ("this counts right away" if same_inode else
+            "password file created; recreate nginx if it is already running with the old file mounted")
 
 
 def refusal(path: str, known: Iterable[str], kind: str, command: str) -> str:
@@ -382,12 +389,7 @@ class Store:
             raise UsersError(str(err))
         also = f", {kept} line(s) of nginxpasswd are kept in nginxpasswd.lost" if kept else ""
         try:
-            # in place: the file is bind mounted on its own, see the module docstring
-            with open(self.passwd_path, "w", encoding="utf-8") as handle:
-                for user in parse(value):
-                    if user.line:
-                        handle.write(user.line + "\n")
-            return "this counts right away" + also
+            return write_live(self.passwd_path, value) + also
         except OSError:
             return "it is used from the next start of T-Pot on (tpot restart)" + also
 

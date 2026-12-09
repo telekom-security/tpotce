@@ -131,7 +131,9 @@ class StoreTest(unittest.TestCase):
         return users.load(self.repo, hasher=fake_hash)
 
     def test_add_passwd_remove(self):
+        os.chmod(self.passwd, 0o664)
         self.assertIn("right away", self.store().add("alice", "pw1"))
+        self.assertFalse(os.stat(self.passwd).st_mode & 0o007)
         self.assertEqual([u.name for u in self.store().users()], ["tsec", "alice"])
         self.store().passwd("tsec", "pw2")
         self.assertEqual(self.store().find("tsec").scheme, "bcrypt")
@@ -168,6 +170,14 @@ class StoreTest(unittest.TestCase):
         os.remove(self.passwd)
         os.makedirs(self.passwd)                          # cannot be opened as a file
         self.assertIn("next start", self.store().add("carol", "pw"))
+
+    def test_missing_live_path_does_not_claim_a_running_bind_is_updated(self):
+        with open(self.passwd) as pinned:
+            os.unlink(self.passwd)
+            note = self.store().add("carol", "pw")
+            self.assertIn("recreate nginx", note)
+            self.assertNotIn("carol:", pinned.read())
+            self.assertFalse(os.stat(self.passwd).st_mode & 0o007)
 
     @unittest.skipUnless(textual, "Rich is not installed, run with the venv of tpot")
     def test_cli(self):
@@ -345,7 +355,7 @@ class FileOnlyTest(unittest.TestCase):
         self.assertEqual(store.file_only(), [])                  # not offered, it does not block either
         self.assertIn("1 line(s) of nginxpasswd are kept in nginxpasswd.lost", store.add("carol", "pw"))
         self.assertEqual(self.read(passwd + ".lost"), "legacy:$1$salt$legacyhash\n")
-        self.assertEqual(oct(os.stat(passwd + ".lost").st_mode & 0o777), "0o660")
+        self.assertIn(os.stat(passwd + ".lost").st_mode & 0o777, (0o600, 0o660))
         self.assertNotIn("legacy", self.read(passwd))
         # removing a user of WEB_USER keeps nothing
         users.load(repo, hasher=fake_hash).remove("carol")
@@ -369,7 +379,7 @@ class FileOnlyTest(unittest.TestCase):
         inode = os.stat(self.lost).st_ino
         users.drop_lost(self.passwd, ["alice"])
         self.assertEqual(self.read(self.lost), "erin:$apr1$x$y\n")
-        self.assertEqual(oct(os.stat(self.lost).st_mode & 0o777), "0o660")
+        self.assertIn(os.stat(self.lost).st_mode & 0o777, (0o600, 0o660))
         self.assertNotEqual(os.stat(self.lost).st_ino, inode)
         self.assertEqual([n for n in os.listdir(os.path.dirname(self.lost)) if n.startswith(".")], [])
 

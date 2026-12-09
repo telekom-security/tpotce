@@ -221,6 +221,7 @@ and the certificate first and takes the access back if a step fails."
     exit 0
 fi
 fuUI_WARN "tpot is not available, using the previous deployment."
+myPASSWD_WRITER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tpotctl/nginx_passwd.py"
 cd "$HOME/tpotce" || exit 1
 
 myANSIBLE_PORT=64295
@@ -366,6 +367,14 @@ fuKEEP_LOST () {
   local myLOST="$1.lost" myENTRY myLINE myOUT myNAMES=$'\n'
   local -a myDROP=()
   myKEPT=0 myKEEP_REASON=""
+  if [[ -L "$1" || ( -e "$1" && ! -f "$1" ) ]]; then
+    myKEEP_REASON="$1 is not a regular password file"
+    return 1
+  fi
+  if ! myKEEP_REASON="$(python3 -I "$myPASSWD_WRITER" check "$1" 2>&1)"; then return 1; fi
+  if [[ -f "$myLOST" && ! -L "$myLOST" ]]; then
+    if ! myKEEP_REASON="$(python3 -I "$myPASSWD_WRITER" check "$myLOST" 2>&1)"; then return 1; fi
+  fi
   [ -s "$1" ] || return 0
   if [ ! -r "$1" ];
     then
@@ -387,17 +396,11 @@ fuKEEP_LOST () {
     then myKEEP_REASON="it is a link"
   elif [ -e "${myLOST}" ] && [ ! -f "${myLOST}" ];
     then myKEEP_REASON="it is not a regular file"
-  elif [ ! -e "${myLOST}" ];
-    then
-      if myOUT="$( { : > "${myLOST}"; } 2>&1 )";
-        then chmod 660 "${myLOST}"
-        else myKEEP_REASON="${myOUT##*: }"; myKEEP_REASON="${myKEEP_REASON:-the write failed}"
-      fi
   fi
   for myLINE in "${myDROP[@]}"; do
     [ -z "${myKEEP_REASON}" ] || break
-    grep -Fxq -- "${myLINE}" "${myLOST}" && continue
-    if myOUT="$( { printf '%s\n' "${myLINE}" >> "${myLOST}"; } 2>&1 )";
+    [[ -f "$myLOST" ]] && grep -Fxqf - "$myLOST" <<< "$myLINE" && continue
+    if myOUT="$(printf '%s\n' "$myLINE" | python3 -I "$myPASSWD_WRITER" append "$myLOST" 2>&1)";
       then myKEPT=$((myKEPT + 1))
       else myKEEP_REASON="${myOUT##*: }"; myKEEP_REASON="${myKEEP_REASON:-the write failed}"
     fi
@@ -542,12 +545,18 @@ if [ "${myRC}" == 0 ];
     # Update the T-Pot .env config and lswebpasswd (avoid the need to restart T-Pot) on the host,
     # both in place: lswebpasswd is bind mounted on its own, a new file would not reach nginx
     fuUI_INFO "Updating the SENSOR users on this HIVE and in the T-Pot .env config ..."
-    fuENV_SET "LS_WEB_USER" "${myENV_LS_WEB_USER}"
+    fuENV_SET "LS_WEB_USER" "${myENV_LS_WEB_USER}" || exit 1
     read -r -a myENTRIES <<< "${myENV_LS_WEB_USER}"
+    if [[ ! -e "$myLSWEBPASSWD" ]]; then
+      fuUI_HINT "Creating lswebpasswd. If nginx is running with the old file mounted, recreate nginx."
+    fi
     for myENTRY in "${myENTRIES[@]}"; do
       # one line each, whatever line ends the encoded entry has
       printf '%s\n' "$(echo -n "${myENTRY}" | base64 -d | tr -d '\n')"
-    done > "${myLSWEBPASSWD}"
+    done | python3 -I "$myPASSWD_WRITER" write "$myLSWEBPASSWD" || {
+      fuUI_ERROR "The SENSOR is deployed and .env updated, but the live password file was not updated; check its permissions and restart T-Pot."
+      exit 1
+    }
 fi
 
 # Done: what happened and what comes next

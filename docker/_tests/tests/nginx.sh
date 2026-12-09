@@ -151,10 +151,12 @@ prepare_nginx_harness() {
     -addext "subjectAltName=IP:${TEST_BIND_IP},DNS:localhost" \
     -keyout "${CERT_DIR}/nginx.key" -out "${CERT_DIR}/nginx.crt" >/dev/null 2>&1 \
     || test_die "Could not create a test certificate with openssl"
-  chmod 0644 "${CERT_DIR}/nginx.key" "${CERT_DIR}/nginx.crt"
+  chmod 0600 "${CERT_DIR}/nginx.key"
+  chmod 0644 "${CERT_DIR}/nginx.crt"
 
   # a throwaway web user; nginx reads {SHA} entries as well as the bcrypt ones of T-Pot
   WEB_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+  (umask 077; : > "${PASSWD_FILE}"; : > "${LSPASSWD_FILE}")
   python3 - "${WEB_USER}" "${WEB_PASSWORD}" > "${PASSWD_FILE}" <<'PY'
 import base64, hashlib, sys
 print(f"{sys.argv[1]}:{{SHA}}" + base64.b64encode(hashlib.sha1(sys.argv[2].encode()).digest()).decode())
@@ -164,7 +166,9 @@ PY
 import base64, hashlib, sys
 print(f"{sys.argv[1]}:{{SHA}}" + base64.b64encode(hashlib.sha1(sys.argv[2].encode()).digest()).decode())
 PY
-  chmod 0644 "${PASSWD_FILE}" "${LSPASSWD_FILE}"
+  docker run --rm --network none --entrypoint sh -v "${TEST_TMP_ROOT}:/fixture" "${INIT_IMAGE}" \
+    -ec 'chgrp 2000 /fixture/nginxpasswd /fixture/lswebpasswd /fixture/cert/nginx.key &&
+         chmod 660 /fixture/nginxpasswd /fixture/lswebpasswd /fixture/cert/nginx.key'
   write_logstash_standin
   write_burst_sender
 
@@ -762,6 +766,12 @@ main() {
   test_compose up -d --no-build >/dev/null
 
   test_wait_for_container || test_die "Nginx container did not stay running"
+  docker exec "${TEST_CONTAINER_NAME}" su -s /bin/sh nginx -c \
+    'head -c 0 /etc/nginx/nginxpasswd && head -c 0 /etc/nginx/lswebpasswd && ! head -c 0 /etc/nginx/cert/nginx.key 2>/dev/null' \
+    || test_die "Unexpected nginx worker access to password files or TLS key"
+  docker exec -u nobody "${TEST_CONTAINER_NAME}" sh -c \
+    '! head -c 0 /etc/nginx/nginxpasswd 2>/dev/null && ! head -c 0 /etc/nginx/lswebpasswd 2>/dev/null' \
+    || test_die "An unrelated uid can read an nginx password file"
   MAPPED_HTTPS_PORT="$(test_get_mapped_port nginx 64297)" || test_die "Could not resolve the mapped HTTPS port"
   test_info "Nginx is listening on https://${TEST_BIND_IP}:${MAPPED_HTTPS_PORT}"
 

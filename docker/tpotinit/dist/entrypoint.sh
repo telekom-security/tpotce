@@ -59,6 +59,11 @@ write_passwd_file() {
     local myKEPT=0 myKEPT_ONLY=0 myLEFT=0 myLEFT_ONLY=0 myLEFT_NAMES=$'\n' myLEFT_SEEN=$'\n'
     : "${myENV_HTPASSWD:?the hash formats of env_validate.sh are not there}"
     local -a myDROP=()
+    if [[ -L "$myFILE" || ( -e "$myFILE" && ! -f "$myFILE" ) ]]; then
+        echo "# Error: $myFILE is not a regular password file." >&2
+        return 1
+    fi
+    python3 -I /opt/tpot/bin/nginx_passwd.py check "$myFILE" || return 1
     for myENTRY in $2;
       do
         if [[ -n "${myENTRY}" ]];
@@ -88,22 +93,13 @@ write_passwd_file() {
         elif [[ -e "${myLOST}" && ! -f "${myLOST}" ]];
           then
             myREASON="it is not a regular file"
-        elif [[ ! -e "${myLOST}" ]];
-          then
-            if myOUT="$( { : > "${myLOST}"; } 2>&1 )";
-              then
-                chmod 660 "${myLOST}"
-              else
-                myREASON="${myOUT##*: }"
-                myREASON="${myREASON:-the write failed}"
-            fi
         fi
         for myLINE in "${myDROP[@]}";
           do
             [[ -z "${myREASON}" ]] || break
             # a line that is there already (or came twice) is not added again
-            grep -Fxq -- "${myLINE}" "${myLOST}" && continue
-            if myOUT="$( { printf '%s\n' "${myLINE}" >> "${myLOST}"; } 2>&1 )";
+            [[ -f "$myLOST" ]] && grep -Fxqf - "$myLOST" <<< "$myLINE" && continue
+            if myOUT="$(printf '%s\n' "$myLINE" | python3 -I /opt/tpot/bin/nginx_passwd.py append "$myLOST" 2>&1)";
               then
                 if [[ "${myLINE}" =~ ${myENV_HTPASSWD} ]];
                   then
@@ -125,7 +121,7 @@ write_passwd_file() {
         fi
     fi
     # truncated and written, the inode stays
-    printf '%s' "${myNEW}" > "${myFILE}"
+    printf '%s' "$myNEW" | python3 -I /opt/tpot/bin/nginx_passwd.py write "$myFILE" || return 1
     if [[ $((myKEPT + myKEPT_ONLY)) -gt 0 ]];
       then
         echo
@@ -257,7 +253,7 @@ for name in ("hold", "hold.ack", "check.lock", "quarantine", "catchup"):
 PY
 }
 
-# Folders 770, files 660 (no execute bit), nginx conf and cert 774 / 664, Dionaea samples 440;
+# Folders 770, files 660 (no execute bit), Dionaea samples 440;
 # links are not followed
 . /opt/tpot/bin/data_modes.sh
 
@@ -265,14 +261,14 @@ update_permissions() {
 	echo
 	echo "# Updating permissions ..."
 	echo
-	chown -R tpot:tpot /data
-	fuDATA_MODES /data
-	fuDATA_WEB_MODES /data/nginx/conf /data/nginx/cert
+	fuDATA_WEB_CHECK /data/nginx/conf /data/nginx/cert || return 1
+	chown -Rh tpot:tpot /data || return 1
+	fuDATA_MODES /data || return 1
 	fuDATA_SAMPLE_MODES /data/dionaea/binaries
 }
 
 # Update permissions
-update_permissions
+update_permissions || exit 1
 
 # T-Pot runs on Docker Engine for Linux only: host networking, the firewall rules and the
 # capture interface need the kernel of the host. Docker Desktop (macOS, Windows, Linux) runs
@@ -338,7 +334,7 @@ if [ -f "/data/uuid" ];
     echo
     echo "# Data folder is present, just cleaning up, please be patient ..."
     echo
-    /opt/tpot/bin/clean.sh "${TPOT_PERSISTENCE}" "${TPOT_PERSISTENCE_CYCLES}"
+    /opt/tpot/bin/clean.sh "${TPOT_PERSISTENCE}" "${TPOT_PERSISTENCE_CYCLES}" || exit 1
     echo
   else
     figlet "Setting up ..."
@@ -347,7 +343,7 @@ if [ -f "/data/uuid" ];
     echo
     echo "# Setting up data folder structure ..."
     echo
-    /opt/tpot/bin/clean.sh off
+    /opt/tpot/bin/clean.sh off || exit 1
     echo
     if [[ "${TPOT_TYPE}" == MOBILE ]]; then
       # Remember a fresh Mobile install, not a pending Kibana import. A legacy HIVE
@@ -376,18 +372,32 @@ if [[ "${TPOT_TYPE}" == HIVE ]] && fuCOMPOSE_HAS nginx; then
     echo "# Generating self signed certificate ..."
     echo
     myINTIP=$(/sbin/ip address show | awk '/inet .*brd/{split($2,a,"/"); print a[1]; exit}')
-    openssl req \
+    (
+      umask 077
+      certdir=/data/nginx/cert
+      work="$certdir/.initial-tls"
+      mkdir -m 700 "$work" || exit 1
+      trap 'rm -f "$work/nginx.key" "$work/nginx.crt"; rmdir "$work"' EXIT
+      openssl req \
           -nodes \
           -x509 \
           -sha384 \
           -newkey ec \
           -pkeyopt ec_paramgen_curve:P-384 \
-          -keyout "/data/nginx/cert/nginx.key" \
-          -out "/data/nginx/cert/nginx.crt" \
+          -keyout "$work/nginx.key" \
+          -out "$work/nginx.crt" \
           -days 3650 \
           -subj '/C=AU/ST=Some-State/O=Internet Widgits Pty Ltd' \
           -addext "subjectAltName = IP:${myINTIP}" || exit 1
-  elif [[ ! -s /data/nginx/cert/nginx.key || ! -s /data/nginx/cert/nginx.crt ]]; then
+      ln "$work/nginx.key" "$certdir/nginx.key" || exit 1
+      if ! ln "$work/nginx.crt" "$certdir/nginx.crt"; then
+        rm -f "$certdir/nginx.key"
+        exit 1
+      fi
+    ) || exit 1
+  elif [[ -L /data/nginx/cert/nginx.key || -L /data/nginx/cert/nginx.crt ||
+          ! -f /data/nginx/cert/nginx.key || ! -f /data/nginx/cert/nginx.crt ||
+          ! -s /data/nginx/cert/nginx.key || ! -s /data/nginx/cert/nginx.crt ]]; then
     echo "# Incomplete nginx key/certificate pair in /data/nginx/cert; restore the missing file." >&2
     exit 1
   fi
@@ -428,7 +438,7 @@ echo
 /opt/tpot/bin/updateip.sh
 
 # Update permissions
-update_permissions
+update_permissions || exit 1
 
 # Update NSM interfaces and set up Honeytrap NFQUEUE / Glutton native nftables TPROXY.
 echo

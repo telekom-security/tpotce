@@ -31,6 +31,11 @@ RUN apk --no-cache -U upgrade && \
       nginx-mod-http-brotli \
       nginx-mod-http-headers-more && \
     rm -rf /etc/nginx/conf.d/* /usr/share/nginx/html/*
+# nginx initgroups() retains the existing worker identity and adds the host admin
+# group for its read-only password binds. Only the master may traverse the TLS bind.
+RUN addgroup -g 2000 tpot && addgroup nginx tpot && \
+    mkdir -p /etc/nginx/master/cert && chmod 0700 /etc/nginx/master && \
+    ln -s master/cert /etc/nginx/cert
 #
 ## Add prepared web assets and Nginx / T-Pot specific configs
 COPY --from=assets --chown=root:www-data /out/var/lib/nginx/html/ /var/lib/nginx/html/

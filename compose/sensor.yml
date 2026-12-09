@@ -908,6 +908,8 @@ services:
     read_only: true
     tmpfs:
      - /tmp:uid=2000,gid=2000
+     - /data/nginx/conf:ro
+     - /data/nginx/cert:ro
     image: ${TPOT_REPO}/fluentbit:${TPOT_VERSION}
     pull_policy: ${TPOT_PULL_POLICY}
     volumes:
@@ -919,6 +921,7 @@ services:
 # Ewsposter service
   ewsposter:
     container_name: ewsposter
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
     logging:
       driver: json-file

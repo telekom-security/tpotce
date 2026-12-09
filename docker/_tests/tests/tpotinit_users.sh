@@ -21,7 +21,7 @@ Check the passwd files tpotinit writes from WEB_USER / LS_WEB_USER: a line whose
 a SENSOR keeps nothing; a .lost that cannot take the lines stops the start with the file as it
 was; a HIVE without WEB_USER is told what nginxpasswd still holds; a HIVE whose compose file
 has no nginx leaves both files as they are. The
-.lost files get the modes of nginx conf (664) and stay with TPOT_PERSISTENCE=off.
+.lost files get the private modes of nginx conf (660) and stay with TPOT_PERSISTENCE=off.
 
 The image only provides the tools (busybox base64, grep, chmod): create_web_users and the
 functions around it of dist/entrypoint.sh, the hash formats of dist/bin/env_validate.sh,
@@ -184,7 +184,7 @@ TPOT_TYPE=HIVE WEB_USER="$(b64 "${ALICE}")" LS_WEB_USER=""
 create_web_users /data > /dev/null
 check "modes: new .lost files" "660 660" "$(mode "${CONF}/nginxpasswd.lost") $(mode "${CONF}/lswebpasswd.lost")"
 update_permissions > /tmp/update.log 2>&1 || { echo "FAIL update_permissions"; sed 's/^/     /' /tmp/update.log; failed=1; }
-check "modes: after update_permissions as the passwd files" "664 664 664 664" \
+check "modes: after update_permissions as the passwd files" "660 660 660 660" \
       "$(mode "${CONF}/nginxpasswd") $(mode "${CONF}/lswebpasswd") $(mode "${CONF}/nginxpasswd.lost") $(mode "${CONF}/lswebpasswd.lost")"
 check "modes: owner tpot" "tpot:tpot tpot:tpot" "$(stat -c %U:%G "${CONF}/nginxpasswd.lost") $(stat -c %U:%G "${CONF}/lswebpasswd.lost")"
 bash /opt/tpot/bin/clean.sh off 30 > /tmp/clean-off.log 2>&1 || { echo "FAIL clean.sh off"; sed 's/^/     /' /tmp/clean-off.log; failed=1; }
@@ -222,6 +222,7 @@ main() {
     -v "${TPOTINIT_DIR}/dist/bin/data_modes.sh:/opt/tpot/bin/data_modes.sh:ro" \
     -v "${TPOTINIT_DIR}/dist/bin/clean.sh:/opt/tpot/bin/clean.sh:ro" \
     -v "${TPOTINIT_DIR}/dist/bin/env_validate.sh:/opt/tpot/bin/env_validate.sh:ro" \
+    -v "${TPOTINIT_DIR}/dist/bin/nginx_passwd.py:/opt/tpot/bin/nginx_passwd.py:ro" \
     -v "${TPOTINIT_DIR}/dist/entrypoint.sh:/work/entrypoint.sh:ro" \
     -v "${TEST_TMP_ROOT}/run.sh:/work/run.sh:ro" \
     "${IMAGE}" /work/run.sh 2>&1)" || status=$?

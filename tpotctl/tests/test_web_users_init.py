@@ -37,7 +37,7 @@ def functions():
         match = re.search(rf"^{name}\(\) \{{.*?^\}}", text, re.M | re.S)
         assert match, name
         found.append(match.group())
-    return "\n".join(found)
+    return "\n".join(found).replace("/opt/tpot/bin/nginx_passwd.py", str(ENV_VALIDATE.with_name("nginx_passwd.py")))
 
 
 class WebUsersInitTest(unittest.TestCase):
@@ -136,6 +136,38 @@ class WebUsersInitTest(unittest.TestCase):
         self.assertIsNone(self.lost(self.nginx))
         self.assertNotIn("Warning", out)
 
+    def test_private_fresh_and_restarted_files(self):
+        self.nginx.unlink()
+        self.lsweb.chmod(0o664)
+        inode = self.lsweb.stat().st_ino
+        self.run_init(web=entry(ALICE), lsweb=entry(OTTER))
+        self.assertEqual(self.lsweb.stat().st_ino, inode)
+        for path in (self.nginx, self.lsweb):
+            self.assertFalse(path.stat().st_mode & 0o007)
+
+    def test_live_link_is_not_rewritten(self):
+        self.nginx.unlink()
+        target = self.data / "elsewhere"
+        target.write_text("preserve")
+        self.nginx.symlink_to(target)
+        self.run_init(web=entry(ALICE), code=1)
+        self.assertEqual(target.read_text(), "preserve")
+
+    def test_failed_initial_tls_issue_does_not_publish_a_partial_pair(self):
+        cert = self.data / "nginx/cert"
+        cert.mkdir()
+        branch = ENTRYPOINT.read_text().split('if [[ "${TPOT_TYPE}" == HIVE ]] && fuCOMPOSE_HAS nginx; then\n')[1]
+        branch = branch.split("\nfi\n", 1)[0].replace("/data/", f"{self.data}/").replace("/sbin/ip", "ip")
+        result = subprocess.run(["bash", "-c", """
+            ip() { echo 'inet 127.0.0.1/8 brd'; }
+            openssl() {
+                while (( $# )); do case "$1" in -keyout|-out) echo partial > "$2";; esac; shift; done
+                return 1
+            }
+        """ + branch], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(cert.iterdir()), [])
+
     def test_an_empty_key_keeps_the_lines_and_warns(self):
         self.lsweb.write_text(f"{OTTER}\n{LYNX}\n")
         inode = self.lsweb.stat().st_ino
@@ -143,7 +175,7 @@ class WebUsersInitTest(unittest.TestCase):
         self.assertEqual(self.lsweb.read_text(), "")
         self.assertEqual(self.lsweb.stat().st_ino, inode, "lswebpasswd is written in place")
         self.assertEqual(self.lost(self.lsweb), f"{OTTER}\n{LYNX}\n")
-        self.assertEqual(oct(Path(f"{self.lsweb}.lost").stat().st_mode & 0o777), "0o660")
+        self.assertIn(Path(f"{self.lsweb}.lost").stat().st_mode & 0o777, (0o600, 0o660))
         self.assertIn("# Warning: 2 sensor user(s) of lswebpasswd are not in LS_WEB_USER and lose access, they "
                       "are kept in lswebpasswd.lost. Take them back with: tpot sensors import", out)
         # the next start adds nothing, it names what is left there

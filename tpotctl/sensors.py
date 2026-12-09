@@ -28,6 +28,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import ssl
 import string
@@ -42,7 +43,7 @@ from datetime import datetime, timedelta, timezone
 from stat import S_ISREG
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
-from tpotctl import users
+from tpotctl import nginx_passwd, users
 from tpotctl.bootstrap import REPO_DIR
 from tpotctl.envfile import EnvError, EnvFile
 
@@ -415,12 +416,7 @@ class Registry:
         except EnvError as err:
             raise SensorsError(str(err))
         try:
-            # in place: lswebpasswd is bind mounted on its own into nginx, as nginxpasswd
-            with open(self.lswebpasswd, "w", encoding="utf-8") as handle:
-                for user in users.parse(" ".join(entries)):
-                    if user.line:
-                        handle.write(user.line + "\n")
-            return "this counts right away"
+            return users.write_live(self.lswebpasswd, " ".join(entries))
         except OSError:
             return "it counts from the next start of T-Pot on (tpot restart)"
 
@@ -878,22 +874,50 @@ def renew_command(sans: List[str], key: str, cert: str) -> List[str]:
 def renew_cert(registry: Registry, sans: List[str], run: Callable = subprocess.run) -> str:
     """New key and certificate with these SANs, the old ones are kept as .bak-<time>."""
     directory = os.path.dirname(registry.cert)
-    key_tmp, cert_tmp = registry.key + ".new", registry.cert + ".new"
-    proc = run(renew_command(sans, key_tmp, cert_tmp), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-               universal_newlines=True)
-    if proc.returncode != 0:
-        for path in (key_tmp, cert_tmp):
-            if os.path.exists(path):
-                os.unlink(path)
-        raise SensorsError(f"openssl failed: {(proc.stderr or '').strip()}")
     stamp = time.strftime("%Y%m%d%H%M%S")
     try:
-        for current, new in ((registry.key, key_tmp), (registry.cert, cert_tmp)):
-            mode = os.stat(current).st_mode & 0o777 if os.path.exists(current) else 0o640
-            if os.path.exists(current):
-                os.replace(current, f"{current}.bak-{stamp}")
-            os.chmod(new, mode)
-            os.replace(new, current)
+        nginx_passwd.check_tree(directory)
+        with tempfile.TemporaryDirectory(prefix=".renew-", dir=directory) as work:
+            key_tmp, cert_tmp = (os.path.join(work, n) for n in ("nginx.key", "nginx.crt"))
+            proc = run(renew_command(sans, key_tmp, cert_tmp), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                       universal_newlines=True)
+            if proc.returncode:
+                raise SensorsError(f"openssl failed: {(proc.stderr or '').strip()}")
+            for path in (registry.key, registry.cert):
+                if os.path.lexists(path) and (os.path.islink(path) or not os.path.isfile(path)
+                                              or os.stat(path).st_nlink != 1):
+                    raise OSError(f"not a single-link regular file: {path}")
+            had_key = os.path.exists(registry.key)
+            key_mode = os.stat(registry.key).st_mode & 0o660 if had_key else 0o640
+            with open(key_tmp, "rb") as new:
+                nginx_passwd.protect(new.fileno(), key_mode)
+                gid = os.fstat(new.fileno()).st_gid
+            os.chown(cert_tmp, -1, gid)
+            os.chmod(cert_tmp, os.stat(registry.cert).st_mode & 0o666 if os.path.exists(registry.cert) else 0o644)
+            # Back up both names before changing either; the mounted directory always
+            # contains a pair, even if preparing the second backup fails.
+            for current in (registry.key, registry.cert):
+                if os.path.exists(current):
+                    backup = os.path.join(work, os.path.basename(current) + ".bak")
+                    with os.fdopen(nginx_passwd.open_regular(current, os.O_RDONLY), "rb") as src, \
+                            os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                        if current == registry.key:
+                            nginx_passwd.protect(dst.fileno(), key_mode)
+                        else:
+                            os.fchown(dst.fileno(), -1, gid)
+                            os.fchmod(dst.fileno(), os.fstat(src.fileno()).st_mode & 0o666)
+                    os.link(backup, f"{current}.bak-{stamp}")
+            os.replace(key_tmp, registry.key)
+            try:
+                os.replace(cert_tmp, registry.cert)
+            except OSError:
+                backup = f"{registry.key}.bak-{stamp}"
+                if had_key:
+                    os.replace(backup, registry.key)
+                else:
+                    os.unlink(registry.key)
+                raise
     except OSError as err:
         raise SensorsError(f"cannot replace the certificate in {directory}: {err}")
     return stamp

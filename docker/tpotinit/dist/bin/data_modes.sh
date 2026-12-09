@@ -2,7 +2,7 @@
 # The modes of the T-Pot data folder, sourced by entrypoint.sh and clean.sh.
 #
 # Folders get rwx and files rw for the owner and the group (770 / 660), the others nothing.
-# The folders of nginx (conf, cert) keep the read bit for the others (774 / 664), as before.
+# nginx's credential directories use the same private tpot group, including .lost files.
 # The samples of Dionaea (binaries/) are read only (440), as Dionaea stores them.
 # No container runs a program from the data folder, so no file there keeps an execute bit.
 #
@@ -12,7 +12,6 @@
 # meets and enters no linked folder; a path given here that is a link stays as it is.
 
 myDATA_MODE="u=rw,g=rw,o=,ug+X"
-myDATA_WEB_MODE="u=rw,g=rw,o=r,ug+X"
 
 # fuDATA_CHMOD <mode> <path>...
 fuDATA_CHMOD () {
@@ -27,7 +26,7 @@ fuDATA_CHMOD () {
         echo "# Warning: ${myPATH} is a link, its modes stay as they are."
         continue
     fi
-    chmod -R "${myMODE}" "${myPATH}"
+    chmod -R "${myMODE}" "${myPATH}" || return 1
   done
 }
 
@@ -36,12 +35,17 @@ fuDATA_MODES () {
   fuDATA_CHMOD "${myDATA_MODE}" "$@"
 }
 
-# fuDATA_WEB_MODES <path>...: folders 774, files 664 (nginx conf and cert)
+fuDATA_WEB_CHECK () {
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/nginx_passwd.py" tree "$@"
+}
+
+# fuDATA_WEB_MODES <path>...: nginx conf and cert may be absent (MOBILE).
 fuDATA_WEB_MODES () {
   local myPATH
+  fuDATA_WEB_CHECK "$@" || return 1
   for myPATH in "$@"; do
     if [[ -e "$myPATH" || -L "$myPATH" ]]; then
-      fuDATA_CHMOD "${myDATA_WEB_MODE}" "$myPATH" || return 1
+      fuDATA_MODES "$myPATH" || return 1
     fi
   done
 }

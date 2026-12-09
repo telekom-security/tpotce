@@ -4,6 +4,7 @@ services:
   logstash:
     build: .
     container_name: logstash
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
 #    environment:
 #     - LS_JAVA_OPTS=-Xms2048m -Xmx2048m

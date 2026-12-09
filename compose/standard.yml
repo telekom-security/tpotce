@@ -887,6 +887,7 @@ services:
 ## Elasticsearch service
   elasticsearch:
     container_name: elasticsearch
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
     logging:
       driver: json-file
@@ -942,6 +943,7 @@ services:
 ## Logstash service
   logstash:
     container_name: logstash
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
     logging:
       driver: json-file
@@ -1034,6 +1036,7 @@ services:
 # Ewsposter service
   ewsposter:
     container_name: ewsposter
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
     logging:
       driver: json-file

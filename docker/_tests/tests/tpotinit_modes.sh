@@ -17,7 +17,7 @@ usage() {
 Usage: $0 [options]
 
 Check the modes tpotinit gives the data folder: folders 770, files 660 (no execute bit),
-nginx conf and cert 774 / 664, the samples of Dionaea 440, and links are neither followed
+including nginx conf and cert, the samples of Dionaea 440, and links are neither followed
 nor changed. With TPOT_PERSISTENCE=off clean.sh keeps the identity and state of each service.
 
 The image only provides the tools (busybox chmod, logrotate, tar): dist/bin/data_modes.sh,
@@ -107,8 +107,8 @@ fuDATA_MODES /t >/dev/null
 fuDATA_WEB_MODES /t/web/ >/dev/null
 check "helper: files lose the execute bit" "660 660 660" "$(mode /t/run) $(mode /t/sub/plain) $(mode /t/sub/deeper/data)"
 check "helper: folders 770" "770 770 770" "$(mode /t) $(mode /t/sub) $(mode /t/sub/deeper)"
-check "helper: web files 664" "664 664 664" "$(mode /t/web/run) $(mode /t/web/sub/plain) $(mode /t/web/sub/deeper/data)"
-check "helper: web folders 774" "774 774 774" "$(mode /t/web) $(mode /t/web/sub) $(mode /t/web/sub/deeper)"
+check "helper: web files private" "660 660 660" "$(mode /t/web/run) $(mode /t/web/sub/plain) $(mode /t/web/sub/deeper/data)"
+check "helper: web folders private" "770 770 770" "$(mode /t/web) $(mode /t/web/sub) $(mode /t/web/sub/deeper)"
 outside_unchanged helper /t
 ln -s /outside/top /t/top
 out="$(fuDATA_MODES /t/top/ 2>&1)"
@@ -137,8 +137,8 @@ eval "$(sed -n '/^\. \/opt\/tpot\/bin\/data_modes.sh$/p; /^update_permissions() 
 check "entrypoint: update_permissions is there" "function" "$(type -t update_permissions)"
 update_permissions > /tmp/update.log 2>&1 || { echo "FAIL update_permissions"; sed 's/^/     /' /tmp/update.log; failed=1; }
 check "data: no file with an execute bit" "" "$(find /data -type f -perm /111 | sort | tr '\n' ' ')"
-check "data: every folder 770 (nginx conf and cert 774)" "" "$(find /data -type d ! -perm 770 | grep -Ev '^/data/nginx/(conf|cert)$' | sort | tr '\n' ' ')"
-check "data: nginx conf and cert" "774 774 664 664" "$(mode /data/nginx/conf) $(mode /data/nginx/cert) $(mode /data/nginx/conf/nginxpasswd) $(mode /data/nginx/cert/nginx.crt)"
+check "data: every folder 770" "" "$(find /data -type d ! -perm 770 | sort | tr '\n' ' ')"
+check "data: nginx conf and cert" "770 770 660 660" "$(mode /data/nginx/conf) $(mode /data/nginx/cert) $(mode /data/nginx/conf/nginxpasswd) $(mode /data/nginx/cert/nginx.crt)"
 check "data: files rw for owner and group" "660 660 660 660" "$(mode /data/cowrie/log/run) $(mode /data/elk/data/indices/x/segment) $(mode /data/ciscoasa/payloads/sample) $(mode /data/uuid)"
 check "dionaea: a new sample is 440 after update_permissions" 440 "$(mode /data/dionaea/binaries/new)"
 check "data: owner tpot" "tpot:tpot" "$(stat -c %U:%G /data/elk/data/indices/x/segment)"
@@ -187,6 +187,7 @@ main() {
   local output status=0
   output="$(docker run --rm --entrypoint bash \
     -v "${TPOTINIT_DIR}/dist/bin/data_modes.sh:/opt/tpot/bin/data_modes.sh:ro" \
+    -v "${TPOTINIT_DIR}/dist/bin/nginx_passwd.py:/opt/tpot/bin/nginx_passwd.py:ro" \
     -v "${TPOTINIT_DIR}/dist/bin/clean.sh:/opt/tpot/bin/clean.sh:ro" \
     -v "${TPOTINIT_DIR}/dist/entrypoint.sh:/work/entrypoint.sh:ro" \
     -v "${TEST_TMP_ROOT}/run.sh:/work/run.sh:ro" \

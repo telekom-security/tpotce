@@ -1180,6 +1180,10 @@ Without `tpot` the certificate can be changed by hand:
 ```
 sudo systemctl stop tpot
 
+# Restrict a legacy key before OpenSSL opens it for rewriting.
+if test -f "$HOME/tpotce/data/nginx/cert/nginx.key"; then
+    sudo chmod 600 "$HOME/tpotce/data/nginx/cert/nginx.key"
+fi
 sudo openssl req \
     -nodes \
     -x509 \
@@ -1192,12 +1196,23 @@ sudo openssl req \
     -subj '/C=AU/ST=Some-State/O=Internet Widgits Pty Ltd' \
     -addext "subjectAltName = IP:192.168.1.200, IP:1.2.3.4, DNS:my.primary.domain, DNS:my.secondary.domain"
     
-sudo chmod 664 $HOME/tpotce/data/nginx/cert/*
-sudo chown tpot:tpot $HOME/tpotce/data/nginx/cert/*
+sudo chown tpot:tpot "$HOME/tpotce/data/nginx/cert/"{nginx.key,nginx.crt}
+sudo chmod 660 "$HOME/tpotce/data/nginx/cert/"{nginx.key,nginx.crt}
 
 sudo systemctl start tpot
 ```
 Then copy `nginx.crt` to `~/tpotce/data/hive.crt` on every sensor and restart T-Pot there.
+
+Upgrade the **tpotinit and nginx images together**, refresh the edition/custom compose file and
+recreate its containers. An old tpotinit reopens the permissions; an old nginx worker cannot read
+the protected password files. The host `tpot` group (GID 2000) is trusted for administration;
+keep membership restricted. The nginx directories must not carry custom access/default ACLs.
+The two live password files remain individual read-only binds and are rewritten in place.
+If either was manually removed or replaced, recreate nginx: HUP cannot rebind a file.
+The root nginx master reads the certificate directory on start/reload;
+the worker cannot open the key. Other services mounting all of `/data` must retain the compose
+tmpfs masks on `nginx/conf` and `nginx/cert`. If a previous installation exposed credentials,
+tightening modes does not revoke copies: rotate affected passwords and the key.
 
 The T-Pot configuration file (`.env`) does allow to disable the SSL verification of the connections from Fluent Bit on the **Sensor** to the **Hive** by setting `LS_SSL_VERIFICATION=none` on the **Sensor** (the default is `full`). For security reasons this is only recommended for lab or test environments. Such a **Sensor** checks no certificate, nothing of the above affects it.
 

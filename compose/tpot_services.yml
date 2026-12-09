@@ -1260,6 +1260,7 @@ services:
   elasticsearch:
     x-tpot: {group: elk, description: "Elasticsearch, stores all events", hive_only: true}
     container_name: elasticsearch
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
     logging:
       driver: json-file
@@ -1317,6 +1318,7 @@ services:
   logstash:
     x-tpot: {group: elk, description: "Logstash, collects the honeypot logs", required: true, hive_only: true}
     container_name: logstash
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
     logging:
       driver: json-file
@@ -1365,6 +1367,8 @@ services:
     read_only: true
     tmpfs:
      - /tmp:uid=2000,gid=2000
+     - /data/nginx/conf:ro
+     - /data/nginx/cert:ro
     image: ${TPOT_REPO}/fluentbit:${TPOT_VERSION}
     pull_policy: ${TPOT_PULL_POLICY}
     volumes:
@@ -1445,6 +1449,7 @@ services:
   ewsposter:
     x-tpot: {group: tools, description: "Sends events to the T-Pot community backend"}
     container_name: ewsposter
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
     logging:
       driver: json-file

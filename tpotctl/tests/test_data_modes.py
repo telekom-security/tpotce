@@ -1,8 +1,9 @@
 """The modes tpotinit gives the data folder (docker/tpotinit/dist/bin/data_modes.sh): folders 770,
-files 660, nginx conf and cert 774 / 664, links neither followed nor changed. The scripts run
+files 660, including nginx conf and cert, links neither followed nor changed. The scripts run
 busybox chmod in the tpotinit image; the smoke test docker/_tests/tests/tpotinit_modes.sh checks
 them there, these tests run them with the chmod of this host where it reads X the same way."""
 import re
+import errno
 import sys
 import os
 import subprocess
@@ -36,6 +37,73 @@ def mode(path):
 class ScriptsTest(unittest.TestCase):
     """No script of tpotinit gives the data folder an execute bit on files any more."""
 
+    def test_whole_data_readers_cannot_open_nginx_secrets(self):
+        import yaml
+        files = list((ROOT / "compose").glob("*.yml")) + list((ROOT / "docker").rglob("docker-compose.yml"))
+        for path in files:
+            if "deprecated" in path.parts:
+                continue
+            for name, service in (yaml.safe_load(path.read_text()) or {}).get("services", {}).items():
+                if name == "tpotinit" or not any(isinstance(bind, str) and bind.split(":")[1:2] == ["/data"]
+                                                  for bind in service.get("volumes", [])):
+                    continue
+                with self.subTest(file=path.name, service=name):
+                    masks = {v.split(":")[0] for v in service.get("tmpfs", [])}
+                    self.assertTrue({"/data/nginx/conf", "/data/nginx/cert"} <= masks)
+
+    def test_each_housekeeping_pass_keeps_nginx_files_private(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            conf, cert = root / "nginx/conf", root / "nginx/cert"
+            conf.mkdir(parents=True)
+            cert.mkdir()
+            paths = [conf / n for n in ("nginxpasswd", "lswebpasswd", "lswebpasswd.lost")]
+            paths.append(cert / "nginx.key")
+            for path in paths:
+                path.touch(mode=0o600)
+            for command in ('fuDATA_MODES "$2"', 'fuDATA_WEB_MODES "$2/nginx/conf" "$2/nginx/cert"'):
+                subprocess.run(["bash", "-c", '. "$1"; ' + command, "_", str(HELPER), folder], check=True)
+                for path in paths:
+                    self.assertFalse(path.stat().st_mode & 0o007, path.name)
+
+    def test_housekeeping_rejects_linked_nginx_directory_before_changing_target(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "data").mkdir()
+            (root / "outside/conf").mkdir(parents=True)
+            (root / "data/nginx").symlink_to(root / "outside")
+            path = root / "outside/conf/nginxpasswd"
+            path.touch(mode=0o600)
+            result = subprocess.run(["bash", "-c", '. "$1"; fuDATA_WEB_MODES "$2/data/nginx/conf"',
+                                     "_", str(HELPER), folder], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(mode(path), 0o600)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux POSIX ACLs")
+    def test_inherited_named_acl_does_not_gain_password_access(self):
+        import struct
+        from tpotctl import nginx_passwd
+
+        with tempfile.TemporaryDirectory() as folder:
+            conf = Path(folder) / "nginx/conf"
+            conf.mkdir(parents=True)
+            acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, perm, who) for tag, perm, who in
+                ((1, 7, 0xffffffff), (2, 4, 4567), (4, 6, 0xffffffff), (16, 6, 0xffffffff), (32, 0, 0xffffffff)))
+            try:
+                os.setxattr(conf, "system.posix_acl_default", acl)
+            except OSError as error:
+                if error.errno == errno.ENOTSUP:
+                    self.skipTest("fixture filesystem does not support POSIX ACLs")
+                raise
+            live = conf / "nginxpasswd"
+            with self.assertRaises(PermissionError):
+                nginx_passwd.open_passwd(live)
+            self.assertFalse(live.exists())
+            live.touch(mode=0o600)  # legacy file with an inherited, initially masked named reader
+            os.removexattr(conf, "system.posix_acl_default")
+            nginx_passwd.check_tree(conf)
+            self.assertNotIn("system.posix_acl_access", os.listxattr(live))
+
     def test_absent_web_folders_are_optional_but_chmod_failures_are_not(self):
         with tempfile.TemporaryDirectory() as folder:
             result = subprocess.run(["bash", "-c", '''
@@ -59,8 +127,9 @@ class ScriptsTest(unittest.TestCase):
         self.assertIn('. "$(dirname "${BASH_SOURCE[0]}")/data_modes.sh"', CLEAN.read_text())
         self.assertIn(". /opt/tpot/bin/data_modes.sh", ENTRYPOINT.read_text())
         function = re.search(r"^update_permissions\(\) \{.*?^\}", ENTRYPOINT.read_text(), re.M | re.S).group()
-        self.assertIn("fuDATA_MODES /data\n", function)
-        self.assertIn("fuDATA_WEB_MODES /data/nginx/conf /data/nginx/cert", function)
+        self.assertIn("fuDATA_MODES /data || return 1", function)
+        self.assertLess(function.index("fuDATA_WEB_CHECK /data/nginx/conf /data/nginx/cert"),
+                        function.index("fuDATA_MODES /data"))
 
     def test_every_service_folder_gets_the_modes(self):
         """Every fuSERVICE of clean.sh that makes folders under /data also sets their modes."""
@@ -204,13 +273,13 @@ class HelperTest(unittest.TestCase):
             self.assertEqual(mode(folder), 0o770, folder)
         self.assert_outside_unchanged(root)
 
-    def test_web_files_664_folders_774(self):
+    def test_private_web_files_and_folders(self):
         root = self.tree(self.base / "conf")
         self.run_helper(f'fuDATA_WEB_MODES "{root}/"')
         for name in ("run", "sub/plain", "sub/deeper/data"):
-            self.assertEqual(mode(root / name), 0o664, name)
+            self.assertEqual(mode(root / name), 0o660, name)
         for folder in (root, root / "sub", root / "sub" / "deeper"):
-            self.assertEqual(mode(folder), 0o774, folder)
+            self.assertEqual(mode(folder), 0o770, folder)
         self.assert_outside_unchanged(root)
 
     def test_a_link_given_as_path_is_not_followed(self):
@@ -254,7 +323,7 @@ class PersistenceTest(unittest.TestCase):
 
     def run_function(self, helper, name, body, root, persistence):
         here = re.sub(r"(?<![\w/])/data(?=/|\s|$)", root, f"{name} () {{{body}}}")
-        script = ("fuDATA_MODES () { :; }\nfuDATA_SAMPLE_MODES () { :; }\nchown () { :; }\n" + helper + "\n" + here
+        script = ("fuDATA_MODES () { :; }\nfuDATA_WEB_MODES () { :; }\nfuDATA_SAMPLE_MODES () { :; }\nchown () { :; }\n" + helper + "\n" + here
                   + f"\nmyPERSISTENCE={persistence}\n{name}\n")
         result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -347,7 +416,7 @@ class SampleModesTest(unittest.TestCase):
 
     def test_the_scripts_set_the_sample_modes(self):
         function = re.search(r"^update_permissions\(\) \{.*?^\}", ENTRYPOINT.read_text(), re.M | re.S).group()
-        self.assertLess(function.index("fuDATA_MODES /data\n"),
+        self.assertLess(function.index("fuDATA_MODES /data || return 1"),
                         function.index("fuDATA_SAMPLE_MODES /data/dionaea/binaries"))
         text = CLEAN.read_text()
         self.assertLess(text.index("fuDATA_SAMPLE_MODES /data/dionaea/binaries"), text.index("tar -I"))

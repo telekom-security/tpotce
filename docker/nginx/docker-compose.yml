@@ -25,4 +25,5 @@ services:
     volumes:
      - $HOME/tpotce/data/nginx/cert/:/etc/nginx/cert/:ro
      - $HOME/tpotce/data/nginx/conf/nginxpasswd:/etc/nginx/nginxpasswd:ro
+     - $HOME/tpotce/data/nginx/conf/lswebpasswd:/etc/nginx/lswebpasswd:ro
      - $HOME/tpotce/data/nginx/log/:/var/log/nginx/

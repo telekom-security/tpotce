@@ -8,9 +8,10 @@ myWHITE="[0;0m"
 # Set pigz
 myPIGZ=$(which pigz)
 
-# Folders 770, files 660 (no execute bit), nginx conf and cert 774 / 664, Dionaea samples 440;
+# Folders 770, files 660 (no execute bit), Dionaea samples 440;
 # links are not followed
 . "$(dirname "${BASH_SOURCE[0]}")/data_modes.sh"
+fuDATA_WEB_CHECK /data/nginx/conf /data/nginx/cert || exit 1
 
 # Set persistence
 myPERSISTENCE=$1
@@ -81,9 +82,8 @@ fuLOGROTATE () {
 fuLOGROTATECONF
 
 # Ensure correct permissions and ownerships for logrotate to run without issues
-fuDATA_MODES /data
-chown tpot:tpot /data -R
-fuDATA_WEB_MODES /data/nginx/conf /data/nginx/cert
+chown -Rh tpot:tpot /data || exit 1
+fuDATA_MODES /data || exit 1
 # The samples of Dionaea stay read only (440) in the archive
 fuDATA_SAMPLE_MODES /data/dionaea/binaries
 
@@ -394,8 +394,8 @@ fuNGINX () {
   if [ "$myPERSISTENCE" != "on" ]; then rm -rf /data/nginx/log/*; fi
   mkdir -vp /data/nginx/{cert,conf,log}
   touch /data/nginx/log/error.log
+  chown -Rh tpot:tpot /data/nginx || return 1
   fuDATA_WEB_MODES /data/nginx/conf /data/nginx/cert
-  chown tpot:tpot /data/nginx -R
 }
 
 # Let's create a function to clean up and prepare rdphoneypot data
@@ -501,7 +501,7 @@ fuLOG4POT
 fuMAILONEY
 fuMEDPOT
 fuMINIPRINT
-if [[ "${TPOT_TYPE:-}" != MOBILE ]]; then fuNGINX; fi
+if [[ "${TPOT_TYPE:-}" != MOBILE ]]; then fuNGINX || exit 1; fi
 fuRDPHONEYPOT
 fuREDISHONEYPOT
 fuSENTRYPEER

@@ -7,6 +7,7 @@ services:
   ewsposter:
     build: .
     container_name: ewsposter
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
 #    cpu_count: 1
 #    cpus: 0.75

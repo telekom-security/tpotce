@@ -17,6 +17,8 @@ services:
     read_only: true
     tmpfs:
      - /tmp:uid=2000,gid=2000
+     - /data/nginx/conf:ro
+     - /data/nginx/cert:ro
     image: "ghcr.io/telekom-security/fluentbit:24.04.2"
     volumes:
      - $HOME/tpotce/data:/data

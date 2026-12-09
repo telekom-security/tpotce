@@ -5,6 +5,7 @@ services:
   elasticsearch:
     build: .
     container_name: elasticsearch
+    tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always
     environment:
      - bootstrap.memory_lock=true

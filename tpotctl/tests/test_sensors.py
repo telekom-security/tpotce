@@ -947,7 +947,9 @@ class RegistryTest(unittest.TestCase):
 
     def test_grant_record_revoke(self):
         registry = self.registry()
+        os.chmod(self.lswebpasswd, 0o664)
         self.assertIn("right away", registry.grant("sensor-new-fox", "pw"))
+        self.assertFalse(os.stat(self.lswebpasswd).st_mode & 0o007)
         registry.record(sensors.Sensor("sensor-new-fox", host="10.0.0.5", ssh_user="debian",
                                        hive_address="192.168.1.2", source="deployed"))
         again = self.registry()
@@ -981,13 +983,18 @@ class RegistryTest(unittest.TestCase):
 
     def test_renew_keeps_the_old_certificate(self):
         registry = self.registry()
+        os.chmod(registry.key, 0o664)
 
         def fake_openssl(command, **_kwargs):
+            work = os.path.dirname(command[command.index("-keyout") + 1])
+            self.assertEqual(stat.S_IMODE(os.stat(work).st_mode), 0o700)
             for flag in ("-keyout", "-out"):
                 with open(command[command.index(flag) + 1], "w") as handle:
                     handle.write("new\n")
             return mock.Mock(returncode=0, stderr="")
         stamp = sensors.renew_cert(registry, ["IP:10.0.0.1"], run=fake_openssl)
+        for path in (registry.key, f"{registry.key}.bak-{stamp}"):
+            self.assertFalse(os.stat(path).st_mode & 0o007)
         with open(registry.cert) as handle:
             self.assertEqual(handle.read(), "new\n")
         with open(f"{registry.cert}.bak-{stamp}") as handle:
