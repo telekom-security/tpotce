@@ -672,20 +672,25 @@ function fuLOSS_ADD () {   # $1 = backups | compose | elastic | elastic-step | i
 	echo "@@tpot loss $1 $2"
 }
 
-# Does the file of --accept-data-loss-file confirm this loss? It needs a line of the key, and every
+# Does the file of --accept-data-loss-file confirm this loss? For elastic, match the whole
+# finding: the version pair, data folder and copy advice matter. Otherwise it needs a line of the key, and every
 # name (the backups or images the step deletes) as a whole entry of the list in one of those lines:
 # the text after the first ": ", split at ", ", each entry without its " (<n> MB)" and the full stop
 # after the last one. A name that only begins like an entry (cowrie:24.04 for cowrie:24.04.1) or
 # lacks its end (20261010_tpot_backup for 20261010_tpot_backup.tar) is not confirmed.
 # An entry with ", " in it cannot be told from two entries, it is never confirmed. No loss names
 # one: the backups are *_tpot_backup*.tar of update.sh and an image reference has no comma.
-function fuLOSS_IN_FILE () {   # $1 = backups | elastic | elastic-step | images, $2... = the names it deletes
-	local myKEY="$1" myLINE="" myREST="" myENTRY="" myENTRIES="" myFOUND="" myNAME="" myHIT=""
-	shift
+function fuLOSS_IN_FILE () {   # $1 = key, $2 = loss text, $3... = the names it deletes
+	local myKEY="$1" myTEXT="$2" myLINE="" myREST="" myENTRY="" myENTRIES="" myFOUND="" myNAME="" myHIT=""
+	shift 2
 	[ -n "${myACCEPT_FILE}" ] && [ -r "${myACCEPT_FILE}" ] || return 1
 	while IFS= read -r myLINE || [ -n "${myLINE}" ];
 	  do
 	    myLINE="${myLINE%$'\r'}"
+	    if [ "${myKEY}" == "elastic" ]; then
+	        [ "${myLINE}" == "@@tpot loss elastic ${myTEXT}" ] && return 0
+	        continue
+	    fi
 	    case "${myLINE}" in
 	      "@@tpot loss ${myKEY}"|"@@tpot loss ${myKEY} "*) ;;
 	      *) continue ;;
@@ -740,7 +745,7 @@ function fuLOSS_CONFIRM () {   # $1 = backups | elastic | elastic-step | images,
 	    fuUI_WARN "${myTEXT} (confirmed with --accept-data-loss)"
 	    return 0
 	fi
-	if [ -n "${myACCEPT_FILE}" ] && fuLOSS_IN_FILE "${myKEY}" "$@";
+	if [ -n "${myACCEPT_FILE}" ] && fuLOSS_IN_FILE "${myKEY}" "${myTEXT}" "$@";
 	  then
 	    fuUI_WARN "${myTEXT} (confirmed with --accept-data-loss-file)"
 	    return 0
@@ -2370,6 +2375,12 @@ function fuES_COPY_TO () {
 	fi
 }
 
+# The same finding before the checkout moves and at the question after it. Only the
+# running updater can say whether its backup actually gives it a way back.
+function fuES_UPGRADE_TEXT () {   # $1 = old version, $2 = new version, $3 = data folder
+	echo "Elasticsearch ${1:-?} -> $2 upgrades the data in $3/elk on the next start. This cannot be undone and the backup of this run does not hold it. If the checkout stays on the new release, declining cannot prevent that upgrade on the next start of T-Pot. With T-Pot stopped, copy $3/elk/data first (sudo cp -a $3/elk/data $(fuES_COPY_TO)), then run the update again."
+}
+
 # The ways on after the Elasticsearch data did not go into the backup, for the hints of fuCHECK_ELASTIC
 # and the summary of a refusal. After a handover (myPREPARED) the next run starts with the update.sh
 # that started this run: --accept-data-loss goes after `--` then (an older update.sh stops with its
@@ -3484,7 +3495,6 @@ function fuCHECK_ELASTIC () {
 	    return
 	fi
 	[ -z "${myES_APPEND_STOPPED}" ] || fuELASTIC_REFUSED
-	myTEXT="Elasticsearch ${myOLD:-?} -> ${myNEW} upgrades the data in ${myDATA}/elk on the next start. This cannot be undone and the backup of this run does not hold it."
 	if [ -n "${myROLLBACK}" ];
 	  then
 	    fuUI_HINT "T-Pot is stopped right now. To keep a copy of the data, answer no, copy it, e.g.:"
@@ -3493,12 +3503,11 @@ function fuCHECK_ELASTIC () {
 	    [ "${myES_APPEND_KIND}" != "room" ] || fuUI_HINT "$(fuES_ROOM_TEXT)"
 	    fuUI_HINT "$(fuES_ACCEPT_TEXT)"
 	  else
-	    fuUI_HINT "T-Pot is stopped right now."
-	    myTEXT="${myTEXT} A no cannot stop the next start of T-Pot from upgrading the data: the checkout is already the new release. Copy ${myDATA}/elk/data first (sudo cp -a ${myDATA}/elk/data $(fuES_COPY_TO)), then run the update again."
+	    fuUI_HINT "T-Pot is stopped right now. The checkout is already the new release and this run cannot roll it back."
 	fi
-	# Ctrl+C at the question is a no as well: the checkout goes back either way
+	# Ctrl+C at the question is a no as well.
 	trap fuELASTIC_REFUSED INT
-	if fuLOSS_CONFIRM elastic "${myTEXT}";
+	if fuLOSS_CONFIRM elastic "$(fuES_UPGRADE_TEXT "${myOLD}" "${myNEW}" "${myDATA}")";
 	  then
 	    trap - INT
 	    echo
@@ -5469,7 +5478,7 @@ function fuCHECK_DATA_LOSS () {
 	              fuUI_OK "Elasticsearch ${myOLD:-?} -> ${myNEW}, the run adds its data to the backup (about $(( myES_NEED / 1048576 )) MB, $(( myES_FREE / 1048576 )) MB free)."
 	          else
 	            fuUI_HINT "The backup of the run cannot take the Elasticsearch data: ${myES_FITS_WHY}"
-	            fuLOSS_ADD elastic "Elasticsearch ${myOLD:-?} -> ${myNEW} upgrades the data in ${myDATA}/elk on the next start. This cannot be undone and the backup of this run does not hold it."
+	            fuLOSS_ADD elastic "$(fuES_UPGRADE_TEXT "${myOLD}" "${myNEW}" "${myDATA}")"
 	        fi
 	    fi
 	    # The images of every other tag go after the pull, as fuREMOVEOLDIMAGES will see them: the

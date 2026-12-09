@@ -506,6 +506,69 @@ class VersionTest(Scripts):
 
 class UpdatePlatformTest(Scripts):
 
+    def test_mobile_elastic_preflight_matches_the_late_loss_prompt(self):
+        tree = Path(self.tpotce)
+        git = ["git", "-C", self.tpotce, "-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+        compose = "# T-Pot: MOBILE\nservices:\n  elasticsearch:\n    image: x\n"
+        (tree / "compose").mkdir()
+        (tree / "compose/mobile.yml").write_text(compose)
+        (tree / "docker-compose.yml").write_text(compose)
+        (tree / ".env").write_text("TPOT_TYPE=MOBILE\nTPOT_VERSION=24.04.1\nTPOT_REPO=dtagdevsec\n")
+        dockerfile = tree / "docker/elk/elasticsearch/Dockerfile"
+        dockerfile.parent.mkdir(parents=True)
+        dockerfile.write_text("ARG ES_VER=9.3.5\n")
+        subprocess.run(git + ["init", "-q", "-b", "old"], check=True)
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-qm", "installed"], check=True)
+        subprocess.run(git + ["checkout", "-qb", "target"], check=True)
+        dockerfile.write_text("ARG ES_VER=9.5.4\n")
+        subprocess.run(git + ["commit", "-qam", "target"], check=True)
+        subprocess.run(git + ["checkout", "-q", "old"], check=True)
+        self.os_release.write_text('ID=debian\nVERSION_ID="12"\n')
+        self.stub("df", base.DF)
+        self.stub("du", base.DU)
+        (Path(self.home) / "df_size").write_text("1000000000\n")
+        (Path(self.home) / "df_avail").write_text("900000000\n")
+        self.stub("docker", '#!/bin/sh\n[ "$1 $2" = "image inspect" ] && echo ES_VER=9.3.5\n')
+        env = dict(TMPDIR=self.home, TPOT_MIGRATION_GUARD=self.home + "/absent")
+        early = self.run_plain(UPDATE_SH, "--check-data-loss", "-r", self.tpotce, "-b", "target", **env)
+        self.assertEqual(early.returncode, 3, early.stdout + early.stderr)
+        loss, = [line for line in early.stdout.splitlines() if line.startswith("@@tpot loss ")]
+        text = loss.removeprefix("@@tpot loss elastic ")
+        self.assertIn("9.3.5 -> 9.5.4", text)
+        self.assertEqual(dockerfile.read_text(), "ARG ES_VER=9.3.5\n")
+
+        subprocess.run(git + ["checkout", "-q", "target"], check=True)
+        head = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True)
+        archive = base.make_backup(self.home, {"rollback.txt": head})
+        runtime = f'myOLDVERSION=24.04.1\nmyARCHIVE={shlex.quote(archive)}\nfuCHECK_ELASTIC'
+        script = f'source {shlex.quote(UPDATE_SH)}\n' + runtime
+        code, out = base.at_terminal(["bash", "-c", script], self.env(TPOT_GUM="off", **env), self.tpotce,
+                                     answers=[("Accept this loss of data? (y/N)", b"no\r")])
+        self.assertEqual(code, 5, out)
+        self.assertIn("T-Pot stays stopped", out)
+        self.assertIn("the checkout is already the new release", out.lower())
+        self.assertIn(f"### [WARNING] - {text}\n### Accept this loss of data?", out)
+        self.assertIn("cannot prevent", text)
+        self.assertIn("copy", text.lower())
+        self.assertNotIn("the checkout is already the new release", early.stdout.lower())
+
+        confirmed = Path(self.home) / "confirmed"
+        confirmed.write_text(loss + "\n")
+        approved = 'myACCEPT_FILE="$HOME/confirmed"\n' + runtime
+        matching = self.source_update(approved, **env)
+        self.assertEqual(matching.returncode, 0, matching.stdout)
+        self.assertIn("(confirmed with --accept-data-loss-file)", matching.stdout)
+        dockerfile.write_text("ARG ES_VER=9.5.5\n")
+        changed = self.source_update(approved, **env)
+        self.assertEqual(changed.returncode, 5, changed.stdout)
+        self.assertIn("9.3.5 -> 9.5.5", changed.stdout)
+        dockerfile.write_text("ARG ES_VER=9.3.5\n")
+        unchanged = self.source_update(approved, **env)
+        self.assertEqual(unchanged.returncode, 0, unchanged.stdout)
+        self.assertIn("Elasticsearch stays on 9.3.5", unchanged.stdout)
+        self.assertNotIn("confirmed with", unchanged.stdout)
+
     def test_platform_case_matrix_decides_update_support(self):
         cases_path = Path(REPO) / "tpotctl" / "tests" / "platform_cases.json"
         cases = json.loads(cases_path.read_text(encoding="utf-8"))

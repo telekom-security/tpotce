@@ -2016,7 +2016,7 @@ DU = ('#!/bin/sh\nfor a; do f="$a"; done\n'
 # and start T-Pot again after a refusal
 ES_APPEND = ("fuSAME_DIR", "fuSAME_FS", "fuES_DATA_FITS", "fuARCHIVE_HAS_ES_DATA", "fuARCHIVE_NAME",
              "fuARCHIVE_LIST", "fuROTATE", "fuARCHIVE_RENAMED", "fuAPPEND_ES_DATA", "fuRESTART_AFTER_REFUSAL",
-             "fuDONE_ROLLED_BACK", "fuES_COPY_TO",
+             "fuDONE_ROLLED_BACK", "fuES_COPY_TO", "fuES_UPGRADE_TEXT",
              "fuES_ROOM_TEXT", "fuES_ACCEPT_TEXT", "fuES_STEP_REFUSED_ITEMS", "fuES_STEP_RESTORE_ITEMS",
              # the step of the data of an Elasticsearch before 8.19 through 8.19
              "fuES_NEEDS_STEP", "fuES_STEP_WHAT", "fuES_STEP_RESTORE_TEXT", "fuES_STEP_TEXT", "fuES_STEP_COMMANDS",
@@ -2053,7 +2053,8 @@ class DataLossTest(Harness):
     @staticmethod
     def functions(*names):
         """The functions of update.sh, as the tests of fuMIGRATE_RETENTION take them."""
-        return "eval \"$(sed -n '" + "; ".join(f"/^function {n} ()/,/^}}/p" for n in names) + "' update.sh)\"\n"
+        selectors = " ".join(f"-e '/^function {n} ()/,/^}}/p'" for n in names)
+        return f'eval "$(sed -n {selectors} update.sh)"\n'
 
     def write(self, name, text):
         with open(os.path.join(self.home, name), "w", encoding="utf-8") as out:
@@ -2358,8 +2359,9 @@ class DataLossTest(Harness):
         out = result.stdout + result.stderr
         self.assertEqual(result.returncode, 5, out)
         flat = " ".join(out.split())
-        self.assertIn("A no cannot stop the next start of T-Pot from upgrading the data: the checkout is already "
-                      f"the new release. Copy {self.tpotce}/data/elk/data first (sudo cp -a {self.tpotce}/data/elk/data "
+        self.assertIn("The checkout is already the new release", flat)
+        self.assertIn("declining cannot prevent that upgrade on the next start of T-Pot.", flat)
+        self.assertIn(f"copy {self.tpotce}/data/elk/data first (sudo cp -a {self.tpotce}/data/elk/data "
                       f"{self.backups}/elk_data_8.19.0), then run the update again.", flat)
         self.assertNotIn("answer no, copy it", out)                   # a no does not keep the data as it is
         self.assertNotIn("ROLLBACK", out)
@@ -2517,7 +2519,7 @@ class DataLossTest(Harness):
         }
     """)
     CHECK_FUNCTIONS = ("fuLOSS_ADD", "fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuDROP_OLDEST", "fuBACKUP_SIZE", "fuNO_ROOM",
-                       "fuCHECK_BACKUP_SPACE", "fuES_DATA_FITS", "fuSAME_FS", "fuES_NEEDS_STEP", "fuES_STEP_WHAT", "fuES_STEP_TEXT",
+                       "fuCHECK_BACKUP_SPACE", "fuES_DATA_FITS", "fuES_COPY_TO", "fuES_UPGRADE_TEXT", "fuSAME_FS", "fuES_NEEDS_STEP", "fuES_STEP_WHAT", "fuES_STEP_TEXT",
                        "fuENV_VALUE", "fuDATA_PATH", "fuCOMPOSE_HAS", "fuES_IMAGE_VERSION", "fuOLD_ES_VERSION", "fuIMAGE_PULLABLE", "fuSORT_IMAGES",
                        # the archive of 24.04.1 is there to be found, the check must not take it
                        "fuOLD_RELEASE_BACKUP", "fuOLD_UPDATER_ARCHIVE", "fuOLD_UPDATER_FRESH", "fuOLD_UPDATER_READ",
@@ -2926,13 +2928,13 @@ class DataLossTest(Harness):
         self.assertIn("ROLLBACK", out)
         self.assertNotIn("went on", out)
 
-    def test_a_file_with_the_elastic_line_confirms_the_upgrade(self):
+    def test_a_partial_elastic_line_does_not_confirm_the_upgrade(self):
         line = ("@@tpot loss elastic Elasticsearch 8.19.0 -> 9.1.0 upgrades the data in /x/elk on the next start.")
         result = self.bash(self.elastic(archive_has_data=False, extra=self.accept_file(line)))
         out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertIn("went on", out)
-        self.assertIn("(confirmed with --accept-data-loss-file)", out)
+        self.assertEqual(result.returncode, 5, out)
+        self.assertNotIn("went on", out)
+        self.assertNotIn("(confirmed with --accept-data-loss-file)", out)
 
     def backups_line(self, *names):
         listed = ", ".join(f"{name} (5 MB)" for name in names)
@@ -2969,7 +2971,7 @@ class DataLossTest(Harness):
     def confirmed(self, key, line, *names):
         """fuLOSS_IN_FILE of the file with this line: rc 0 for confirmed. The key and the names go through a
         file, one per line, into the arguments: no shell quoting, a name may hold any character but a newline."""
-        self.write("loss_args", "".join(f"{item}\n" for item in (key,) + names))
+        self.write("loss_args", "".join(f"{item}\n" for item in (key, "", *names)))
         result = self.bash(self.accept_file(line) + self.functions("fuLOSS_IN_FILE")
                            + 'myARGS=()\nwhile IFS= read -r myA; do myARGS+=("${myA}"); done < "$HOME/loss_args"\n'
                            + 'fuLOSS_IN_FILE "${myARGS[@]}"; echo "rc=$?"\n')
