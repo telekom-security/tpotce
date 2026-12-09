@@ -882,6 +882,10 @@ and contain one nonempty UTF-8 line. A password from stdin is kept in a private 
 removed on success, failure or cancellation. A file you supplied is only read: remove it afterwards
 when no longer needed. Only one of `-P` and `-B` can read stdin.
 
+With `-P`, the installer passes the web password to `htpasswd` on stdin. It also writes
+the resulting encoded bcrypt verifier to `WEB_USER` without putting it in the writer's
+process arguments. The `.env` format used by the T-Pot Manager and nginx is unchanged.
+
 ⚠️ ***`-s` requires working passwordless `sudo`, `-B`, or a root start with `--user`.*** The secure
 mode prepares a usable account password and another sudo grant before configuring the host, then
 removes T-Pot's permanent passwordless rule after the last privileged installation step. Foreign

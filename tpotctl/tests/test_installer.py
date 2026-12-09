@@ -62,15 +62,6 @@ class FreshInstallEnvTest(unittest.TestCase):
     def test_install_sh_writes_only_the_mobile_role_web_user_and_update_switch_into_env(self):
         with open(INSTALL_SH, encoding="utf-8") as handle:
             text = handle.read()
-        setter = text[text.index("env_set() {"):text.index("\n}", text.index("env_set() {"))]
-        writes = [line.strip() for line in setter.splitlines()
-                  if "myTPOT_CONF_FILE" in line and not line.strip().startswith(("#", "myTPOT_CONF_FILE=",
-                                                                                  "fuUI_INFO"))]
-        # env_set: the line in place, or (a .env without it) at the end on a line of its own
-        self.assertEqual(writes, ['if grep -q "^$1=" "${myTPOT_CONF_FILE}";',
-                                  'sed -i "s|^$1=.*|$1=$2|" "${myTPOT_CONF_FILE}"',
-                                  '[ -z "$(tail -c 1 "${myTPOT_CONF_FILE}")" ] || echo >> "${myTPOT_CONF_FILE}"',
-                                  'echo "$1=$2" >> "${myTPOT_CONF_FILE}"'])
         self.assertEqual(re.findall(r"^\s*env_set (\S+) (\S+)", text, re.M),
                          [("TPOT_TYPE", "MOBILE"), ("TPOT_AUTO_UPDATES", "DISABLED"),
                           ("WEB_USER", '"${myWEB_USER_ENC_B64}"')])

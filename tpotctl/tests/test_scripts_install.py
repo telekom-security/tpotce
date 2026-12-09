@@ -1320,12 +1320,13 @@ PY
         self.assertEqual([line for line in result.stderr.splitlines() if not line.startswith("###")], [],
                          result.stderr)
 
-    def spy_on_the_children(self):
+    def spy_on_the_children(self, verifier):
         """Every stub and a few real tools write down whether the web password is in their environment."""
         real = {name: shutil.which(name) for name in ("sed", "cp", "base64", "git", "tr", "whoami", "grep")}
         # the real env and grep: a spy in the grep stub must not call itself
         spy = (f'{shutil.which("env") or "/usr/bin/env"} | {real["grep"] or "/usr/bin/grep"} -q "^myWEB_PW=" '
-               '&& echo "${0##*/}" >> "$HOME/saw_pw"\necho "${0##*/}" >> "$HOME/ran"\n')
+               '&& echo "${0##*/}" >> "$HOME/saw_pw"\necho "${0##*/}" >> "$HOME/ran"\n'
+               f'case "$*" in *{verifier}*) echo "${{0##*/}}" >> "$HOME/saw_pw" ;; esac\n')
         for name in os.listdir(self.bin):
             path = os.path.join(self.bin, name)
             with open(path, encoding="utf-8") as handle:
@@ -1334,7 +1335,10 @@ PY
             write(path, head + "\n" + spy + rest, 0o755)
         for name, path in real.items():
             if path and not os.path.exists(os.path.join(self.bin, name)):
-                write(os.path.join(self.bin, name), "#!/bin/sh\n" + spy + f'exec {path} "$@"\n', 0o755)
+                # Emulate Debian's sed -i on a macOS host, after inspecting the original argv.
+                adapt = ('if [ "$1" = -i ]; then shift; set -- -i "" "$@"; fi\n'
+                         if name == "sed" and sys.platform == "darwin" and path == "/usr/bin/sed" else "")
+                write(os.path.join(self.bin, name), "#!/bin/sh\n" + spy + adapt + f'exec {path} "$@"\n', 0o755)
 
     def saw_pw(self):
         path = os.path.join(self.home, "saw_pw")
@@ -1347,7 +1351,8 @@ PY
         """r2-RA 12: the web password goes to htpasswd on stdin only; no child (the playbook, docker, sudo,
         htpasswd itself, sed, ...) has it in its environment, whether it came with -p, -P or the
         environment install.sh was started with."""
-        self.spy_on_the_children()
+        verifier = base64.b64encode(b"admin:$2y$05$hash").decode()
+        self.spy_on_the_children(verifier)
         password = "Secret-pw-4711"
         pw_file = os.path.join(self.home, "pw")
         write(pw_file, password + "\n", 0o600)
@@ -1366,6 +1371,11 @@ PY
                 for child in ("htpasswd", "ansible-playbook", "docker", "sudo", "sed"):
                     self.assertIn(child, ran)
                 self.assertEqual(self.saw_pw(), [])
+                self.assertNotIn(verifier, result.stdout)
+                from tpotctl.envfile import EnvFile
+                env_path = os.path.join(self.tpotce, ".env")
+                self.assertEqual(EnvFile(env_path).get("WEB_USER"), verifier)
+                self.assertEqual(os.stat(env_path).st_mode & 0o777, 0o600)
 
     def test_a_missing_web_user_line_is_added(self):
         """A .env without the WEB_USER line gets one at the end (a sed of the line would change nothing)."""

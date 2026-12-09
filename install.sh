@@ -2798,7 +2798,8 @@ env_set() {
   # env_set <key> <value>: the line in .env in place, or (a .env without it) at the end on a line of its own
   if grep -q "^$1=" "${myTPOT_CONF_FILE}";
     then
-      sed -i "s|^$1=.*|$1=$2|" "${myTPOT_CONF_FILE}"
+      # WEB_USER contains a password verifier. Feed sed its program on stdin, not in argv.
+      printf 's|^%s=.*|%s=%s|\n' "$1" "$1" "$2" | sed -i -f - "${myTPOT_CONF_FILE}"
     else
       [ -z "$(tail -c 1 "${myTPOT_CONF_FILE}")" ] || echo >> "${myTPOT_CONF_FILE}"
       echo "$1=$2" >> "${myTPOT_CONF_FILE}"
@@ -3580,11 +3581,14 @@ elif [ "${myTPOT_TYPE}" == "HIVE" ];
     mark_phase user
     fuUI_INFO "Creating the web user ${myWEB_USER} in ${myTPOT_CONF_FILE}"
     # bcrypt, as `tpot users` creates them; the password goes through stdin, not argv
-    myWEB_USER_ENC=$(printf "%s" "${myWEB_PW}" | htpasswd -n -i -B "${myWEB_USER}")
+    myWEB_USER_ENC=$(printf "%s" "${myWEB_PW}" | htpasswd -n -i -B "${myWEB_USER}") \
+      || install_failed "The web password could not be hashed" "Check that htpasswd is installed"
     # nothing after this needs the password
     unset myWEB_PW myWEB_PW2
-    myWEB_USER_ENC_B64=$(echo -n "${myWEB_USER_ENC}" | base64 -w0)
-    env_set WEB_USER "${myWEB_USER_ENC_B64}"
+    myWEB_USER_ENC_B64=$(printf "%s" "${myWEB_USER_ENC}" | base64 -w0) \
+      || install_failed "The web user could not be encoded" "Check that base64 is installed"
+    env_set WEB_USER "${myWEB_USER_ENC_B64}" \
+      || install_failed "The web user could not be saved" "Check ${myTPOT_CONF_FILE}"
     echo
 fi
 
