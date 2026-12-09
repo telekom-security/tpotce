@@ -3,6 +3,7 @@ import errno
 import grp
 import os
 import stat
+import subprocess
 import sys
 from contextlib import contextmanager
 
@@ -83,6 +84,73 @@ def open_regular(path, flags):
         return regular_at(directory, name, flags)
 
 
+def initial_tls(path, publish=False):
+    """Resolve only states left by first issuance. Never unlink a live name."""
+    names = ("nginx.key", "nginx.crt")
+    key = names[0]
+    stage = ".initial-tls"
+
+    def require(condition):
+        if not condition:
+            raise OSError(errno.EPERM, f"ambiguous {path}/{stage}; inspect before restarting")
+
+    with web_directory(path) as cert:
+        work = os.open(stage, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=cert)
+        try:
+            owner = os.geteuid()
+            info = os.fstat(work)
+            require(info.st_uid == owner and stat.S_IMODE(info.st_mode) & 0o777 == 0o700)
+            check_directory(work)
+            staged = {n: os.stat(n, dir_fd=work, follow_symlinks=False) for n in os.listdir(work)}
+            require(staged.keys() <= set(names))
+            live = {}
+            for name in names:
+                try:
+                    live[name] = os.stat(name, dir_fd=cert, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+            for name, item in live.items():
+                require(stat.S_ISREG(item.st_mode) and item.st_size and item.st_nlink == 1 + (name in staged))
+            for name, item in staged.items():
+                require(stat.S_ISREG(item.st_mode) and item.st_uid == owner and not item.st_mode & 0o077
+                        and item.st_nlink == 1 + (name in live)
+                        and (name not in live or os.path.samestat(item, live[name])))
+            if publish or len(live) == 1:
+                require(set(staged) == set(names) and all(item.st_size for item in staged.values()))
+                require(not live if publish else set(live) == {key})
+            if publish or (live and staged):
+                public = []
+                for name in names:
+                    source = work if name in staged else cert
+                    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=source), "rb") as src:
+                        os.fsync(src.fileno())
+                        if not publish:
+                            # Older issuers did not sync the staged pair before linking the key.
+                            args = (["pkey", "-pubout", "-passin", "pass:"] if name == key
+                                    else ["x509", "-noout", "-pubkey"])
+                            result = subprocess.run(["openssl", *args], stdin=src, capture_output=True)
+                            require(result.returncode == 0 and result.stdout)
+                            public.append(result.stdout)
+                require(publish or public[0] == public[1])
+                os.fsync(work)
+                os.fsync(cert)
+                for name in names:
+                    if name not in live:
+                        os.link(name, name, src_dir_fd=work, dst_dir_fd=cert, follow_symlinks=False)
+                        os.fsync(cert)
+            # With nothing published, the generator may have died mid-write: discard
+            # its private files. Otherwise persist the live links before dropping ours.
+            os.fsync(cert)
+            for name in staged:
+                os.unlink(name, dir_fd=work)
+            os.fsync(work)
+            require(os.path.samestat(info, os.stat(stage, dir_fd=cert, follow_symlinks=False)))
+            os.rmdir(stage, dir_fd=cert)
+            os.fsync(cert)
+        finally:
+            os.close(work)
+
+
 def check_tree(path):
     # Before a recursive ownership/mode pass: refuse links, including hard links,
     # and do not let chmod re-enable an old named ACL on a key or recovery file.
@@ -125,7 +193,9 @@ def open_passwd(path, append=False):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "tree":
+        if sys.argv[1] in ("recover-tls", "publish-tls"):
+            initial_tls(sys.argv[2], publish=sys.argv[1] == "publish-tls")
+        elif sys.argv[1] == "tree":
             for path in sys.argv[2:]:
                 check_tree(path)
         elif sys.argv[1] == "check":

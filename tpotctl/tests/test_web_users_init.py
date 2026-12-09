@@ -92,6 +92,7 @@ class WebUsersInitTest(unittest.TestCase):
         '''
         text = (text.replace("/opt/tpot/bin/clean.sh", "clean").replace("/sbin/ip", "ip")
                 .replace("/opt/tpot/bin/kibana_objects.py", str(ROOT / "tpotctl/kibana_objects.py"))
+                .replace("/opt/tpot/bin/nginx_passwd.py", str(ENV_VALIDATE.with_name("nginx_passwd.py")))
                 .replace("/data", str(self.data)))
         cleaner = (ENTRYPOINT.parent / "bin/clean.sh").read_text()
         nginx = re.search(r"^fuNGINX \(\) \{.*?^\}", cleaner, re.M | re.S).group()
@@ -153,20 +154,185 @@ class WebUsersInitTest(unittest.TestCase):
         self.run_init(web=entry(ALICE), code=1)
         self.assertEqual(target.read_text(), "preserve")
 
+    def tls_start(self, generator=None):
+        text = ENTRYPOINT.read_text()
+        modes = ENV_VALIDATE.with_name("data_modes.sh")
+        preflight = text.split("# Update permissions\n", 1)[1].split("# T-Pot runs", 1)[0]
+        branch = text.split('if [[ "${TPOT_TYPE}" == HIVE ]] && fuCOMPOSE_HAS nginx; then\n')[1].split("\nfi\n", 1)[0]
+        script = f'. "{modes}"\n' + re.search(r"^update_permissions\(\) \{.*?^\}", text, re.M | re.S).group()
+        script += """
+            chown() { :; }
+            fuDATA_MODES() { :; }
+            ip() { echo 'inet 127.0.0.1/8 brd'; }
+        """ + (generator or "") + "\n" + preflight + branch
+        script = script.replace("/data/", f"{self.data}/").replace("/sbin/ip", "ip")
+        script = script.replace("/opt/tpot/bin/", f"{ENV_VALIDATE.parent}/")
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
     def test_failed_initial_tls_issue_does_not_publish_a_partial_pair(self):
         cert = self.data / "nginx/cert"
         cert.mkdir()
-        branch = ENTRYPOINT.read_text().split('if [[ "${TPOT_TYPE}" == HIVE ]] && fuCOMPOSE_HAS nginx; then\n')[1]
-        branch = branch.split("\nfi\n", 1)[0].replace("/data/", f"{self.data}/").replace("/sbin/ip", "ip")
-        result = subprocess.run(["bash", "-c", """
-            ip() { echo 'inet 127.0.0.1/8 brd'; }
+        result = self.tls_start("""
             openssl() {
                 while (( $# )); do case "$1" in -keyout|-out) echo partial > "$2";; esac; shift; done
                 return 1
-            }
-        """ + branch], capture_output=True)
+            }""")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(list(cert.iterdir()), [])
+
+    def test_tls_restart_at_publication_cuts(self):
+        cert = self.data / "nginx/cert"
+        stage = cert / ".initial-tls"
+        key, crt = "nginx.key", "nginx.crt"
+        subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "ec",
+                        "-pkeyopt", "ec_paramgen_curve:P-384", "-subj", "/CN=fixture",
+                        "-keyout", str(self.data / key), "-out", str(self.data / crt)],
+                       check=True, capture_output=True)
+        for staged, live in (((), ()), ((key,), ()), ((key, crt), ()), ((key, crt), (key,)),
+                             ((key, crt), (key, crt)), ((crt,), (key, crt)), ((), (key, crt))):
+            with self.subTest(staged=staged, live=live):
+                stage.mkdir(mode=0o700, parents=True)
+                for name in set(staged) | set(live):
+                    path = (stage if name in staged else cert) / name
+                    path.write_bytes((self.data / name).read_bytes())
+                    path.chmod(0o600)
+                    if name in staged and name in live:
+                        os.link(path, cert / name)
+                original = {name: (cert / name).stat().st_ino for name in live}
+                generator = """openssl() {
+                    while (( $# )); do case "$1" in -keyout|-out) echo generated > "$2";; esac; shift; done
+                }"""
+                try:
+                    for _ in range(2):
+                        done = self.tls_start(generator)
+                        self.assertEqual(done.returncode, 0, done.stderr)
+                        self.assertFalse(stage.exists())
+                        for name in (key, crt):
+                            path = cert / name
+                            info = path.stat()
+                            self.assertEqual((info.st_nlink, info.st_mode & 0o007), (1, 0))
+                            expected = (self.data / name).read_bytes() if live else b"generated\n"
+                            self.assertTrue(path.read_bytes() == expected)
+                            self.assertEqual(original.setdefault(name, info.st_ino), info.st_ino)
+                finally:
+                    for parent in (stage, cert):
+                        if parent.exists():
+                            for path in parent.iterdir():
+                                path.unlink()
+                            parent.rmdir()
+
+    def test_tls_restart_refuses_ambiguous_or_untrusted_stage(self):
+        cert = self.data / "nginx/cert"
+        cert.mkdir()
+        stage = cert / ".initial-tls"
+        outside = self.data / "operator"
+        outside.write_text("operator")
+        for case in ("linked-stage", "unexpected", "linked-key", "external-hardlink", "unsafe-mode",
+                     "unrelated-live", "damaged-pair", "damaged-published-pair"):
+            with self.subTest(case=case):
+                if case == "linked-stage":
+                    stage.symlink_to(self.data)
+                else:
+                    stage.mkdir(mode=0o700)
+                    if case == "unexpected":
+                        (stage / "operator-notes").touch()
+                    elif case == "linked-key":
+                        (stage / "nginx.key").symlink_to(outside)
+                    elif case == "external-hardlink":
+                        os.link(outside, stage / "nginx.key")
+                    elif case == "unsafe-mode":
+                        stage.chmod(0o770)
+                    elif case == "unrelated-live":
+                        (stage / "nginx.key").touch(mode=0o600)
+                        (cert / "nginx.key").write_text("operator-key")
+                    else:
+                        for name in ("nginx.key", "nginx.crt"):
+                            path = stage / name
+                            path.write_text("damaged")
+                            path.chmod(0o600)
+                        os.link(stage / "nginx.key", cert / "nginx.key")
+                        if case == "damaged-published-pair":
+                            os.link(stage / "nginx.crt", cert / "nginx.crt")
+                for _ in range(2):
+                    done = self.tls_start()
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertTrue(stage.exists())
+                    self.assertEqual(outside.read_text(), "operator")
+                    if case == "unrelated-live":
+                        self.assertEqual((cert / "nginx.key").read_text(), "operator-key")
+                    self.assertEqual((cert / "nginx.crt").exists(), case == "damaged-published-pair")
+                if stage.is_symlink():
+                    stage.unlink()
+                else:
+                    for item in stage.iterdir():
+                        item.unlink()
+                    stage.rmdir()
+                (cert / "nginx.key").unlink(missing_ok=True)
+                (cert / "nginx.crt").unlink(missing_ok=True)
+
+    def test_tls_restart_does_not_claim_a_different_issuers_stage(self):
+        from unittest.mock import patch
+        from tpotctl import nginx_passwd
+
+        cert = self.data / "nginx/cert"
+        stage = cert / ".initial-tls"
+        stage.mkdir(mode=0o700, parents=True)
+        key = stage / "nginx.key"
+        key.touch(mode=0o600)
+        if os.geteuid() == 0:
+            for path in (stage, key):
+                os.chown(path, 65534, -1)
+                self.assertNotEqual(self.tls_start().returncode, 0)
+                self.assertTrue(key.exists())
+                self.assertEqual(path.stat().st_uid, 65534)
+                os.chown(path, 0, -1)
+        else:
+            with patch.object(os, "geteuid", return_value=os.geteuid() + 1), self.assertRaises(PermissionError):
+                nginx_passwd.initial_tls(cert)
+            self.assertTrue(key.exists())
+
+    def test_sigkill_during_real_tls_publication_recovers(self):
+        cert = self.data / "nginx/cert"
+        cert.mkdir()
+        # Interrupt only the publication child at a real filesystem operation.
+        hook = self.bin / "cut.py"
+        hook.write_text("""
+import os, runpy, signal, sys
+when, script = sys.argv[1:3]
+sys.argv = sys.argv[2:]
+op = 'unlink' if when == 'cleanup' else 'link'
+real = getattr(os, op)
+def interrupt(*args, **kwargs):
+    if when == 'before':
+        os.kill(os.getpid(), signal.SIGKILL)
+    real(*args, **kwargs)
+    if args[0] == when or when == 'cleanup':
+        os.kill(os.getpid(), signal.SIGKILL)
+setattr(os, op, interrupt)
+runpy.run_path(script, run_name="__main__")
+""")
+        for name in ("before", "nginx.key", "nginx.crt", "cleanup"):
+            with self.subTest(cut=name):
+                cut = f'''python3() {{
+                    if [[ "$3" == publish-tls ]]; then
+                        "{sys.executable}" -I "{hook}" {name} "$2" "$3" "$4"
+                    else command python3 "$@"; fi
+                }}'''
+                self.assertNotEqual(self.tls_start(cut).returncode, 0)
+                key = cert / "nginx.key"
+                before = key.stat().st_ino if key.exists() else None
+                self.assertEqual(key.exists(), name != "before")
+                self.assertTrue((cert / ".initial-tls").is_dir())
+                for _ in range(2):
+                    done = self.tls_start()
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    if before is None:
+                        before = key.stat().st_ino
+                    self.assertEqual((key.stat().st_ino, key.stat().st_nlink), (before, 1))
+                    self.assertEqual((cert / "nginx.crt").stat().st_nlink, 1)
+                    self.assertFalse((cert / ".initial-tls").exists())
+                key.unlink()
+                (cert / "nginx.crt").unlink()
 
     def test_an_empty_key_keeps_the_lines_and_warns(self):
         self.lsweb.write_text(f"{OTTER}\n{LYNX}\n")

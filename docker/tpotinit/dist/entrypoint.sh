@@ -268,6 +268,10 @@ update_permissions() {
 }
 
 # Update permissions
+if [[ -e /data/nginx/cert/.initial-tls || -L /data/nginx/cert/.initial-tls ]]; then
+  # Resolve our interrupted links before the single-link check and recursive chown.
+  python3 -I /opt/tpot/bin/nginx_passwd.py recover-tls /data/nginx/cert || exit 1
+fi
 update_permissions || exit 1
 
 # T-Pot runs on Docker Engine for Linux only: host networking, the firewall rules and the
@@ -377,7 +381,6 @@ if [[ "${TPOT_TYPE}" == HIVE ]] && fuCOMPOSE_HAS nginx; then
       certdir=/data/nginx/cert
       work="$certdir/.initial-tls"
       mkdir -m 700 "$work" || exit 1
-      trap 'rm -f "$work/nginx.key" "$work/nginx.crt"; rmdir "$work"' EXIT
       openssl req \
           -nodes \
           -x509 \
@@ -388,12 +391,11 @@ if [[ "${TPOT_TYPE}" == HIVE ]] && fuCOMPOSE_HAS nginx; then
           -out "$work/nginx.crt" \
           -days 3650 \
           -subj '/C=AU/ST=Some-State/O=Internet Widgits Pty Ltd' \
-          -addext "subjectAltName = IP:${myINTIP}" || exit 1
-      ln "$work/nginx.key" "$certdir/nginx.key" || exit 1
-      if ! ln "$work/nginx.crt" "$certdir/nginx.crt"; then
-        rm -f "$certdir/nginx.key"
-        exit 1
-      fi
+          -addext "subjectAltName = IP:${myINTIP}" || {
+            python3 -I /opt/tpot/bin/nginx_passwd.py recover-tls "$certdir"
+            exit 1
+          }
+      python3 -I /opt/tpot/bin/nginx_passwd.py publish-tls "$certdir"
     ) || exit 1
   elif [[ -L /data/nginx/cert/nginx.key || -L /data/nginx/cert/nginx.crt ||
           ! -f /data/nginx/cert/nginx.key || ! -f /data/nginx/cert/nginx.crt ||
