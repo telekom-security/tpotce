@@ -226,8 +226,10 @@ wait_for_json_log_events() {
 
   python3 - "${LOG_DIR}" "${token}" "${TEST_TIMEOUT}" <<'PY'
 import json
+import re
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 log_dir = Path(sys.argv[1])
@@ -235,6 +237,9 @@ token = sys.argv[2]
 timeout = int(sys.argv[3])
 deadline = time.monotonic() + timeout
 payload = '{"query":{"match_all":{}}}'
+# ISO 8601 in UTC, e.g. 2026-12-10T18:18:52.905986Z. Consumers (ewsposter,
+# Logstash) reject an offset followed by Z, e.g. ...+00:00Z.
+timestamp_re = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")
 last_error = None
 found_recon = None
 found_attack = None
@@ -242,6 +247,22 @@ found_attack = None
 
 def has_token(value):
     return isinstance(value, str) and token in value
+
+
+def check_timestamp(event, where):
+    value = event.get("timestamp")
+    if not isinstance(value, str) or not timestamp_re.match(value):
+        print(
+            "Invalid timestamp in {}: {!r} (expected ISO 8601 UTC such as "
+            "2026-12-10T18:18:52.905986Z)".format(where, value),
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    try:
+        datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError as exc:
+        print("Invalid timestamp in {}: {!r}: {}".format(where, value, exc), file=sys.stderr)
+        sys.exit(1)
 
 
 while time.monotonic() < deadline:
@@ -270,6 +291,8 @@ while time.monotonic() < deadline:
                     file=sys.stderr,
                 )
                 sys.exit(1)
+
+            check_timestamp(event, "{}:{}".format(log_file, line_number))
 
             if (
                 event.get("eventid") == "elasticpot.recon"
@@ -355,7 +378,7 @@ main() {
   test_wait_for_container || test_die "ElasticPot container stopped after HTTP probes"
 
   test_info "Waiting for ElasticPot JSON log events"
-  wait_for_json_log_events "${token}" || test_die "Expected ElasticPot recon and attack events were not found in elasticpot.json"
+  wait_for_json_log_events "${token}" || test_die "Expected ElasticPot recon and attack events with valid timestamps were not found in elasticpot.json"
   test_ok "ElasticPot recon and attack events were written to elasticpot.json"
 
   assert_no_runtime_errors

@@ -37,6 +37,12 @@ RUN apk --no-cache -U upgrade && \
 	git checkout 57fdc0e4ed259c7438c581a94feba63833eacf0e && \
     cp /root/dist/requirements.txt .
 WORKDIR /opt/elasticpot
+#
+# Upstream appends 'Z' to an offset-aware isoformat(), logging timestamps such as
+# 2026-12-10T18:18:52.905986+00:00Z. That is not ISO 8601 and ewsposter exits on
+# it. Log 2026-12-10T18:18:52.905986Z instead.
+RUN sed -i "s/\.isoformat() + 'Z'/.isoformat().replace('+00:00', 'Z')/" core/tools.py && \
+    grep -q "isoformat().replace('+00:00', 'Z')" core/tools.py
 RUN pip3 install --break-system-packages pyinstaller
 RUN pip3 install --break-system-packages -r requirements.txt
 RUN pyinstaller --name elasticpot honeypot.py \
