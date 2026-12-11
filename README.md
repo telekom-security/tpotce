@@ -2,7 +2,7 @@
 
 ![T-Pot](doc/tpotsocial.png)
 
-T-Pot is the all in one, optionally distributed, multiarch (amd64, arm64) honeypot plattform, supporting 20+ honeypots and countless visualization options using the Elastic Stack, animated live attack maps and lots of security tools to further improve the deception experience.
+T-Pot is the all in one, optionally distributed, multiarch (amd64, arm64) honeypot platform, supporting 20+ honeypots and countless visualization options using the Elastic Stack, animated live attack maps and lots of security tools to further improve the deception experience.
 <br><br>
 
 # TL;DR
@@ -1329,7 +1329,7 @@ On the T-Pot Landing Page just click on `Kibana` and you will be forwarded to Ki
 
 The T-Pot Kibana image disables telemetry (`telemetry.optIn: false`) and its *Help us improve* banner (`telemetry.banner: false`). The generic insecure-cluster notice is separate: select *Don't show again*, then *Dismiss* to remember that choice. It is stored in this browser for the Kibana server path, across spaces; clearing browser storage or using another browser can show it again. Other security errors are not suppressed.
 
-![Dashbaord](doc/kibana_a.png)
+![Dashboard](doc/kibana_a.png)
 <br><br>
 
 ## Attack Map
