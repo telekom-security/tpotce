@@ -226,6 +226,7 @@ wait_for_json_log_events() {
 
   python3 - "${LOG_DIR}" "${token}" "${TEST_TIMEOUT}" <<'PY'
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -270,6 +271,20 @@ while time.monotonic() < deadline:
                     file=sys.stderr,
                 )
                 sys.exit(1)
+
+            eventid = event.get("eventid")
+            if isinstance(eventid, str) and eventid.startswith("elasticpot."):
+                timestamp = event.get("timestamp")
+                if not isinstance(timestamp, str) or re.fullmatch(
+                    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z", timestamp
+                ) is None:
+                    print(
+                        "Invalid ElasticPot timestamp in {}:{}: {!r}".format(
+                            log_file, line_number, timestamp
+                        ),
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
 
             if (
                 event.get("eventid") == "elasticpot.recon"

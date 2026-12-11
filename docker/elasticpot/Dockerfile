@@ -37,6 +37,8 @@ RUN apk --no-cache -U upgrade && \
 	git checkout 57fdc0e4ed259c7438c581a94feba63833eacf0e && \
     cp /root/dist/requirements.txt .
 WORKDIR /opt/elasticpot
+RUN sed -i "s/\\.isoformat() + 'Z'/.strftime('%Y-%m-%dT%H:%M:%S.%fZ')/" core/tools.py && \
+	grep -Fq ".strftime('%Y-%m-%dT%H:%M:%S.%fZ')" core/tools.py
 RUN pip3 install --break-system-packages pyinstaller
 RUN pip3 install --break-system-packages -r requirements.txt
 RUN pyinstaller --name elasticpot honeypot.py \
