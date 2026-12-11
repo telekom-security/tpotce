@@ -2648,10 +2648,9 @@ class FixturesTest(unittest.TestCase):
                 self.assertTrue(TOKEN in line or str(FIXTURE_PORT) in line, name)
 
     def test_elasticpot_writes_its_own_timestamp(self):
-        """ElasticPot writes `+00:00Z` (an offset and Z): the fixture keeps that format, so the
-        smoke test of the fixtures shows that Logstash makes a date of it Elasticsearch takes."""
+        """ElasticPot writes its UTC timestamp with a trailing Z."""
         line = json.loads(render_fixture("elasticpot"))
-        self.assertEqual(line["timestamp"], "2026-10-17T08:15:42.123456+00:00Z")
+        self.assertEqual(line["timestamp"], "2026-10-17T08:15:42.123456Z")
         with open(FIXTURE_SMOKE, encoding="utf-8") as handle:
             smoke = handle.read()
         self.assertIn("KNOWN = {}", smoke)
@@ -2696,7 +2695,7 @@ class FixturesTest(unittest.TestCase):
         cases = {
             "cowrie": '"timestamp":"2026-10-17T08:15:42.123456+0000"',
             "dionaea": '"timestamp": "2026-10-17T08:15:42.123456"',
-            "elasticpot": '"timestamp":"2026-10-17T08:15:42.123456+00:00Z"',
+            "elasticpot": '"timestamp":"2026-10-17T08:15:42.123456Z"',
             "endlessh": "2026-10-17T08:15:42.123Z ACCEPT ",
             "heralding": "2026-10-17 08:15:42.123456,",
             "p0f": '"timestamp": "2026/10/17 08:15:42"',

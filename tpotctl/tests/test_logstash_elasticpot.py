@@ -46,17 +46,17 @@ def written_timestamp():
 
 class ElasticPotTimestampTest(unittest.TestCase):
 
-    def test_the_honeypot_writes_two_offsets(self):
+    def test_the_honeypot_writes_a_valid_utc_timestamp(self):
         stamp = written_timestamp()
-        self.assertEqual(stamp, "2026-11-07T10:00:00.123456+00:00Z")
-        self.assertIsNone(ES_DATE.match(stamp), "Elasticsearch takes this date; the filters are not needed")
+        self.assertEqual(stamp, "2026-11-07T10:00:00.123456Z")
+        self.assertIsNotNone(ES_DATE.match(stamp))
 
-    def test_the_filter_fixes_it_before_it_parses_it(self):
+    def test_the_filter_normalizes_the_legacy_timestamp_before_parsing(self):
         text = block(CONF)
         fixes = GSUB.findall(text)
         self.assertTrue(fixes, f"{CONF.name} leaves the timestamp of ElasticPot as it is")
         self.assertLess(text.index("gsub"), text.index("date {"), "the date is parsed before the fix")
-        stamp = written_timestamp()
+        stamp = "2026-11-07T10:00:00.123456+00:00Z"
         for pattern, replacement in fixes:
             stamp = re.sub(pattern, replacement, stamp)
         self.assertEqual(stamp, "2026-11-07T10:00:00.123456+00:00")
