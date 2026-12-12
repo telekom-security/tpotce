@@ -83,7 +83,7 @@ T-Pot 24.04.2 moves the Elastic Stack to 9.5 on the official Elastic images, mak
 * **Persistence** cycles for logrotate are configurable through `TPOT_PERSISTENCE_CYCLES` in `.env`. With `TPOT_PERSISTENCE=off` only what the honeypots collect is deleted on every start, the identity and state of the services (host keys, TLS certificates, the values of an installation, persona state, the Suricata rules cache) stay, see the README section *Log Persistence*.
 * **Data Folder** modes are set by tpotinit on every start: folders 770, files 660, including nginx credentials. The nginx image grants its worker read access to the individual password binds, not to the TLS key. Update nginx, tpotinit and the compose definitions together.
 * **Beelzebub** and **Honeypots** log their status as text (i.e. `Stateless`, `failed`), it is now indexed as `status_text`. So far Elasticsearch could not index it in the numeric `status` field, some values ended up as `0` and with 24.04.1 part of these events were not indexed at all.
-* **ElasticPot** emits valid UTC timestamps ending in `Z`; the Logstash filter still normalizes older `+00:00Z` lines before parsing, on a HIVE and on a SENSOR, as for IPPHoney and RDPHoneypot ([#1928](https://github.com/telekom-security/tpotce/issues/1928)).
+* **ElasticPot** emits valid UTC timestamps ending in `Z`; the Logstash filter still normalizes older `+00:00Z` lines before parsing, on a HIVE and on a SENSOR, as for IPPHoney and RDPHoneypot ([#1928](https://github.com/telekom-security/tpotce/issues/1928), [#1938](https://github.com/telekom-security/tpotce/pull/1938)).
 * **Kibana** >T-Pot Username / Password tag clouds now include the logins of **Honeypots** (import the Kibana objects of this release). **Heralding** no longer indexes the header row of `auth.csv` as a login with username `username` and password `password`.
 * **Fatt** has been removed, see [Breaking Changes](#fatt).
 * **Snare / Tanner** has been removed, **H0neytr4p** now also takes port 80, see [Breaking Changes](#snare--tanner).
@@ -230,5 +230,6 @@ A heartfelt thank you to the contributors who made this release possible:
 * @regulartim for reporting #1866!
 * Kevin Setz for pointing out exposed ENVs!
 * @trixam for the fix of #1807!
+* @smfreegard for diagnosing the ElasticPot timestamp regression and contributing the original fix and regression test in [#1938](https://github.com/telekom-security/tpotce/pull/1938); T-Pot ships an adapted version ([original commit](https://github.com/telekom-security/tpotce/commit/661a787e68d2632819042110633c00c997354c91)).
 
 … and to the entire T-Pot community for opening issues, sharing ideas, and helping improve T-Pot!
