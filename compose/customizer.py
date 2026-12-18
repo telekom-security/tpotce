@@ -50,6 +50,18 @@ def prompt_service_include(service_name):
             exit()
 
 
+def get_host_port(port):
+    # Return "<host port>/<protocol>" for a compose port mapping such as
+    # "80:8080", "127.0.0.1:64298:9200" or "53:53/udp".
+    # Without a protocol, docker compose uses tcp.
+    # A mapping without a host port ("8080") gets a random host port and cannot conflict.
+    mapping, _, protocol = str(port).partition('/')
+    parts = mapping.split(':')
+    if len(parts) < 2:
+        return None
+    return f"{parts[-2]}/{protocol or 'tcp'}"
+
+
 def check_port_conflicts(selected_services):
     all_ports = {}
     conflict_ports = []
@@ -57,9 +69,9 @@ def check_port_conflicts(selected_services):
     for service_name, config in selected_services.items():
         ports = config.get('ports', [])
         for port in ports:
-            # Split the port mapping and take only the host port part
-            parts = port.split(':')
-            host_port = parts[1] if len(parts) == 3 else (parts[0] if parts[1].isdigit() else parts[1])
+            host_port = get_host_port(port)
+            if host_port is None:
+                continue
 
             # Check for port conflict and associate it with the service name
             if host_port in all_ports:
