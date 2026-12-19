@@ -437,6 +437,8 @@ import pickle
 from pathlib import Path
 import sys
 
+from twisted.conch.ssh.transport import SSHCiphers
+
 root = Path("/home/cowrie/cowrie")
 personas_root = root / "personas"
 metadata_path = personas_root / "personas.json"
@@ -618,6 +620,12 @@ for persona_id, persona in ids.items():
     config_text = config_path.read_text(encoding="utf-8")
     if "skip_python_commands =" not in config_text:
         fail(f"{persona_id} config does not define skip_python_commands")
+    persona_config = configparser.ConfigParser()
+    persona_config.read(config_path)
+    configured_macs = persona_config.get("ssh", "macs", fallback="").split(",")
+    unknown_macs = [mac for mac in configured_macs if mac.encode("utf-8") not in SSHCiphers.macMap]
+    if unknown_macs:
+        fail(f"{persona_id} config offers SSH MACs that Twisted does not implement: {unknown_macs}")
     package_managers = set(persona.get("package_managers", []))
     if package_managers != expected_package_managers[persona_id]:
         fail(f"{persona_id} package managers do not match persona: {sorted(package_managers)}")
