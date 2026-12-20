@@ -200,7 +200,7 @@
       "pattern": "^installer/install/library/tpot_sudo\\.py$|^installer/install/sudo_(mode|reconnect)\\.yml$|^tpotctl/sudo_mode\\.py$|^tpotctl/screens/sudo\\.py$|^tpotctl/tests/test_sudo_(cli|mode|ui)\\.py$",
       "tp": "2",
       "state": "open",
-      "why": "T-Pot keeps one fixed sudo rule for its updater, so the choice of sudo modes and its backend leave the repository",
+      "why": "T-Pot keeps one fixed passwordless sudo rule for the user who manages it, so the choice of sudo modes and its backend leave the repository",
       "except": []
     },
     {
@@ -209,7 +209,7 @@
       "pattern": "--become-file|--user-password-file|--sudo-nopasswd|tpot (sensors )?sudo\\b|# >>> tpot sudo backend >>>|tpot-install-cleanup\\.service",
       "tp": "2",
       "state": "open",
-      "why": "T-Pot keeps one fixed sudo rule for its updater, so no sudo password is passed around and the sudo mode commands leave",
+      "why": "T-Pot keeps one fixed passwordless sudo rule for the user who manages it, so no sudo password is passed around and the sudo mode commands leave",
       "except": []
     }
   ]
