@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 
 from tpotctl import prefs, say
@@ -294,7 +295,7 @@ class UsersOfSayTest(unittest.TestCase):
         self.assertEqual(err.getvalue(), "### [ERROR] - broken\n")
 
     def test_customizer_error(self):
-        result = subprocess.run(["python3", os.path.join(REPO, "compose", "customizer.py"), "--base", "nosuch",
+        result = subprocess.run([sys.executable, os.path.join(REPO, "compose", "customizer.py"), "--base", "nosuch",
                                  "--output", os.path.join(os.environ["TPOT_TEST_CONFIG"], "out.yml")],
                                 capture_output=True, universal_newlines=True,
                                 env=dict(os.environ, TPOT_GUM="off"))

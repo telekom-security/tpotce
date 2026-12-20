@@ -75,6 +75,12 @@ class Harness(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as out:
                 out.write(text)
             os.chmod(path, 0o755)
+        # the scripts' python3 is the Python of this run: a host python3 without PyYAML would make
+        # the customizer build the venv of the T-Pot Manager from the network (bootstrap.ensure)
+        path = os.path.join(self.bin, "python3")
+        with open(path, "w", encoding="utf-8") as out:
+            out.write(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        os.chmod(path, 0o755)
         if not shutil.which("flock"):
             path = os.path.join(self.bin, "flock")
             with open(path, "w", encoding="utf-8") as out:
