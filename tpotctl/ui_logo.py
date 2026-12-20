@@ -593,7 +593,8 @@ def _fallback_files() -> Tuple[str, ...]:
     generator too."""
     found = []
     docker = os.path.join(REPO, "docker")
-    folders = [REPO, os.path.join(REPO, "release")]
+    release = os.path.join(REPO, "release")
+    folders = [REPO] + ([release] if os.path.isdir(release) else [])
     folders += sorted(os.path.join(docker, name) for name in
                       (os.listdir(docker) if os.path.isdir(docker) else [])
                       if os.path.isdir(os.path.join(docker, name)))

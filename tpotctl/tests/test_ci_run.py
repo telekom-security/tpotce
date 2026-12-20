@@ -188,6 +188,27 @@ class CiShellTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "tpotce", "venv")))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, ".local", "share", "tpotce", "venv")))
 
+    def test_a_cancelled_test_run_exits_130(self):
+        repo = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(repo, "release"))
+        os.makedirs(os.path.join(repo, "installer", "lib"))
+        shutil.copy(os.path.join(REPO, "release", "ci.sh"), os.path.join(repo, "release"))
+        shutil.copy(os.path.join(REPO, "installer", "lib", "ui.sh"), os.path.join(repo, "installer", "lib"))
+        for path, rc in ((os.path.join(repo, "tpot"), 0),
+                         (os.path.join(self.tmp, "cache", "tpotce", "ci-venv", "bin", "python"), 0),
+                         (os.path.join(self.tmp, "data", "tpotce", "venv", "bin", "python"), 130)):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as out:
+                out.write(f"#!/bin/sh\nexit {rc}\n")
+            os.chmod(path, 0o755)
+        self.stub("uname", 'echo Darwin')
+        r = subprocess.run(["bash", os.path.join(repo, "release", "ci.sh")], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TPOT_GUM="off",
+                                    HOME=self.tmp, XDG_DATA_HOME=os.path.join(self.tmp, "data"),
+                                    XDG_CACHE_HOME=os.path.join(self.tmp, "cache")),
+                           cwd=self.tmp, timeout=60)
+        self.assertEqual(r.returncode, 130, r.stdout + r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

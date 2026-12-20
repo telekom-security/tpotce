@@ -139,9 +139,13 @@ fuCI_GUM () {
   if [ -z "${myUI_GUM_VERSION:-}" ];
     then echo "installer/lib/ui.sh is missing: no gum release to take." >&2; return 1
   fi
-  if "${myGUM_DIR}/gum" --version 2>/dev/null | grep -qF "${myUI_GUM_VERSION}";
+  # gum --version prints "gum version 2.0.2 (<commit>)"
+  myRC=$("${myGUM_DIR}/gum" --version 2>/dev/null)
+  if [[ "${myRC}" =~ ^gum\ version\ v?([0-9][0-9.]*)([[:space:]]|$) ]] \
+     && [ "${BASH_REMATCH[1]}" = "${myUI_GUM_VERSION}" ];
     then echo "gum ${myUI_GUM_VERSION} is there."; return 0
   fi
+  myRC=0
   case "$(uname -m)" in
     x86_64|amd64) myARCH="x86_64"; mySHA="${myUI_GUM_SHA256_x86_64}" ;;
     aarch64|arm64) myARCH="arm64"; mySHA="${myUI_GUM_SHA256_arm64}" ;;
@@ -218,6 +222,7 @@ fuUI_INFO "The tests ..."
 myRC=0
 "${myPYTHON}" release/ci_run.py "${mySTRICT[@]}" compose/tests tpotctl/tests docker/cowrie/tests=docker/cowrie \
   || myRC=$?
+[ "${myRC}" -eq 130 ] && exit 130
 if [ "${myRC}" -eq 0 ];
   then fuUI_SUMMARY "CI" "ok:The tests are green."
   else fuUI_SUMMARY "CI" "fail:The tests are red (release/ci_run.py ended with ${myRC})."
