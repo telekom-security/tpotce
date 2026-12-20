@@ -193,12 +193,14 @@ class RunTest(TempMixin, unittest.TestCase):
         parent = subprocess.Popen([sys.executable, CI_RUN, "--skips", self.file(LIST), slow, after],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.addCleanup(lambda: parent.poll() is None and os.killpg(parent.pid, signal.SIGKILL))
-        for _ in range(100):
-            if os.path.exists(started):
-                break
+        deadline = time.monotonic() + 30
+        while not os.path.exists(started) and time.monotonic() < deadline:
             time.sleep(0.05)
+        self.assertTrue(os.path.exists(started), f"the start {slow} did not begin its test within 30 s")
         os.kill(parent.pid, signum)
-        self.assertEqual(parent.wait(timeout=10), 130)
+        begun = time.monotonic()
+        self.assertEqual(parent.wait(timeout=30), 130)
+        self.assertLess(time.monotonic() - begun, 5, "the cancel took too long")
         self.assertTrue(os.path.exists(cleaned), "the start was cut off before its cleanup")
         self.assertFalse(os.path.exists(later))
 

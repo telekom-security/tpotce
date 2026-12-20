@@ -9,7 +9,9 @@ the working folder comes first on sys.path like python -m unittest. A start
 that ends without its result counts as an error. Ctrl+C and SIGTERM end the
 run with 130: the running start gets the signal (SIGTERM passed on, SIGINT
 when it is not in the terminal's foreground), its cleanup ends first, and no
-further start runs.
+further start runs. A SIGINT sent to the parent's PID alone while it runs in
+the terminal's foreground is not passed on (the terminal's Ctrl+C reaches the
+whole group); stop it from outside with SIGTERM.
 Strict mode (--strict or TPOT_CHECKS_STRICT=1) fails on a skip reason that no
 pattern of the list matches in full.
 
@@ -134,23 +136,31 @@ class _Child:
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
         self.cancelled = False
+        self.signum: int | None = None
+        self.sent = False
 
     def signal(self, signum, frame) -> None:
         self.cancelled = True
+        self.signum = signum
+        self.forward()
+
+    def forward(self) -> None:
+        """Passes the noted signal on to the child once: TERM always, INT when the terminal did not."""
         proc = self.proc
-        if proc is None or proc.poll() is not None:
+        if self.signum is None or self.sent or proc is None or proc.poll() is not None:
             return
-        if signum == signal.SIGTERM:
-            proc.send_signal(signal.SIGTERM)
-        elif not _in_foreground(proc.pid):
-            proc.send_signal(signal.SIGINT)
+        if self.signum == signal.SIGTERM or not _in_foreground(proc.pid):
+            self.sent = True
+            proc.send_signal(self.signum)
 
     def run(self, start: str, top: str | None) -> tuple[int, dict | None]:
         """The exit code of the child of one start and its result (None: none it wrote in full)."""
         handle, path = tempfile.mkstemp(prefix="tpot-ci-run-", suffix=".json")
         os.close(handle)
         try:
+            self.sent = False
             self.proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), CHILD, path, start, top or ""])
+            self.forward()    # a signal between the spawn and the line above was only noted
             code = self.proc.wait()
             return code, (_read_result(path) if code == 0 else None)
         finally:
