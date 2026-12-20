@@ -130,7 +130,7 @@ EXCLUDED = (
     Exclusion(("tpotctl/tests/**/*", "compose/tests/**/*", "docker/tpotinit/tests/**/*"), None,
               "test data, fixed so the tests do not change with a release"),
     Exclusion(("docker/**/*.ndjson",), None, "Kibana saved objects carry their own version fields"),
-    Exclusion(("docker/cowrie/tests/**/*",), r"ubuntu\d+(\.\d+)*\.24\.04\.\d", "Ubuntu package versions of noble"),
+    Exclusion(("docker/cowrie/tests/test_packages.py",), r"ubuntu\d+(\.\d+)*\.24\.04\.\d", "Ubuntu package versions of noble"),
     Exclusion(("tpotctl/sensors.py",), r"^SHIPPER_SINCE = ", "first release with Fluent Bit on SENSORs"),
     Exclusion(("tpotctl/migration.py",), r"24\.04\.[12]", "supported T-Pot source releases for migration"),
     Exclusion(("tpotctl/ops.py",), r"^DEBIAN_12_RELEASES, DEBIAN_12_TARGET = ",
@@ -352,6 +352,28 @@ def _counting_sigint(interrupts: List[int]):
 def _excluded(root):
     """[(set of paths, compiled pattern or None)] of EXCLUDED."""
     return [(set(files_of(ex, root)), re.compile(ex.pattern) if ex.pattern else None) for ex in EXCLUDED]
+
+
+def stale_exclusions(root=ROOT, excluded=EXCLUDED) -> List[str]:
+    """Exclusions that no longer exclude anything: `<paths>: no tracked file` when their globs
+    meet no tracked file, `<path>: <pattern>` for each file where their pattern meets no line.
+    Needs a git checkout (tracked files only)."""
+    done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, timeout=60)
+    if done.returncode:
+        raise ReleaseError("git ls-files failed: " + done.stderr.decode("utf-8", "replace").strip())
+    tracked = set(filter(None, done.stdout.decode("utf-8", "surrogateescape").split("\0")))
+    out = []
+    for ex in excluded:
+        files = [rel for rel in files_of(ex, root) if rel in tracked]
+        if not files:
+            out.append(f"{','.join(ex.paths)}: no tracked file")
+            continue
+        if ex.pattern is None:
+            continue
+        regex = re.compile(ex.pattern)
+        out += [f"{rel}: {ex.pattern}" for rel in files
+                if not any(regex.search(line) for line in _lines(root, rel))]
+    return out
 
 
 def _uncovered(root, rel, lines, version, covered, excluded) -> List[str]:

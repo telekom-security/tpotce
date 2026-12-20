@@ -256,14 +256,6 @@ fuUI_GUM () {
   fi
 }
 
-fuUI_STYLE () {
-  # fuUI_STYLE <colour> <text>: one coloured line, plain without gum
-  if [ -n "${myUI_GUM}" ];
-    then fuUI_GUM style --foreground "$1" -- "$2"
-    else echo "$2"
-  fi
-}
-
 fuUI_PAINT () {
   # a coloured piece of a line, for $(...): gum leaves out colours when it does not
   # write to a terminal itself (fuUI_GUM: none where the rule says none)

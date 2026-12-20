@@ -405,6 +405,26 @@ def git_checkout():
 
 class HardCodedTest(unittest.TestCase):
 
+    def git_repo(self, files) -> str:
+        root = tempfile.mkdtemp(prefix="tpot-release-")
+        self.addCleanup(shutil.rmtree, root, True)
+        for name, text in files.items():
+            Path(root, name).write_text(text)
+        subprocess.run(["git", "init", "-q", root], check=True, timeout=30)
+        subprocess.run(["git", "-C", root, "add", *files], check=True, timeout=30)
+        return root
+
+    @unittest.skipUnless(git_checkout(), "needs the git checkout (git grep)")
+    def test_no_exclusion_is_stale(self):
+        # an exclusion whose files are gone or whose pattern no longer matches: remove it
+        self.assertEqual(release.stale_exclusions(), [])
+
+    def test_a_stale_exclusion_is_found(self):
+        root = self.git_repo({"a.sh": "x\n"})
+        excluded = (release.Exclusion(("a.sh",), r"^nomatch", "why"),
+                    release.Exclusion(("gone.sh",), None, "why"))
+        self.assertEqual(release.stale_exclusions(root, excluded), ["a.sh: ^nomatch", "gone.sh: no tracked file"])
+
     @unittest.skipUnless(git_checkout(), "needs the git checkout (git grep)")
     def test_no_unlisted_hardcoded_version(self):
         # a place that carries the version but is neither in PLACES nor in EXCLUDED: add it to
