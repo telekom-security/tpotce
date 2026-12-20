@@ -8,7 +8,8 @@ default). Strict mode (--strict or TPOT_CHECKS_STRICT=1) fails on a skip reason
 that no pattern of the list matches in full.
 
 Exit 0 green, 1 a failure, an error, an unexpected success, a start without
-tests or (strict) an unlisted skip, 2 a wrong call or a missing folder.
+tests or (strict) an unlisted skip, 2 a wrong call (an empty START too), a
+missing folder or a skip list that cannot be read or is invalid.
 """
 
 from __future__ import annotations
@@ -123,6 +124,9 @@ def main(argv: list[str] | None = None) -> int:
     starts = []
     for item in args.starts:
         start, _, top = item.partition("=")
+        if not start:
+            print(f"ci_run: an empty START: {item!r}", file=sys.stderr)
+            return 2
         for folder in (start, top):
             if folder and not os.path.isdir(folder):
                 print(f"ci_run: no such folder: {folder}", file=sys.stderr)

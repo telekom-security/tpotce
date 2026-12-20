@@ -115,7 +115,12 @@ class RunTest(TempMixin, unittest.TestCase):
         self.assertEqual(self.ci(d, env={"TPOT_CHECKS_STRICT": "1"}).returncode, 1)
 
     def test_an_import_error_fails_without_strict(self):
-        self.assertEqual(self.ci(self.suite("import no_such_module_tpot\n")).returncode, 1)
+        d = self.suite("import no_such_module_tpot\n", name="test_broken.py")
+        with open(os.path.join(d, "test_fine.py"), "w", encoding="utf-8") as handle:
+            handle.write(PASS)
+        result = self.ci(d)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(" 1 errors,", result.stdout)
 
     def test_a_start_without_tests_fails(self):
         self.assertEqual(self.ci(self.empty_dir()).returncode, 1)
@@ -123,8 +128,18 @@ class RunTest(TempMixin, unittest.TestCase):
     def test_a_missing_dir_is_a_usage_error(self):
         self.assertEqual(self.ci("/nonexistent/tpot").returncode, 2)
 
+    def test_an_empty_start_is_a_usage_error(self):
+        for start in ("", "=" + self.empty_dir()):
+            with self.subTest(start=start):
+                self.assertEqual(self.ci(start).returncode, 2)
+
+    def test_an_invalid_skip_list_is_a_usage_error(self):
+        self.assertEqual(self.ci("--skips", self.file("{"), self.suite(PASS)).returncode, 2)
+
     def test_an_unexpected_success_fails(self):
-        self.assertEqual(self.ci(self.suite(EXPECTED_FAILURE_THAT_PASSES)).returncode, 1)
+        result = self.ci(self.suite(EXPECTED_FAILURE_THAT_PASSES))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ci_run: 1 unexpected successes", result.stdout)
 
     def test_same_module_names_in_two_starts_both_run(self):
         a, b = self.suite(PASS, name="test_same.py"), self.suite(PASS, name="test_same.py")
