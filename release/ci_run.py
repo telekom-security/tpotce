@@ -3,14 +3,16 @@
 
 Usage: ci_run.py [--strict] [--skips FILE] START[=TOP] ...
 
-Each START is discovered on its own (TOP is its top level folder, START by
-default), with the working folder first on sys.path like python -m unittest.
+Each START is discovered and run in a Python process of its own (TOP is its
+top level folder, START by default), so no state of one start reaches the next;
+the working folder comes first on sys.path like python -m unittest. A start
+that ends without its result counts as an error, Ctrl+C ends the run with 130.
 Strict mode (--strict or TPOT_CHECKS_STRICT=1) fails on a skip reason that no
 pattern of the list matches in full.
 
 Exit 0 green, 1 a failure, an error, an unexpected success, a start without
 tests or (strict) an unlisted skip, 2 a wrong call (an empty START too), a
-missing folder or a skip list that cannot be read or is invalid.
+missing folder or a skip list that cannot be read or is invalid, 130 cancelled.
 """
 
 from __future__ import annotations
@@ -19,11 +21,16 @@ import argparse
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
+import tempfile
 import unittest
 from collections import Counter
 
 SKIPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-skips.json")
+CHILD = "--run-one-start"     # hidden: the child process of one start
+CANCELLED = 130
 
 
 def load_allowed(path: str) -> list[tuple[re.Pattern[str], str]]:
@@ -73,17 +80,46 @@ class _Result(unittest.TextTestResult):
 
 
 def _run_start(start: str, top: str | None) -> _Result:
-    # Discovery imports by module name: without this, a module of a later start
-    # with the name of an earlier one would come from sys.modules and not run.
-    saved_path = list(sys.path)
-    saved_modules = set(sys.modules)
+    suite = unittest.TestLoader().discover(start, top_level_dir=top or start)
+    return unittest.TextTestRunner(resultclass=_Result).run(suite)
+
+
+def _child(result_file: str, start: str, top: str) -> int:
+    """One start in this process; its result as JSON into result_file."""
+    # like python -m unittest: the folder it is started from comes first (compose/tests imports tpotctl)
+    sys.path.insert(0, os.getcwd())
+    result = _run_start(start, top or None)
+    with open(result_file, "w", encoding="utf-8") as handle:
+        json.dump({"tests": result.testsRun, "failures": len(result.failures), "errors": len(result.errors),
+                   "unexpected": len(result.unexpectedSuccesses), "skips": dict(result.skip_reasons)}, handle)
+    return 0
+
+
+def _read_result(path: str) -> dict | None:
     try:
-        suite = unittest.TestLoader().discover(start, top_level_dir=top or start)
-        return unittest.TextTestRunner(resultclass=_Result).run(suite)
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    counts = ("tests", "failures", "errors", "unexpected")
+    if not isinstance(data, dict) or not all(type(data.get(key)) is int for key in counts):
+        return None
+    skips = data.get("skips")
+    if not isinstance(skips, dict) or not all(type(n) is int for n in skips.values()):
+        return None
+    return data
+
+
+def _start_in_child(start: str, top: str | None) -> tuple[int, dict | None]:
+    """The exit code of the child of one start and its result (None: none it wrote in full)."""
+    handle, path = tempfile.mkstemp(prefix="tpot-ci-run-", suffix=".json")
+    os.close(handle)
+    try:
+        code = subprocess.run([sys.executable, os.path.abspath(__file__), CHILD, path, start, top or ""]
+                              ).returncode
+        return code, (_read_result(path) if code == 0 else None)
     finally:
-        sys.path[:] = saved_path
-        for name in set(sys.modules) - saved_modules:
-            del sys.modules[name]
+        os.unlink(path)
 
 
 def run(starts: list[tuple[str, str | None]], strict: bool,
@@ -91,16 +127,28 @@ def run(starts: list[tuple[str, str | None]], strict: bool,
     tests = failures = errors = unexpected = 0
     skips: Counter[str] = Counter()
     empty = []
+    lost = []
     for start, top in starts:
-        result = _run_start(start, top)
-        tests += result.testsRun
-        failures += len(result.failures)
-        errors += len(result.errors)
-        unexpected += len(result.unexpectedSuccesses)
-        skips.update(result.skip_reasons)
-        if result.testsRun == 0:
+        try:
+            code, result = _start_in_child(start, top)
+        except KeyboardInterrupt:
+            return CANCELLED
+        if code in (CANCELLED, -signal.SIGINT):
+            return CANCELLED
+        if result is None:
+            lost.append((start, code))
+            errors += 1
+            continue
+        tests += result["tests"]
+        failures += result["failures"]
+        errors += result["errors"]
+        unexpected += result["unexpected"]
+        skips.update(result["skips"])
+        if result["tests"] == 0:
             empty.append(start)
     ok, unlisted = classify(skips, allowed)
+    for start, code in lost:
+        print(f"ci_run: {start} ended without a result (exit code {code})")
     print(f"ci_run: {tests} tests, {failures} failures, {errors} errors, "
           f"{sum(skips.values())} skipped ({sum(ok.values())} allowed, "
           f"{sum(unlisted.values())} unlisted)")
@@ -116,6 +164,9 @@ def run(starts: list[tuple[str, str | None]], strict: bool,
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == [CHILD] and len(argv) == 4:
+        return _child(*argv[1:])
     parser = argparse.ArgumentParser(prog="ci_run.py", description=__doc__.splitlines()[0])
     parser.add_argument("--strict", action="store_true",
                         help="fail on a skip reason not in the list (or TPOT_CHECKS_STRICT=1)")
@@ -139,8 +190,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ci_run: {error}", file=sys.stderr)
         return 2
     strict = args.strict or os.environ.get("TPOT_CHECKS_STRICT") == "1"
-    # like python -m unittest: the folder it is started from comes first (compose/tests imports tpotctl)
-    sys.path.insert(0, os.getcwd())
     return run(starts, strict, allowed)
 
 

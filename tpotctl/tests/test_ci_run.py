@@ -157,6 +157,28 @@ class RunTest(TempMixin, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("ci_run: 1 tests, 0 failures, 0 errors,", result.stdout)
 
+    def test_no_process_state_crosses_starts(self):
+        a = self.suite("import os\n" + PASS.replace("pass", "os.environ['TPOT_CI_LEAK'] = '1'"))
+        b = self.suite("import os\n" + PASS.replace("pass", "self.assertNotIn('TPOT_CI_LEAK', os.environ)"))
+        result = self.ci(a, b)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ci_run: 2 tests, 0 failures, 0 errors,", result.stdout)
+
+    def test_a_start_without_a_result_is_an_error(self):
+        dead = self.suite("import os\n" + PASS.replace("pass", "os._exit(3)"))
+        result = self.ci(dead, self.suite(PASS))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"ci_run: {dead} ended without a result (exit code 3)", result.stdout)
+        self.assertIn("ci_run: 1 tests, 0 failures, 1 errors,", result.stdout)
+
+    def test_a_cancelled_start_ends_the_run_with_130(self):
+        marker = os.path.join(self.tempdir(), "ran")
+        cancel = self.suite("import os, signal\n" + PASS.replace("pass", "os.kill(os.getpid(), signal.SIGINT)"))
+        later = self.suite(f"open({marker!r}, 'w').close()\n" + PASS)
+        result = self.ci(cancel, later)
+        self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
+        self.assertFalse(os.path.exists(marker))
+
     def test_the_summary_line(self):
         out = self.ci(self.suite(ONE_PASS_ONE_FAIL_ONE_LISTED_SKIP)).stdout
         self.assertRegex(out, r"(?m)^ci_run: 3 tests, 1 failures, 0 errors, 1 skipped \(1 allowed, 0 unlisted\)$")
