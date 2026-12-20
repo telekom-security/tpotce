@@ -11,7 +11,7 @@
       "pattern": "fuUI_STYLE",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the old style helper of the 24.04 scripts",
+      "why": "no update path from 24.04.1, so the style helper only its scripts used goes with them",
       "except": []
     },
     {
@@ -20,7 +20,7 @@
       "pattern": "fuES_(COPY_TO|UPGRADE_TEXT|ROOM_TEXT|ACCEPT_TEXT|IMAGE_VERSION|DATA_FITS|NEEDS_STEP|STEP_\\w+)|fuOLD_ES_VERSION|fuAPPEND_ES_DATA|fuCHECK_ELASTIC|myES_STEP\\w*",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the Elasticsearch steps of update.sh",
+      "why": "no update path from 24.04.1, so the Elasticsearch upgrade steps of update.sh have no host left to upgrade",
       "except": []
     },
     {
@@ -29,7 +29,7 @@
       "pattern": "elastic-step",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the Elasticsearch steps of update.sh",
+      "why": "no update path from 24.04.1, so the Elasticsearch upgrade step and its data-loss option have no host left to upgrade",
       "except": []
     },
     {
@@ -38,7 +38,7 @@
       "pattern": "fuMIGRATE_(BEELZEBUB_ENV|TOGGLES|RETENTION|KIBANA_OBJECTS)",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the .env migrations of update.sh for 24.04.x",
+      "why": "no update path from 24.04.1, so the .env migrations of update.sh for 24.04.x have no host left to migrate",
       "except": []
     },
     {
@@ -47,7 +47,7 @@
       "pattern": "fuCOMPOSE_KIND|fuCOMPOSE_LOSS|fuADOPT_\\w+|adopt_type|adoption_lines|_adopt_ports|_ADOPT_KEYS|V1_EDITION_LINE",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: update.sh no longer adopts the compose files of 24.04.x",
+      "why": "no update path from 24.04.1, so no compose file of 24.04.x is left to adopt into the customizer",
       "except": []
     },
     {
@@ -56,7 +56,7 @@
       "pattern": "--adapt-compose|customizer(\\.py)? --adopt",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the option --adapt-compose of update.sh",
+      "why": "no update path from 24.04.1, so update.sh needs no option to adapt a compose file of 24.04.x",
       "except": []
     },
     {
@@ -65,7 +65,7 @@
       "pattern": "fuSSHD_DROPIN",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the sshd drop-in of an earlier T-Pot",
+      "why": "no update path from 24.04.1, so no sshd drop-in of an earlier T-Pot is left to bring along",
       "except": []
     },
     {
@@ -74,7 +74,7 @@
       "pattern": "fuSENSOR_(SHIPPER|E9|RUNS_LOGSTASH)",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: a SENSOR compose file that still names logstash",
+      "why": "no update path from 24.04.1, so no SENSOR is left that still ships its logs with Logstash",
       "except": []
     },
     {
@@ -83,7 +83,7 @@
       "pattern": "DEBIAN_12_(RELEASES|TARGET)",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the transition update from Debian 12",
+      "why": "no update path from 24.04.1, so the transition update from Debian 12 has no host left to move",
       "except": []
     },
     {
@@ -92,7 +92,7 @@
       "pattern": "^tpotctl/(tests/test_)?migration[a-z_]*\\.py$",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the history export of tpot migrate",
+      "why": "no update path from 24.04.1, so no 24.04 history is left to export with tpot migrate",
       "except": []
     },
     {
@@ -101,7 +101,7 @@
       "pattern": "tpot migrate|90-tpot-migration\\.conf|fuMIGRATION_(HELD|HINTS)|migration_hold",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the history export of tpot migrate",
+      "why": "no update path from 24.04.1, so no 24.04 history is left to export with tpot migrate",
       "except": []
     },
     {
@@ -110,7 +110,7 @@
       "pattern": "^docker/tpotinit/dist/bin/deprecated/|^docker/tpotinit/macvlan/|^tpotctl/tests/test_legacy_helpers\\.py$",
       "tp": "1A",
       "state": "open",
-      "why": "no update path from 24.04.1: the deprecated helper scripts",
+      "why": "no update path from 24.04.1, so the deprecated helper scripts and the macvlan example kept for 24.04 hosts go; the tpot sub-commands do their work",
       "except": []
     },
     {
@@ -119,7 +119,7 @@
       "pattern": "fuSELFUPDATE|fuRESTORE_CUSTOM|fuREMOVE_DROPPED_SERVICES|myDROPPED_SERVICES",
       "tp": "2",
       "state": "open",
-      "why": "no update path from 24.04.1: fuSELFUPDATE goes into the updater, myDROPPED_SERVICES into the manifest",
+      "why": "a new updater replaces update.sh: it takes over the self-update, and the list of dropped services moves into the release manifest",
       "except": []
     },
     {
@@ -128,7 +128,7 @@
       "pattern": "fuOLD_UPDATER_\\w+|myOLD_UPDATER_RAN",
       "tp": "2",
       "state": "open",
-      "why": "no update path from 24.04.1: the updater replaces update.sh",
+      "why": "no update path from 24.04.1, so update.sh no longer has to cope with the updater of an older release",
       "except": []
     },
     {
@@ -137,7 +137,7 @@
       "pattern": "fuOLD_TGZ_ROLLBACK_COMMIT|fuROLLBACK_OLD_TGZ",
       "tp": "2",
       "state": "open",
-      "why": "no update path from 24.04.1: the updater replaces update.sh",
+      "why": "no update path from 24.04.1, so update.sh no longer has to roll back to an older release",
       "except": []
     },
     {
@@ -146,7 +146,7 @@
       "pattern": "TPOT_PULL_POLICY",
       "tp": "2",
       "state": "open",
-      "why": "TPOT_PULL_POLICY leaves env.example and the schema",
+      "why": "the release pins the images and tpot.service never pulls, so there is no pull policy to choose",
       "except": []
     },
     {
@@ -155,7 +155,7 @@
       "pattern": "TPOT_VERSION",
       "tp": "2",
       "state": "open",
-      "why": "TPOT_VERSION leaves env.example and the schema",
+      "why": "the installed release, not .env, names the images",
       "except": []
     },
     {
@@ -164,7 +164,7 @@
       "pattern": "\\bmaster\\b",
       "tp": "1B",
       "state": "open",
-      "why": "the default branch moves from master to main: no master in the code outside the history",
+      "why": "the default branch moves from master to main, so no master is left in the code outside the history",
       "except": []
     },
     {
@@ -173,7 +173,7 @@
       "pattern": "fuEXPORT_ELASTIC|fuKIBANA_OBJECTS_HINT",
       "tp": "4",
       "state": "open",
-      "why": "OpenSearch replaces the Elastic stack",
+      "why": "OpenSearch replaces the Elastic stack, so there are no Elasticsearch data or Kibana objects to export",
       "except": []
     },
     {
@@ -191,7 +191,7 @@
       "pattern": "\\bILM\\b|kibana_objects",
       "tp": "4",
       "state": "open",
-      "why": "OpenSearch replaces the Elastic stack",
+      "why": "OpenSearch replaces the Elastic stack, and with it ILM and the Kibana objects",
       "except": []
     },
     {
@@ -200,7 +200,7 @@
       "pattern": "^installer/install/library/tpot_sudo\\.py$|^installer/install/sudo_(mode|reconnect)\\.yml$|^tpotctl/sudo_mode\\.py$|^tpotctl/screens/sudo\\.py$|^tpotctl/tests/test_sudo_(cli|mode|ui)\\.py$",
       "tp": "2",
       "state": "open",
-      "why": "the sudo modes leave the repository",
+      "why": "T-Pot keeps one fixed sudo rule for its updater, so the choice of sudo modes and its backend leave the repository",
       "except": []
     },
     {
@@ -209,7 +209,7 @@
       "pattern": "--become-file|--user-password-file|--sudo-nopasswd|tpot (sensors )?sudo\\b|# >>> tpot sudo backend >>>|tpot-install-cleanup\\.service",
       "tp": "2",
       "state": "open",
-      "why": "the sudo modes leave the repository",
+      "why": "T-Pot keeps one fixed sudo rule for its updater, so no sudo password is passed around and the sudo mode commands leave",
       "except": []
     }
   ]

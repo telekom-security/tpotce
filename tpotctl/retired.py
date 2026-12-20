@@ -5,7 +5,8 @@ An entry is `open` while its removal is still to come and `done` once it is gone
 entries are looked for. Kinds: `path` (a regex on the path, line 0), `function` and `key` (a
 regex matched as a whole name), `term` (a regex as written). Standard library only.
 
-    python3 -m tpotctl.retired              every finding as `path:line: id`, exit 1 if any
+    python3 -m tpotctl.retired              every finding as `path:line: id`, exit 1 if any,
+                                            exit 2 if the list or the checkout cannot be read
     python3 -m tpotctl.retired --open       the open entries, `id (tp N): pattern`
     python3 -m tpotctl.retired --open --tp 1
 """
@@ -71,27 +72,36 @@ def regex(entry: Entry) -> "re.Pattern[str]":
     return re.compile(entry.pattern, re.MULTILINE)
 
 
+FIELDS = ("id", "kind", "pattern", "tp", "state", "why")
+
+
 def load(path: str = RETIRED) -> Retired:
     with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
+        try:
+            data = json.load(handle)
+        except ValueError as error:
+            raise ValueError("%s: %s" % (path, error)) from None
     if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
         raise ValueError("%s: needs an object with a list `entries`" % path)
     entries, seen = [], set()
     for number, raw in enumerate(data["entries"]):
-        where = "%s: entry %d" % (path, number)
         if not isinstance(raw, dict):
-            raise ValueError("%s: must be an object" % where)
-        entry = Entry(*(_text(raw.get(key), "%s: %s" % (where, key))
-                        for key in ("id", "kind", "pattern", "tp", "state", "why")),
+            raise ValueError("%s: entry %d: must be an object" % (path, number))
+        where = "%s: entry %d (%s)" % (path, number, raw.get("id"))
+        unknown = sorted(set(raw) - set(FIELDS) - {"except"})
+        if unknown:
+            raise ValueError("%s: unknown keys %s" % (where, ", ".join(unknown)))
+        entry = Entry(*(_text(raw.get(key), "%s: %s" % (where, key)) for key in FIELDS),
                       exceptions=_globs(raw.get("except"), where + ": except"))
         if entry.id in seen:
-            raise ValueError("%s: duplicate id %r" % (where, entry.id))
+            raise ValueError("%s: duplicate id" % where)
         seen.add(entry.id)
         if entry.kind not in KINDS:
             raise ValueError("%s: kind %r is none of %s" % (where, entry.kind, ", ".join(KINDS)))
         if entry.state not in STATES:
             raise ValueError("%s: state %r is none of %s" % (where, entry.state, ", ".join(STATES)))
         try:
+            re.compile(entry.pattern)   # on its own: `a)|(?:b` only balances inside the name boundaries
             regex(entry)
         except re.error as error:
             raise ValueError("%s: pattern %r: %s" % (where, entry.pattern, error)) from None
@@ -104,11 +114,13 @@ def _excepted(path: str, globs) -> bool:
 
 
 def _read(root: str, path: str) -> Optional[str]:
-    try:
-        with open(os.path.join(root, path), "rb") as handle:
-            data = handle.read()
-    except (IsADirectoryError, FileNotFoundError):
-        return None   # a submodule, or tracked but deleted
+    full = os.path.join(root, path)
+    # a link is git's own entry, its tracked target is read under its own path;
+    # a folder is a submodule, a missing file one deleted but not yet committed
+    if os.path.islink(full) or os.path.isdir(full) or not os.path.lexists(full):
+        return None
+    with open(full, "rb") as handle:
+        data = handle.read()
     if b"\0" in data[:PROBE]:
         return None
     try:
@@ -152,12 +164,16 @@ def main(argv=None) -> int:
     parser.add_argument("--open", action="store_true", help="list the open entries instead")
     parser.add_argument("--tp", metavar="N", help="only the open entries of this subproject")
     args = parser.parse_args(argv)
-    rules = load(RETIRED)
-    if args.open or args.tp:
-        for entry in open_entries(rules, args.tp):
-            print("%s (tp %s): %s" % (entry.id, entry.tp, entry.pattern))
-        return 0
-    found = violations(ROOT, rules)
+    try:
+        rules = load(RETIRED)
+        if args.open or args.tp:
+            for entry in open_entries(rules, args.tp):
+                print("%s (tp %s): %s" % (entry.id, entry.tp, entry.pattern))
+            return 0
+        found = violations(ROOT, rules)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        print("%s: %s" % (parser.prog, error), file=sys.stderr)
+        return 2
     for violation in found:
         print("%s:%d: %s" % violation)
     return 1 if found else 0

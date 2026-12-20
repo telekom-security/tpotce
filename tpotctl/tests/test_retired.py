@@ -95,10 +95,25 @@ class RetiredTest(unittest.TestCase):
         self.assertEqual(self.found(repo, kind="function", pattern="fuOLD_X"), [])
 
     def test_load_refuses(self):
-        for broken in ({"kind": "file"}, {"state": "gone"}, {"pattern": "("}, {"why": ""}, {"tp": ""}, "duplicate id"):
+        for broken in ({"kind": "file"}, {"state": "gone"}, {"pattern": "("}, {"why": ""}, {"tp": ""}, "duplicate id",
+                       {"kind": "function", "pattern": "a)|(?:b"}, {"excpet": []}, {"except": "b.sh"}, {"except": [1]}):
             with self.subTest(broken=broken):
                 with self.assertRaises(ValueError):
                     retired.load(self.file_with(broken))
+
+    def test_links_are_skipped(self):
+        repo = self.repo({"a.sh": "fuOLD_X\n"})
+        os.symlink("a.sh", os.path.join(repo, "link.sh"))
+        subprocess.run(["git", "-C", repo, "add", "link.sh"], check=True, timeout=30)
+        self.assertEqual(self.found(repo, kind="function", pattern="fuOLD_X"), [("a.sh", 1)])
+
+    def test_main_reports_a_broken_list_in_one_line(self):
+        err = io.StringIO()
+        with mock.patch.object(retired, "RETIRED", self.file_with({"kind": "file"})), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(retired.main([]), 2)
+        self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+        self.assertTrue(err.getvalue().startswith("python3 -m tpotctl.retired: "), err.getvalue())
 
     def test_open_entries_by_subproject(self):
         def entry(name, tp, state="open"):
