@@ -34,6 +34,13 @@ def run(args, env=None, cwd=REPO):
     return subprocess.run(["bash", *args], cwd=cwd, env=full, capture_output=True, text=True, timeout=60)
 
 
+def write_stub(folder, name, body):
+    path = os.path.join(folder, name)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(f"#!/bin/bash\n{body}\n")
+    os.chmod(path, 0o755)
+
+
 def code_lines(path):
     """The lines of a script, comments blanked (the line numbers stay)."""
     with open(path, encoding="utf-8", errors="replace") as handle:
@@ -237,6 +244,19 @@ class CdpathTest(unittest.TestCase):
                     with open(tmp, "w", encoding="utf-8") as handle:
                         handle.write("unset CDPATH\n" + line + "\n")
                     self.assertIsNone(uncleared_cd(tmp))
+
+
+class PrivateSubnetTest(unittest.TestCase):
+    def test_private_subnet_reads_netstat_without_ip(self):
+        # PATH holds only the stubs: no ip, docker prints no network, netstat has the routes of macOS
+        with tempfile.TemporaryDirectory() as stubs:
+            write_stub(stubs, "docker", "exit 0")
+            write_stub(stubs, "netstat", 'printf "%s\\n" "Destination Gateway Flags Netif" '
+                       '"192.168.200/21 link#4 U en0" "192.168.208/20 link#4 U en0" '
+                       '"192.168.224/20 link#4 U en0" "192.168.240/21 link#4 U en0" "192.168.248 link#4 U en0"')
+            os.symlink(shutil.which("python3"), os.path.join(stubs, "python3"))
+            done = run(["-c", f"source docker/_tests/lib/common.sh; PATH={stubs!r}; test_private_subnet"])
+            self.assertEqual(done.stdout.strip(), "192.168.249.0/24", done.stderr)
 
 
 if __name__ == "__main__":
