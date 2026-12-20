@@ -1,0 +1,139 @@
+"""release/ci_run.py: the test runner of the CI that fails on skip reasons not in its list."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections import Counter
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CI_RUN = os.path.join(REPO, "release", "ci_run.py")
+
+_spec = importlib.util.spec_from_file_location("ci_run", CI_RUN)
+ci_run = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ci_run)
+
+SKIP_ODD = """import unittest
+
+class T(unittest.TestCase):
+    @unittest.skip("odd reason")
+    def test_it(self):
+        pass
+"""
+
+PASS = """import unittest
+
+class T(unittest.TestCase):
+    def test_it(self):
+        pass
+"""
+
+EXPECTED_FAILURE_THAT_PASSES = """import unittest
+
+class T(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_it(self):
+        pass
+"""
+
+ONE_PASS_ONE_FAIL_ONE_LISTED_SKIP = """import unittest
+
+class T(unittest.TestCase):
+    def test_pass(self):
+        pass
+
+    def test_fail(self):
+        self.fail("on purpose")
+
+    @unittest.skip("listed reason")
+    def test_skip(self):
+        pass
+"""
+
+LIST = '[{"pattern": "^listed reason$", "why": "a test of the list"}]'
+
+
+class TempMixin:
+    def tempdir(self) -> str:
+        path = tempfile.mkdtemp(prefix="tpot-ci-run-")
+        self.addCleanup(shutil.rmtree, path, ignore_errors=True)
+        return path
+
+    def file(self, text: str) -> str:
+        path = os.path.join(self.tempdir(), "skips.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return path
+
+    def suite(self, code: str, name: str = "test_case.py") -> str:
+        path = self.tempdir()
+        with open(os.path.join(path, name), "w", encoding="utf-8") as handle:
+            handle.write(code)
+        return path
+
+    def empty_dir(self) -> str:
+        return self.tempdir()
+
+    def ci(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        environ = {k: v for k, v in os.environ.items() if k != "TPOT_CHECKS_STRICT"}
+        environ.update(env or {})
+        return subprocess.run([sys.executable, CI_RUN, "--skips", self.file(LIST), *args],
+                              capture_output=True, text=True, env=environ, timeout=120)
+
+
+class ClassifyTest(TempMixin, unittest.TestCase):
+    def test_a_partial_match_is_unlisted(self):
+        allowed = [(re.compile(r"needs docker"), "no daemon in CI")]
+        ok, unlisted = ci_run.classify(Counter({"needs docker compose": 2}), allowed)
+        self.assertEqual(ok, Counter())
+        self.assertEqual(unlisted, Counter({"needs docker compose": 2}))
+
+    def test_load_allowed_refuses_bad_entries(self):
+        for text in ('{', '{"pattern": "x", "why": "y"}', '[{"pattern": "(", "why": "y"}]',
+                     '[{"pattern": "x"}]', '[{"pattern": "x", "why": " "}]'):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    ci_run.load_allowed(self.file(text))
+
+    def test_the_shipped_list_loads(self):
+        self.assertTrue(ci_run.load_allowed(ci_run.SKIPS))
+
+
+class RunTest(TempMixin, unittest.TestCase):
+    def test_an_unlisted_skip_fails_only_strict(self):
+        d = self.suite(SKIP_ODD)
+        self.assertEqual(self.ci(d).returncode, 0)
+        strict = self.ci("--strict", d)
+        self.assertEqual(strict.returncode, 1)
+        self.assertIn("  skip x1: odd reason [unlisted]", strict.stdout)
+        self.assertEqual(self.ci(d, env={"TPOT_CHECKS_STRICT": "1"}).returncode, 1)
+
+    def test_an_import_error_fails_without_strict(self):
+        self.assertEqual(self.ci(self.suite("import no_such_module_tpot\n")).returncode, 1)
+
+    def test_a_start_without_tests_fails(self):
+        self.assertEqual(self.ci(self.empty_dir()).returncode, 1)
+
+    def test_a_missing_dir_is_a_usage_error(self):
+        self.assertEqual(self.ci("/nonexistent/tpot").returncode, 2)
+
+    def test_an_unexpected_success_fails(self):
+        self.assertEqual(self.ci(self.suite(EXPECTED_FAILURE_THAT_PASSES)).returncode, 1)
+
+    def test_same_module_names_in_two_starts_both_run(self):
+        a, b = self.suite(PASS, name="test_same.py"), self.suite(PASS, name="test_same.py")
+        self.assertIn("ci_run: 2 tests,", self.ci(a, b).stdout)
+
+    def test_the_summary_line(self):
+        out = self.ci(self.suite(ONE_PASS_ONE_FAIL_ONE_LISTED_SKIP)).stdout
+        self.assertRegex(out, r"(?m)^ci_run: 3 tests, 1 failures, 0 errors, 1 skipped \(1 allowed, 0 unlisted\)$")
+
+
+if __name__ == "__main__":
+    unittest.main()

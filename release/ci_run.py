@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Runs unittest starts for the CI and checks every skip reason against a list.
+
+Usage: ci_run.py [--strict] [--skips FILE] START[=TOP] ...
+
+Each START is discovered on its own (TOP is its top level folder, START by
+default). Strict mode (--strict or TPOT_CHECKS_STRICT=1) fails on a skip reason
+that no pattern of the list matches in full.
+
+Exit 0 green, 1 a failure, an error, an unexpected success, a start without
+tests or (strict) an unlisted skip, 2 a wrong call or a missing folder.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import unittest
+from collections import Counter
+
+SKIPS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-skips.json")
+
+
+def load_allowed(path: str) -> list[tuple[re.Pattern[str], str]]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            entries = json.load(handle)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path}: no valid JSON: {error}") from error
+    if not isinstance(entries, list):
+        raise ValueError(f"{path}: not a list")
+    allowed = []
+    for number, entry in enumerate(entries, 1):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path}: entry {number} is not an object")
+        pattern, why = entry.get("pattern"), entry.get("why")
+        if not isinstance(pattern, str):
+            raise ValueError(f"{path}: entry {number} has no pattern")
+        if not isinstance(why, str) or not why.strip():
+            raise ValueError(f"{path}: entry {number} has no why")
+        try:
+            allowed.append((re.compile(pattern), why))
+        except re.error as error:
+            raise ValueError(f"{path}: entry {number}: {error}") from error
+    return allowed
+
+
+def classify(skips: Counter[str], allowed: list[tuple[re.Pattern[str], str]]
+             ) -> tuple[Counter[str], Counter[str]]:
+    ok: Counter[str] = Counter()
+    unlisted: Counter[str] = Counter()
+    for reason, count in skips.items():
+        if any(pattern.fullmatch(reason) for pattern, _ in allowed):
+            ok[reason] += count
+        else:
+            unlisted[reason] += count
+    return ok, unlisted
+
+
+class _Result(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.skip_reasons: Counter[str] = Counter()
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self.skip_reasons[reason] += 1
+
+
+def _run_start(start: str, top: str | None) -> _Result:
+    # Discovery imports by module name: without this, a module of a later start
+    # with the name of an earlier one would come from sys.modules and not run.
+    saved_path = list(sys.path)
+    saved_modules = set(sys.modules)
+    try:
+        suite = unittest.TestLoader().discover(start, top_level_dir=top or start)
+        return unittest.TextTestRunner(resultclass=_Result).run(suite)
+    finally:
+        sys.path[:] = saved_path
+        for name in set(sys.modules) - saved_modules:
+            del sys.modules[name]
+
+
+def run(starts: list[tuple[str, str | None]], strict: bool,
+        allowed: list[tuple[re.Pattern[str], str]]) -> int:
+    tests = failures = errors = unexpected = 0
+    skips: Counter[str] = Counter()
+    empty = []
+    for start, top in starts:
+        result = _run_start(start, top)
+        tests += result.testsRun
+        failures += len(result.failures)
+        errors += len(result.errors)
+        unexpected += len(result.unexpectedSuccesses)
+        skips.update(result.skip_reasons)
+        if result.testsRun == 0:
+            empty.append(start)
+    ok, unlisted = classify(skips, allowed)
+    print(f"ci_run: {tests} tests, {failures} failures, {errors} errors, "
+          f"{sum(skips.values())} skipped ({sum(ok.values())} allowed, "
+          f"{sum(unlisted.values())} unlisted)")
+    for reason in sorted(skips):
+        mark = " [unlisted]" if reason in unlisted else ""
+        print(f"  skip x{skips[reason]}: {reason}{mark}")
+    for start in empty:
+        print(f"ci_run: no tests in {start}")
+    if unexpected:
+        print(f"ci_run: {unexpected} unexpected successes")
+    failed = failures or errors or unexpected or empty or (strict and unlisted)
+    return 1 if failed else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ci_run.py", description=__doc__.splitlines()[0])
+    parser.add_argument("--strict", action="store_true",
+                        help="fail on a skip reason not in the list (or TPOT_CHECKS_STRICT=1)")
+    parser.add_argument("--skips", default=SKIPS, help="the list of allowed skip reasons")
+    parser.add_argument("starts", nargs="+", metavar="START[=TOP]")
+    args = parser.parse_args(argv)
+    starts = []
+    for item in args.starts:
+        start, _, top = item.partition("=")
+        for folder in (start, top):
+            if folder and not os.path.isdir(folder):
+                print(f"ci_run: no such folder: {folder}", file=sys.stderr)
+                return 2
+        starts.append((os.path.abspath(start), os.path.abspath(top) if top else None))
+    try:
+        allowed = load_allowed(args.skips)
+    except (OSError, ValueError) as error:
+        print(f"ci_run: {error}", file=sys.stderr)
+        return 2
+    strict = args.strict or os.environ.get("TPOT_CHECKS_STRICT") == "1"
+    return run(starts, strict, allowed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,20 @@
+[
+  {"pattern": "^requires an explicitly opted-in disposable sudo test container$",
+   "why": "mutates accounts and sudoers; root in a disposable container only"},
+  {"pattern": "^explicit only: TPOT_TEST_TERMINAL_RASTER=1 \\(Linux, regular user, Xvfb\\)$",
+   "why": "needs X packages; run by hand (CLAUDE.md)"},
+  {"pattern": "^set TPOT_TEST_SNAPSHOTS=1 for disposable real (runtime|Elasticsearch/Kibana|restore controller) tests$",
+   "why": "real services; local only"},
+  {"pattern": "^the template in ansi/ is not in this checkout$",
+   "why": "ansi/ is never committed"},
+  {"pattern": "^no bash 3 \\(/bin/bash of macOS\\)$",
+   "why": "bash 3 exists only on macOS"},
+  {"pattern": "^no bash 3 here \\(macOS has one as /bin/bash\\)$",
+   "why": "bash 3 exists only on macOS"},
+  {"pattern": "^needs docker compose$",
+   "why": "no Docker daemon in the CI container; smoke tests run locally"},
+  {"pattern": "^Docker Compose CLI is required$",
+   "why": "no Docker daemon in the CI container; smoke tests run locally"},
+  {"pattern": "^no docker$",
+   "why": "no Docker daemon in the CI container; smoke tests run locally"}
+]
