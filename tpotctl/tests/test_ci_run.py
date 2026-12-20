@@ -150,5 +150,44 @@ class RunTest(TempMixin, unittest.TestCase):
         self.assertRegex(out, r"(?m)^ci_run: 3 tests, 1 failures, 0 errors, 1 skipped \(1 allowed, 0 unlisted\)$")
 
 
+class CiShellTest(unittest.TestCase):
+    """release/ci.sh: the one command of the CI; a stub folder first in PATH, as in test_scripts.py."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="tpot-ci-sh-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+
+    def stub(self, name: str, text: str) -> None:
+        path = os.path.join(self.bin, name)
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("#!/bin/sh\n" + text + "\n")
+        os.chmod(path, 0o755)
+
+    def sh(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        environment = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TPOT_GUM="off")
+        environment.pop("TPOT_MARKS", None)
+        environment.update(env or {})
+        return subprocess.run(["bash", os.path.join(REPO, "release", "ci.sh"), *args], capture_output=True,
+                              text=True, env=environment, cwd=self.tmp, timeout=60)
+
+    def test_help_exits_0(self):
+        r = self.sh("-h")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("--strict", r.stdout)
+
+    def test_a_wrong_option_exits_1(self):
+        self.assertEqual(self.sh("--nope").returncode, 1)
+
+    def test_ci_refuses_root(self):
+        self.stub("id", 'case "$1" in -u) echo 0 ;; *) /usr/bin/id "$@" ;; esac')
+        r = self.sh(env={"HOME": self.tmp, "XDG_DATA_HOME": self.tmp})
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("root", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "tpotce", "venv")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".local", "share", "tpotce", "venv")))
+
+
 if __name__ == "__main__":
     unittest.main()

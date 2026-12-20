@@ -22,7 +22,8 @@ REPO = base.REPO
 INTERACTIVE = ("install.sh", "update.sh", "restore.sh", "uninstall.sh", "deploy.sh",
                "docker/_builder/builder.sh")
 # without questions: the small wordmark only
-QUIET = ("docker/tpotinit/dist/bin/hptest.sh", "docker/tpotinit/dist/bin/attackmap_pipeline_test.sh")
+QUIET = ("docker/tpotinit/dist/bin/hptest.sh", "docker/tpotinit/dist/bin/attackmap_pipeline_test.sh",
+         "release/ci.sh")
 # its -h is the one of the T-Pot Manager command it hands over to (tpot sensors add)
 HANDED_OVER = ("deploy.sh",)
 LOGO = "telekom security"         # the credits of the logo, only the logo has them

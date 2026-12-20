@@ -2246,7 +2246,7 @@ class FallbackTest(unittest.TestCase):
                 if file.endswith(".sh") and "\n# >>> plain fallback" in read(os.path.join(top, file)):
                     found.add(os.path.relpath(os.path.join(top, file), REPO))
         generated = {os.path.relpath(path, REPO) for path in ui_logo.FALLBACK_FILES}
-        self.assertEqual(generated, {"update.sh", "restore.sh", "deploy.sh",
+        self.assertEqual(generated, {"update.sh", "restore.sh", "deploy.sh", "release/ci.sh",
                                      "docker/_builder/builder.sh"})
         self.assertEqual(found, generated | set(ui_logo.FALLBACK_EXCLUDED))
         self.assertFalse(generated & set(ui_logo.FALLBACK_EXCLUDED))

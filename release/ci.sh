@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# The CI of T-Pot: prepares its tools (the venv of the T-Pot Manager, gum on Linux, ruff in a
+# venv of its own) and runs the test suites through release/ci_run.py. The one command for a
+# maintainer and the GitHub workflow. Never as root.
+
+# an exported CDPATH turns a cd into a search that prints the folder it found ($(cd ... && pwd)
+# gives two lines): every cd of this script means the folder it names
+unset CDPATH
+myDIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+myREPO="$(cd -- "${myDIR}/.." && pwd)"
+# the look of the T-Pot scripts (installer/lib/ui.sh), plain text if it is missing
+# shellcheck source=../installer/lib/ui.sh
+if ! source "${myREPO}/installer/lib/ui.sh" 2>/dev/null;
+  then
+# >>> plain fallback
+    fuUI_INIT () { return 0; }
+    fuUI_BANNER () { local myLINE; echo; echo "### T-Pot $1"; shift; for myLINE in "$@"; do echo "### ${myLINE//$'\n'/$'\n'### }"; done; echo; }
+    fuUI_INFO () { local myTEXT="$*"; echo "### ${myTEXT//$'\n'/$'\n'### }"; }
+    fuUI_ERROR () { echo "### [ERROR] - $*" >&2; }
+    fuUI_MARKS_ON () { [ -n "${myMARKS:-}" ] || [ "${TPOT_MARKS:-}" = "1" ]; }
+    fuUI_HELP () {
+      local myTITLE="$1" myUSAGE="$2" myW=0 myI myLINE myFIRST myREST myPAD
+      shift 2
+      local -a myABOUT=() myFLAGS=() myTEXTS=() myCMDS=() myCTEXTS=() myNOTES=()
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --about) myABOUT+=("${2:-}"); shift $(( $# < 2 ? $# : 2 )) ;;
+          --opt) myFLAGS+=("${2:-}"); myTEXTS+=("${3:-}"); shift $(( $# < 3 ? $# : 3 )) ;;
+          --example) myCMDS+=("${2:-}"); myCTEXTS+=("${3:-}"); shift $(( $# < 3 ? $# : 3 )) ;;
+          --note) myNOTES+=("${2:-}"); shift $(( $# < 2 ? $# : 2 )) ;;
+          *) shift ;;
+        esac
+      done
+      for myI in "${!myFLAGS[@]}"; do
+        if [ "${#myFLAGS[myI]}" -gt "${myW}" ] && [ "${#myFLAGS[myI]}" -le 24 ]; then myW="${#myFLAGS[myI]}"; fi
+      done
+      printf 'T-Pot %s\n\nUsage: %s\n' "${myTITLE}" "${myUSAGE//$'\n'/$'\n'       }"
+      for myLINE in "${myABOUT[@]}"; do printf '\n%s\n' "${myLINE}"; done
+      if [ "${#myFLAGS[@]}" -gt 0 ]; then
+        printf '\nOptions:\n'
+        printf -v myPAD '%*s' $((myW + 6)) ''
+        for myI in "${!myFLAGS[@]}"; do
+          myFIRST="${myTEXTS[myI]%%$'\n'*}"
+          myREST=""
+          [ "${myFIRST}" = "${myTEXTS[myI]}" ] || myREST="${myTEXTS[myI]#*$'\n'}"
+          if [ "${#myFLAGS[myI]}" -le "${myW}" ];
+            then printf '  %s%*s    %s\n' "${myFLAGS[myI]}" $((myW - ${#myFLAGS[myI]})) '' "${myFIRST}"
+            else printf '  %s\n%s%s\n' "${myFLAGS[myI]}" "${myPAD}" "${myFIRST}"
+          fi
+          [ -z "${myREST}" ] || printf '%s%s\n' "${myPAD}" "${myREST//$'\n'/$'\n'${myPAD}}"
+        done
+      fi
+      if [ "${#myCMDS[@]}" -gt 0 ]; then
+        printf '\nExamples:\n'
+        for myI in "${!myCMDS[@]}"; do
+          printf '  %s\n' "${myCMDS[myI]}"
+          [ -z "${myCTEXTS[myI]}" ] || printf '      %s\n' "${myCTEXTS[myI]//$'\n'/$'\n'      }"
+        done
+      fi
+      if [ "${#myNOTES[@]}" -gt 0 ]; then
+        printf '\nNotes:\n'
+        for myLINE in "${myNOTES[@]}"; do printf '  %s\n' "${myLINE//$'\n'/$'\n'  }"; done
+      fi
+      return 0
+    }
+    fuUI_USAGE_ERROR () {
+      echo "### [ERROR] - $1" >&2
+      echo "###   ${2:-${0##*/}} -h shows the options." >&2
+      return 1
+    }
+    fuUI_RESULT () {
+      case "$1" in
+        ok) echo "### [OK] - $2" ;;
+        fail) echo "### [FAILED] - $2" ;;
+        warn) echo "### [WARNING] - $2" ;;
+        next) echo "### [NEXT] - $2" ;;
+        *) echo "### $2" ;;
+      esac
+    }
+    fuUI_SUMMARY () {
+      local myTITLE="$1" myITEM myKIND myTEXT myRC=0
+      shift
+      echo
+      echo "### ${myTITLE}"
+      for myITEM in "$@"; do
+        myKIND="${myITEM%%:*}" myTEXT="${myITEM#*:}"
+        case "${myKIND}" in ok|fail|warn|next|info) ;; *) myKIND="info" myTEXT="${myITEM}" ;; esac
+        [ "${myKIND}" != "fail" ] || myRC=1
+        fuUI_RESULT "${myKIND}" "${myTEXT}"
+      done
+      echo
+      return "${myRC}"
+    }
+    fuUI_SPIN () {
+      local myTITLE="$1" myLOG="$2" myRC=0
+      shift 2
+      echo "### ${myTITLE}"
+      if fuUI_MARKS_ON;
+        then { "$@" < /dev/null 2>&1 | tee -a "${myLOG}" 2>/dev/null; myRC="${PIPESTATUS[0]}"; } || true
+        else "$@" >>"${myLOG}" 2>&1 < /dev/null || myRC=$?
+      fi
+      if [ "${myRC}" -eq 0 ];
+        then echo "### [OK] - ${myTITLE%% ...}"
+        else
+          if fuUI_MARKS_ON;
+            then echo "### [ERROR] - ${myTITLE%% ...} failed" >&2
+            else echo "### [ERROR] - ${myTITLE%% ...} failed, the end of ${myLOG}:" >&2; tail -n 15 "${myLOG}" >&2
+          fi
+      fi
+      return "${myRC}"
+    }
+# <<< plain fallback
+fi
+fuUI_INIT
+
+myDATA="${XDG_DATA_HOME:-${HOME}/.local/share}/tpotce"
+myCACHE="${XDG_CACHE_HOME:-${HOME}/.cache}/tpotce"
+myGUM_DIR="${myDATA}/bin"
+myCI_VENV="${myCACHE}/ci-venv"
+myLOG="${myCACHE}/ci.log"
+mySTRICT=()
+
+fuHELP () {
+  fuUI_HELP "CI" "release/ci.sh [options]" \
+    --about "Prepares the tools of the CI and runs the tests of compose/tests, tpotctl/tests and
+docker/cowrie/tests through release/ci_run.py: the venv of the T-Pot Manager (tpot setup),
+gum on Linux (${myGUM_DIR}) and ruff in a venv of its own (${myCI_VENV}).
+Never as root. The log of the preparation is ${myLOG}." \
+    --opt "--strict" "Fail on a skip reason not in release/ci-skips.json (Linux)" \
+    --opt "-h, --help" "This help" \
+    --note "Exit codes: 0 green, 1 the tests are red or a wrong option, 3 the environment
+(root, a download, a checksum, a venv), 130 cancelled."
+}
+
+fuCI_GUM () {
+  # gum of the pinned release of installer/lib/ui.sh into myGUM_DIR, its sha256 checked; rc 1 with
+  # the reason on stderr
+  local myARCH mySHA myNAME myURL myTMP myRC=0
+  if [ -z "${myUI_GUM_VERSION:-}" ];
+    then echo "installer/lib/ui.sh is missing: no gum release to take." >&2; return 1
+  fi
+  if "${myGUM_DIR}/gum" --version 2>/dev/null | grep -qF "${myUI_GUM_VERSION}";
+    then echo "gum ${myUI_GUM_VERSION} is there."; return 0
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64) myARCH="x86_64"; mySHA="${myUI_GUM_SHA256_x86_64}" ;;
+    aarch64|arm64) myARCH="arm64"; mySHA="${myUI_GUM_SHA256_arm64}" ;;
+    *) echo "No gum release for $(uname -m)." >&2; return 1 ;;
+  esac
+  myNAME="gum_${myUI_GUM_VERSION}_Linux_${myARCH}"
+  myURL="https://github.com/charmbracelet/gum/releases/download/v${myUI_GUM_VERSION}/${myNAME}.tar.gz"
+  mkdir -p "${myGUM_DIR}" && myTMP=$(mktemp -d "${myCACHE}/gum.XXXXXX") \
+    || { echo "No folder for gum in ${myCACHE}." >&2; return 1; }
+  if command -v curl >/dev/null;
+    then curl -fsSL --max-time 60 -o "${myTMP}/gum.tgz" "${myURL}" || myRC=$?
+    else wget -q -T 60 -O "${myTMP}/gum.tgz" "${myURL}" || myRC=$?
+  fi
+  if [ "${myRC}" -ne 0 ] || [ ! -s "${myTMP}/gum.tgz" ];
+    then echo "The download of ${myURL} failed." >&2; myRC=1
+  elif ! echo "${mySHA}  ${myTMP}/gum.tgz" | sha256sum -c --status;
+    then echo "The sha256 of ${myNAME}.tar.gz is not the one of installer/lib/ui.sh." >&2; myRC=1
+  elif ! tar xzf "${myTMP}/gum.tgz" -C "${myTMP}" "${myNAME}/gum" \
+       || ! install -m 0755 "${myTMP}/${myNAME}/gum" "${myGUM_DIR}/gum";
+    then echo "gum could not be unpacked into ${myGUM_DIR}." >&2; myRC=1
+  fi
+  rm -rf "${myTMP}"
+  return "${myRC}"
+}
+
+fuCI_RUFF () {
+  # the venv of ruff (release/ci-requirements.txt, hashes and wheels only)
+  if [ ! -x "${myCI_VENV}/bin/python" ] && ! python3 -m venv "${myCI_VENV}";
+    then echo "The venv ${myCI_VENV} could not be made (python3 -m venv)." >&2; return 1
+  fi
+  "${myCI_VENV}/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes \
+    --only-binary :all: -r "${myREPO}/release/ci-requirements.txt" \
+    || { echo "ruff could not be installed into ${myCI_VENV}." >&2; return 1; }
+}
+
+fuSTEP () {
+  # fuSTEP <title> <command> ...: a step of the preparation; a failed one ends the script with
+  # exit 3 (130 when cancelled)
+  local myRC=0
+  fuUI_SPIN "$1" "${myLOG}" "${@:2}" || myRC=$?
+  [ "${myRC}" -eq 0 ] && return 0
+  [ "${myRC}" -eq 130 ] && exit 130
+  exit 3
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h|--help) fuHELP; exit 0 ;;
+    --strict) mySTRICT=(--strict) ;;
+    *) fuUI_USAGE_ERROR "Unknown option: $1." release/ci.sh; exit 1 ;;
+  esac
+  shift
+done
+
+if [ "$(id -u)" = "0" ];
+  then fuUI_ERROR "release/ci.sh does not run as root: start it as a regular user."; exit 3
+fi
+fuUI_BANNER "CI"
+if ! mkdir -p "${myCACHE}" || ! : > "${myLOG}";
+  then fuUI_ERROR "The log ${myLOG} cannot be written."; exit 3
+fi
+cd "${myREPO}" || exit 3
+
+fuSTEP "The venv of the T-Pot Manager ..." "${myREPO}/tpot" setup
+if [ "$(uname -s)" = "Linux" ]; then fuSTEP "gum ..." fuCI_GUM; fi
+fuSTEP "ruff ..." fuCI_RUFF
+export PATH="${myCI_VENV}/bin:${myGUM_DIR}:${PATH}"
+
+myPYTHON="${myDATA}/venv/bin/python"
+if [ ! -x "${myPYTHON}" ];
+  then fuUI_ERROR "${myPYTHON} is missing after tpot setup."; exit 3
+fi
+fuUI_INFO "The tests ..."
+myRC=0
+"${myPYTHON}" release/ci_run.py "${mySTRICT[@]}" compose/tests tpotctl/tests docker/cowrie/tests=docker/cowrie \
+  || myRC=$?
+if [ "${myRC}" -eq 0 ];
+  then fuUI_SUMMARY "CI" "ok:The tests are green."
+  else fuUI_SUMMARY "CI" "fail:The tests are red (release/ci_run.py ended with ${myRC})."
+fi
+[ "${myRC}" -eq 0 ] || exit 1
+exit 0

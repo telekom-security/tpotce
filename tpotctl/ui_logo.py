@@ -587,14 +587,16 @@ FALLBACK_END = "# <<< plain fallback"
 
 
 def _fallback_files() -> Tuple[str, ...]:
-    """The scripts at the top of the checkout and in the folders of docker/ with a fallback block
-    (update.sh, restore.sh, deploy.sh and the image builder; tests/test_ui.py names them).
-    Found by the mark, so a new script gets its block from the generator too."""
+    """The scripts at the top of the checkout, in release/ and in the folders of docker/ with a
+    fallback block (update.sh, restore.sh, deploy.sh, release/ci.sh and the image builder;
+    tests/test_ui.py names them). Found by the mark, so a new script gets its block from the
+    generator too."""
     found = []
     docker = os.path.join(REPO, "docker")
-    folders = [REPO] + sorted(os.path.join(docker, name) for name in
-                              (os.listdir(docker) if os.path.isdir(docker) else [])
-                              if os.path.isdir(os.path.join(docker, name)))
+    folders = [REPO, os.path.join(REPO, "release")]
+    folders += sorted(os.path.join(docker, name) for name in
+                      (os.listdir(docker) if os.path.isdir(docker) else [])
+                      if os.path.isdir(os.path.join(docker, name)))
     for folder in folders:
         for name in sorted(os.listdir(folder)):
             path = os.path.join(folder, name)
