@@ -1,0 +1,216 @@
+{
+  "except": [
+    "release/retired.json",
+    "tpotctl/tests/test_retired.py",
+    "CHANGELOG.md"
+  ],
+  "entries": [
+    {
+      "id": "ui-style",
+      "kind": "function",
+      "pattern": "fuUI_STYLE",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1; the old style helper of the 24.04 scripts",
+      "except": []
+    },
+    {
+      "id": "es-step",
+      "kind": "function",
+      "pattern": "fuES_(COPY_TO|UPGRADE_TEXT|ROOM_TEXT|ACCEPT_TEXT|IMAGE_VERSION|DATA_FITS|NEEDS_STEP|STEP_\\w+)|fuOLD_ES_VERSION|fuAPPEND_ES_DATA|fuCHECK_ELASTIC|myES_STEP\\w*",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: the Elasticsearch steps of update.sh",
+      "except": []
+    },
+    {
+      "id": "es-step-loss",
+      "kind": "term",
+      "pattern": "elastic-step",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: the Elasticsearch steps of update.sh",
+      "except": []
+    },
+    {
+      "id": "migrate-env",
+      "kind": "function",
+      "pattern": "fuMIGRATE_(BEELZEBUB_ENV|TOGGLES|RETENTION|KIBANA_OBJECTS)",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: the .env migrations of update.sh for 24.04.x",
+      "except": []
+    },
+    {
+      "id": "adopt-compose",
+      "kind": "function",
+      "pattern": "fuCOMPOSE_KIND|fuCOMPOSE_LOSS|fuADOPT_\\w+|adopt_type|adoption_lines|_adopt_ports|_ADOPT_KEYS|V1_EDITION_LINE",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: fuADOPT_COMPOSE",
+      "except": []
+    },
+    {
+      "id": "adopt-option",
+      "kind": "term",
+      "pattern": "--adapt-compose|customizer(\\.py)? --adopt",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: --adapt-compose",
+      "except": []
+    },
+    {
+      "id": "sshd-dropin",
+      "kind": "function",
+      "pattern": "fuSSHD_DROPIN",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: the sshd drop-in of an earlier T-Pot",
+      "except": []
+    },
+    {
+      "id": "sensor-shipper",
+      "kind": "function",
+      "pattern": "fuSENSOR_(SHIPPER|E9|RUNS_LOGSTASH)",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: a SENSOR compose file that still names logstash",
+      "except": []
+    },
+    {
+      "id": "debian-12",
+      "kind": "key",
+      "pattern": "DEBIAN_12_(RELEASES|TARGET)",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: the transition update from Debian 12",
+      "except": []
+    },
+    {
+      "id": "tpot-migrate-files",
+      "kind": "path",
+      "pattern": "^tpotctl/(tests/test_)?migration[a-z_]*\\.py$",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: the history export of tpot migrate",
+      "except": []
+    },
+    {
+      "id": "tpot-migrate",
+      "kind": "term",
+      "pattern": "tpot migrate|90-tpot-migration\\.conf|fuMIGRATION_(HELD|HINTS)|migration_hold",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: the history export of tpot migrate",
+      "except": []
+    },
+    {
+      "id": "deprecated-helpers",
+      "kind": "path",
+      "pattern": "^docker/tpotinit/dist/bin/deprecated/|^docker/tpotinit/macvlan/|^tpotctl/tests/test_legacy_helpers\\.py$",
+      "tp": "1A",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1: the deprecated helper scripts",
+      "except": []
+    },
+    {
+      "id": "self-update",
+      "kind": "function",
+      "pattern": "fuSELFUPDATE|fuRESTORE_CUSTOM|fuREMOVE_DROPPED_SERVICES|myDROPPED_SERVICES",
+      "tp": "2",
+      "state": "open",
+      "why": "12.16 *Entfällt*: fuSELFUPDATE goes into the updater, myDROPPED_SERVICES into the manifest",
+      "except": []
+    },
+    {
+      "id": "old-updater",
+      "kind": "function",
+      "pattern": "fuOLD_UPDATER_\\w+|myOLD_UPDATER_RAN",
+      "tp": "2",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1; the updater replaces update.sh",
+      "except": []
+    },
+    {
+      "id": "old-tgz",
+      "kind": "function",
+      "pattern": "fuOLD_TGZ_ROLLBACK_COMMIT|fuROLLBACK_OLD_TGZ",
+      "tp": "2",
+      "state": "open",
+      "why": "12.16 *Entfällt*: no update path from 24.04.1; the updater replaces update.sh",
+      "except": []
+    },
+    {
+      "id": "pull-policy",
+      "kind": "key",
+      "pattern": "TPOT_PULL_POLICY",
+      "tp": "2",
+      "state": "open",
+      "why": "12.16 *Entfällt* and *Geändert*: TPOT_PULL_POLICY leaves env.example and the schema",
+      "except": []
+    },
+    {
+      "id": "tpot-version-env",
+      "kind": "key",
+      "pattern": "TPOT_VERSION",
+      "tp": "2",
+      "state": "open",
+      "why": "12.16 *Geändert*: TPOT_VERSION leaves env.example and the schema",
+      "except": []
+    },
+    {
+      "id": "master-branch",
+      "kind": "term",
+      "pattern": "\\bmaster\\b",
+      "tp": "1B",
+      "state": "open",
+      "why": "12.16 *Umstellung master → main*: no master in the code outside the history",
+      "except": []
+    },
+    {
+      "id": "es-export",
+      "kind": "function",
+      "pattern": "fuEXPORT_ELASTIC|fuKIBANA_OBJECTS_HINT",
+      "tp": "4",
+      "state": "open",
+      "why": "14.2: OpenSearch replaces the Elastic stack",
+      "except": []
+    },
+    {
+      "id": "elastic-stack",
+      "kind": "term",
+      "pattern": "(?i)\\b(elasticsearch|kibana|logstash|elasticvue|xpack)\\b",
+      "tp": "4",
+      "state": "open",
+      "why": "14.2: OpenSearch replaces the Elastic stack",
+      "except": []
+    },
+    {
+      "id": "ilm",
+      "kind": "term",
+      "pattern": "\\bILM\\b|kibana_objects",
+      "tp": "4",
+      "state": "open",
+      "why": "14.2: OpenSearch replaces the Elastic stack",
+      "except": []
+    },
+    {
+      "id": "sudo-files",
+      "kind": "path",
+      "pattern": "^installer/install/library/tpot_sudo\\.py$|^installer/install/sudo_(mode|reconnect)\\.yml$|^tpotctl/sudo_mode\\.py$|^tpotctl/screens/sudo\\.py$|^tpotctl/tests/test_sudo_(cli|mode|ui)\\.py$",
+      "tp": "2",
+      "state": "open",
+      "why": "12.7 *Entfällt im Repo*: the sudo modes",
+      "except": []
+    },
+    {
+      "id": "sudo-options",
+      "kind": "term",
+      "pattern": "--become-file|--user-password-file|--sudo-nopasswd|tpot (sensors )?sudo\\b|# >>> tpot sudo backend >>>|tpot-install-cleanup\\.service",
+      "tp": "2",
+      "state": "open",
+      "why": "12.7 *Entfällt im Repo*: the sudo modes",
+      "except": []
+    }
+  ]
+}
