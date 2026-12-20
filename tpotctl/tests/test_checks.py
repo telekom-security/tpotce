@@ -640,7 +640,8 @@ def gone(pid: int) -> bool:
 
 class FakeEwsposter:
     """ewsposter as far as the hold goes: once the marker is there, hold.ack is touched (after it);
-    with `text` it is written with that text (the modules it cannot hold)."""
+    with `text` it is written with that text (the modules it cannot hold), into hold.ack.tmp first and
+    renamed into place like fuHOLD_ACK, so a reader never sees it empty."""
 
     def __init__(self, ews_dir: str, delay: float = 0.05, text=None):
         self.ews_dir, self.delay, self.text = ews_dir, delay, text
@@ -650,11 +651,16 @@ class FakeEwsposter:
     def loop(self):
         marker, ack = os.path.join(self.ews_dir, "hold"), os.path.join(self.ews_dir, "hold.ack")
         while not self.stop.wait(self.delay):
-            if os.path.isfile(marker):
-                with open(ack, "a" if self.text is None else "w", encoding="utf-8") as out:
-                    if self.text is not None:
-                        out.write(self.text)
+            if not os.path.isfile(marker):
+                continue
+            if self.text is None:
+                with open(ack, "a", encoding="utf-8"):
+                    pass
                 os.utime(ack, None)
+            else:
+                with open(ack + ".tmp", "w", encoding="utf-8") as out:
+                    out.write(self.text)
+                os.replace(ack + ".tmp", ack)
 
     def __enter__(self):
         self.thread.start()
