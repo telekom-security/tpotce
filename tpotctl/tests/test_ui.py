@@ -166,13 +166,22 @@ def run(script, env, source=UI_SH, stdin=None, timeout=20, bash=None):
 
 
 def at_terminal(script, env, cols=120, rows=49, source=UI_SH, stdout_tty=True, timeout=20, keys=None,
-                bash=None):
+                bash=None, answers=()):
     """Runs the script in a pty of cols x rows (stdin and stderr, stdout too unless stdout_tty is
     False: then a pipe); the output of the pty with the line ends of the script. keys are typed
-    into the pty after a second (for a real gum). bash: another bash than the one of PATH."""
+    into the pty after a second, answers once their text is on the screen (wait_for_screen, for a
+    real gum). bash: another bash than the one of PATH."""
     _code, out, piped = ptyhelper.run([bash or BASH, "-c", f'source "{source}"\n{script}'], env, size=(cols, rows),
-                                      onlcr=False, stdout_tty=stdout_tty, keys=keys, timeout=timeout)
+                                      onlcr=False, stdout_tty=stdout_tty, keys=keys, answers=answers,
+                                      timeout=timeout)
     return out.decode("utf-8", "replace") + piped
+
+
+def wait_for_screen(text, keys=b"\r"):
+    """The answers of at_terminal: keys typed once text is on the screen, not after a fixed second. A
+    real gum reads keys only once it draws, which takes longer on a loaded host; its help line ends in
+    "submit" (in colour too). The run's deadline still ends a screen that never shows the text."""
+    return ((text, keys),)
 
 
 def selected(args):
@@ -1549,7 +1558,8 @@ class HelpersTest(unittest.TestCase):
                 script = (f'myUI_GUM="{shutil.which("gum")}"\n'
                           f'fuUI_CHOOSE {options} "Pick" "Keep localhost:5000/tpot:keep" "Two, too:two" '
                           '"Other:other"; echo "rc=$?"')
-                out = at_terminal(script, self.sandbox.env(), 100, 40, stdout_tty=False, keys=b"\r")
+                out = at_terminal(script, self.sandbox.env(), 100, 40, stdout_tty=False,
+                                  answers=wait_for_screen("submit"))
                 self.assertTrue(out.endswith(f"{value}\nrc=0\n"), repr(out[-300:]))
 
     CONFIRM = 'fuUI_CONFIRM {options} "Push the images?" Push Skip; echo "rc=$?"'
@@ -1630,7 +1640,7 @@ class HelpersTest(unittest.TestCase):
         for options, rc in (("--default no", 1), ("--default yes", 0), ("", 0)):
             with self.subTest(options=options):
                 script = f'myUI_GUM="{shutil.which("gum")}"\n' + self.CONFIRM.format(options=options)
-                out = at_terminal(script, self.sandbox.env(), 100, 30, keys=b"\r")
+                out = at_terminal(script, self.sandbox.env(), 100, 30, answers=wait_for_screen("submit"))
                 self.assertTrue(out.endswith(f"rc={rc}\r\n") or out.endswith(f"rc={rc}\n"), out[-200:])
 
     # where the rule says no colours (fuUI_GUM): NO_COLOR that is not empty, a dumb TERM (dumb, unknown, any
@@ -1671,13 +1681,13 @@ class HelpersTest(unittest.TestCase):
         script = 'fuUI_INIT; [ -n "${myUI_GUM}" ] || echo "no gum"; fuUI_CONFIRM --default no "Sure?"; echo "rc=$?"'
         for extra in self.NO_COLOURS:
             with self.subTest(env=extra):
-                out = at_terminal(script, self.sandbox.env(**extra), 100, 30, keys=b"\r")
+                out = at_terminal(script, self.sandbox.env(**extra), 100, 30, answers=wait_for_screen("(y/N) "))
                 self.assertNotIn("no gum", out)
                 self.assertIn("### Sure? (y/N) ", out)
                 self.assertNotIn("Yes", out)
                 self.assertRegex(out, r"rc=1\r?\n$")
         with self.subTest("with colours"):
-            out = at_terminal(script, self.sandbox.env(), 100, 30, keys=b"\r")
+            out = at_terminal(script, self.sandbox.env(), 100, 30, answers=wait_for_screen("submit"))
             self.assertNotIn("(y/N)", out)
             self.assertIn("Yes", plain(out))
             self.assertIn("\x1b[48;5;162m", out)                       # the active button, No, on magenta
@@ -1699,7 +1709,7 @@ class HelpersTest(unittest.TestCase):
             for call, marks, value in calls:
                 with self.subTest(env=extra, call=call.split()[0] + (" --filter" if "--filter" in call else "")):
                     out = at_terminal(f'fuUI_INIT; [ -n "${{myUI_GUM}}" ] || echo "no gum"; {call}; echo "rc=$?"',
-                                      self.sandbox.env(**extra), 100, 30, keys=b"\r")
+                                      self.sandbox.env(**extra), 100, 30, answers=wait_for_screen("submit"))
                     self.assertNotIn("no gum", out)
                     self.assertNotIn("38;", out)                       # no colours
                     for mark in marks:
@@ -1728,7 +1738,8 @@ class HelpersTest(unittest.TestCase):
         """The real gum 2.0.2: enter takes the first item, its value comes back whole."""
         script = (f'myUI_GUM="{shutil.which("gum")}"\n'
                   'fuUI_CHOOSE "Pick" "Keep localhost:5000/tpot:keep" "Other:other"; echo "rc=$?"')
-        out = at_terminal(script, self.sandbox.env(), 100, 40, stdout_tty=False, keys=b"\r")
+        out = at_terminal(script, self.sandbox.env(), 100, 40, stdout_tty=False,
+                          answers=wait_for_screen("submit"))
         self.assertTrue(out.endswith("keep\nrc=0\n"), out[-300:])
         self.assertNotIn(":keep\n", out)                               # not "5000/tpot:keep"
 
@@ -1742,7 +1753,8 @@ class HelpersTest(unittest.TestCase):
                 script = (f'myUI_GUM="{shutil.which("gum")}"\n'
                           + self.COMMAS.format(options=verb + "--selected dionaea --selected tanner,redis,phpox")
                           + '; echo "rc=$?"')
-                out = at_terminal(script, self.sandbox.env(), 100, 40, stdout_tty=False, keys=b"\r")
+                out = at_terminal(script, self.sandbox.env(), 100, 40, stdout_tty=False,
+                                  answers=wait_for_screen("submit"))
                 self.assertTrue(out.endswith("tanner,redis,phpox\ndionaea\nrc=0\n"), out[-300:])
 
     def test_spin_passes_through_with_marks(self):

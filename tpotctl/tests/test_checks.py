@@ -1380,12 +1380,13 @@ class EwsHoldShellTest(HoldFolder):
     def test_the_group_of_the_command_ends_before_the_hold(self):
         grandchild = os.path.join(self.data, "grandchild")
         log = os.path.join(self.data, "log")
-        script = (f'sh -c \'trap "" TERM; sleep 1; test -f "{self.marker}" && echo present >> "{log}"\' & '
-                  f'echo $! > "{grandchild}"; wait')
+        # the grandchild names itself once it ignores TERM, so the TERM below cannot come first
+        script = (f'sh -c \'trap "" TERM; echo $$ > "{grandchild}.tmp" && mv "{grandchild}.tmp" "{grandchild}"; '
+                  f'sleep 1; test -f "{self.marker}" && echo present >> "{log}"\' & wait')
         with FakeEwsposter(self.ews):
             # bounds wide enough for a loaded host; the property: the group ends before the hold
             process = self.start_cli("sh", "-c", script, myEWS_HOLD_TIMEOUT="30")
-            self.wait_for(lambda: os.path.isfile(grandchild) and os.path.getsize(grandchild) > 0, 30)
+            self.wait_for(lambda: os.path.isfile(grandchild), 30)
             with open(grandchild, encoding="utf-8") as handle:
                 pid = int(handle.read())
             os.kill(process.pid, signal.SIGTERM)
