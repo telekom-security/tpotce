@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -254,7 +255,7 @@ class PrivateSubnetTest(unittest.TestCase):
             write_stub(stubs, "netstat", 'printf "%s\\n" "Destination Gateway Flags Netif" '
                        '"192.168.200/21 link#4 U en0" "192.168.208/20 link#4 U en0" '
                        '"192.168.224/20 link#4 U en0" "192.168.240/21 link#4 U en0" "192.168.248 link#4 U en0"')
-            os.symlink(shutil.which("python3"), os.path.join(stubs, "python3"))
+            os.symlink(sys.executable, os.path.join(stubs, "python3"))
             done = run(["-c", f"source docker/_tests/lib/common.sh; PATH={stubs!r}; test_private_subnet"])
             self.assertEqual(done.stdout.strip(), "192.168.249.0/24", done.stderr)
 

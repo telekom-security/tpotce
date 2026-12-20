@@ -6,7 +6,10 @@ Usage: ci_run.py [--strict] [--skips FILE] START[=TOP] ...
 Each START is discovered and run in a Python process of its own (TOP is its
 top level folder, START by default), so no state of one start reaches the next;
 the working folder comes first on sys.path like python -m unittest. A start
-that ends without its result counts as an error, Ctrl+C ends the run with 130.
+that ends without its result counts as an error. Ctrl+C and SIGTERM end the
+run with 130: the running start gets the signal (SIGTERM passed on, SIGINT
+when it is not in the terminal's foreground), its cleanup ends first, and no
+further start runs.
 Strict mode (--strict or TPOT_CHECKS_STRICT=1) fails on a skip reason that no
 pattern of the list matches in full.
 
@@ -84,10 +87,15 @@ def _run_start(start: str, top: str | None) -> _Result:
     return unittest.TextTestRunner(resultclass=_Result).run(suite)
 
 
+def _interrupt(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
 def _child(result_file: str, start: str, top: str) -> int:
     """One start in this process; its result as JSON into result_file."""
     # like python -m unittest: the folder it is started from comes first (compose/tests imports tpotctl)
     sys.path.insert(0, os.getcwd())
+    signal.signal(signal.SIGTERM, _interrupt)    # the cleanup of the tests runs, as after Ctrl+C
     result = _run_start(start, top or None)
     with open(result_file, "w", encoding="utf-8") as handle:
         json.dump({"tests": result.testsRun, "failures": len(result.failures), "errors": len(result.errors),
@@ -110,30 +118,68 @@ def _read_result(path: str) -> dict | None:
     return data
 
 
-def _start_in_child(start: str, top: str | None) -> tuple[int, dict | None]:
-    """The exit code of the child of one start and its result (None: none it wrote in full)."""
-    handle, path = tempfile.mkstemp(prefix="tpot-ci-run-", suffix=".json")
-    os.close(handle)
-    try:
-        code = subprocess.run([sys.executable, os.path.abspath(__file__), CHILD, path, start, top or ""]
-                              ).returncode
-        return code, (_read_result(path) if code == 0 else None)
-    finally:
-        os.unlink(path)
+def _in_foreground(pid: int) -> bool:
+    """True when pid belongs to the foreground group of the terminal (it got the terminal's Ctrl+C)."""
+    for fd in (0, 1, 2):
+        try:
+            return os.tcgetpgrp(fd) == os.getpgid(pid)
+        except OSError:
+            continue
+    return False
+
+
+class _Child:
+    """The running child; the parent's SIGINT / SIGTERM reach it and mark the run cancelled."""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.cancelled = False
+
+    def signal(self, signum, frame) -> None:
+        self.cancelled = True
+        proc = self.proc
+        if proc is None or proc.poll() is not None:
+            return
+        if signum == signal.SIGTERM:
+            proc.send_signal(signal.SIGTERM)
+        elif not _in_foreground(proc.pid):
+            proc.send_signal(signal.SIGINT)
+
+    def run(self, start: str, top: str | None) -> tuple[int, dict | None]:
+        """The exit code of the child of one start and its result (None: none it wrote in full)."""
+        handle, path = tempfile.mkstemp(prefix="tpot-ci-run-", suffix=".json")
+        os.close(handle)
+        try:
+            self.proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), CHILD, path, start, top or ""])
+            code = self.proc.wait()
+            return code, (_read_result(path) if code == 0 else None)
+        finally:
+            self.proc = None
+            os.unlink(path)
 
 
 def run(starts: list[tuple[str, str | None]], strict: bool,
         allowed: list[tuple[re.Pattern[str], str]]) -> int:
+    child = _Child()
+    before = {signum: signal.signal(signum, child.signal) for signum in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        return _run(starts, strict, allowed, child)
+    finally:
+        for signum, handler in before.items():
+            signal.signal(signum, handler)
+
+
+def _run(starts: list[tuple[str, str | None]], strict: bool,
+         allowed: list[tuple[re.Pattern[str], str]], child: _Child) -> int:
     tests = failures = errors = unexpected = 0
     skips: Counter[str] = Counter()
     empty = []
     lost = []
     for start, top in starts:
-        try:
-            code, result = _start_in_child(start, top)
-        except KeyboardInterrupt:
+        if child.cancelled:
             return CANCELLED
-        if code in (CANCELLED, -signal.SIGINT):
+        code, result = child.run(start, top)
+        if child.cancelled or code in (CANCELLED, -signal.SIGINT):
             return CANCELLED
         if result is None:
             lost.append((start, code))

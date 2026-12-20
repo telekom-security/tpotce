@@ -6,9 +6,11 @@ import importlib.util
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from collections import Counter
 
@@ -178,6 +180,33 @@ class RunTest(TempMixin, unittest.TestCase):
         result = self.ci(cancel, later)
         self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
         self.assertFalse(os.path.exists(marker))
+
+    def interrupted(self, signum: int) -> None:
+        # the start cleans up after a sleep; the signal goes to the parent alone (no terminal: it must forward)
+        folder = self.tempdir()
+        started, cleaned, later = (os.path.join(folder, name) for name in ("started", "cleaned", "later"))
+        slow = self.suite(
+            "import time, unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n"
+            f"        open({started!r}, 'w').close()\n        try:\n            time.sleep(30)\n"
+            f"        finally:\n            time.sleep(0.5)\n            open({cleaned!r}, 'w').close()\n")
+        after = self.suite(f"open({later!r}, 'w').close()\n" + PASS)
+        parent = subprocess.Popen([sys.executable, CI_RUN, "--skips", self.file(LIST), slow, after],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: parent.poll() is None and os.killpg(parent.pid, signal.SIGKILL))
+        for _ in range(100):
+            if os.path.exists(started):
+                break
+            time.sleep(0.05)
+        os.kill(parent.pid, signum)
+        self.assertEqual(parent.wait(timeout=10), 130)
+        self.assertTrue(os.path.exists(cleaned), "the start was cut off before its cleanup")
+        self.assertFalse(os.path.exists(later))
+
+    def test_ctrl_c_waits_for_the_cleanup_of_the_start(self):
+        self.interrupted(signal.SIGINT)
+
+    def test_sigterm_passes_on_and_waits_for_the_cleanup_of_the_start(self):
+        self.interrupted(signal.SIGTERM)
 
     def test_the_summary_line(self):
         out = self.ci(self.suite(ONE_PASS_ONE_FAIL_ONE_LISTED_SKIP)).stdout
