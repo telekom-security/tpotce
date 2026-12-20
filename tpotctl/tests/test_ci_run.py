@@ -80,11 +80,12 @@ class TempMixin:
     def empty_dir(self) -> str:
         return self.tempdir()
 
-    def ci(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    def ci(self, *args: str, env: dict[str, str] | None = None, cwd: str | None = None
+           ) -> subprocess.CompletedProcess:
         environ = {k: v for k, v in os.environ.items() if k != "TPOT_CHECKS_STRICT"}
         environ.update(env or {})
         return subprocess.run([sys.executable, CI_RUN, "--skips", self.file(LIST), *args],
-                              capture_output=True, text=True, env=environ, timeout=120)
+                              capture_output=True, text=True, env=environ, cwd=cwd, timeout=120)
 
 
 class ClassifyTest(TempMixin, unittest.TestCase):
@@ -144,6 +145,17 @@ class RunTest(TempMixin, unittest.TestCase):
     def test_same_module_names_in_two_starts_both_run(self):
         a, b = self.suite(PASS, name="test_same.py"), self.suite(PASS, name="test_same.py")
         self.assertIn("ci_run: 2 tests,", self.ci(a, b).stdout)
+
+    def test_the_working_folder_is_on_the_path(self):
+        # like python -m unittest: compose/tests imports tpotctl of the folder it is started from
+        work = self.tempdir()
+        os.mkdir(os.path.join(work, "tpot_cwd_package"))
+        with open(os.path.join(work, "tpot_cwd_package", "__init__.py"), "w", encoding="utf-8") as handle:
+            handle.write("VALUE = 1\n")
+        start = self.suite("import tpot_cwd_package\n" + PASS)
+        result = self.ci(start, cwd=work)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ci_run: 1 tests, 0 failures, 0 errors,", result.stdout)
 
     def test_the_summary_line(self):
         out = self.ci(self.suite(ONE_PASS_ONE_FAIL_ONE_LISTED_SKIP)).stdout

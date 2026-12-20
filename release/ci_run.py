@@ -4,8 +4,9 @@
 Usage: ci_run.py [--strict] [--skips FILE] START[=TOP] ...
 
 Each START is discovered on its own (TOP is its top level folder, START by
-default). Strict mode (--strict or TPOT_CHECKS_STRICT=1) fails on a skip reason
-that no pattern of the list matches in full.
+default), with the working folder first on sys.path like python -m unittest.
+Strict mode (--strict or TPOT_CHECKS_STRICT=1) fails on a skip reason that no
+pattern of the list matches in full.
 
 Exit 0 green, 1 a failure, an error, an unexpected success, a start without
 tests or (strict) an unlisted skip, 2 a wrong call (an empty START too), a
@@ -138,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ci_run: {error}", file=sys.stderr)
         return 2
     strict = args.strict or os.environ.get("TPOT_CHECKS_STRICT") == "1"
+    # like python -m unittest: the folder it is started from comes first (compose/tests imports tpotctl)
+    sys.path.insert(0, os.getcwd())
     return run(starts, strict, allowed)
 
 
