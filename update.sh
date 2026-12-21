@@ -3308,67 +3308,6 @@ function fuREMOVE_DROPPED_SERVICES () {
 	[ -n "${myFOUND}" ] && echo
 }
 
-# The sshd drop-in of an earlier T-Pot takes COLORTERM only, the playbook of this release (which
-# update.sh does not run) adds the LC_TERMINAL of iTerm2. Only the very file an earlier T-Pot wrote
-# is changed: sshd -t checks it (with its privilege separation directory, as the playbook), a failed
-# check puts the old line back. Any other file there is yours and stays as it is.
-# AlmaLinux, Fedora, RHEL and Rocky keep the folder at 0700 root: there only sudo sees the file.
-function fuSSHD_DROPIN () {
-	local myDROPIN="${myTPOT_SSHD_DROPIN:-/etc/ssh/sshd_config.d/tpot.conf}"
-	local myRUN="${myTPOT_SSHD_RUN:-/run/sshd}"
-	local myOLD="AcceptEnv COLORTERM"
-	local myNEW="AcceptEnv COLORTERM LC_TERMINAL LC_TERMINAL_VERSION"
-	local mySSHD="" myOUT="" myUNIT="" myTEXT="" myDIR="${myDROPIN%/*}"
-	local myAS=""
-	[ -d "${myDIR}" ] || return 0
-	if [ ! -x "${myDIR}" ];
-	  then
-	    myAS="sudo"
-	    if ! sudo test -d "${myDIR}" 2>/dev/null;
-	      then
-	        fuUI_WARN "Could not look into ${myDIR}, not even with sudo."
-	        fuDID warn "SSH may still not take LC_TERMINAL along: ${myDIR} could not be read, not even with sudo (see README, True colours over SSH)."
-	        echo
-	        return 0
-	    fi
-	fi
-	{ ${myAS} test -f "${myDROPIN}" && ! ${myAS} test -L "${myDROPIN}"; } || return 0
-	# the whole file with its line end: exactly what the playbook of an earlier T-Pot wrote
-	myTEXT="$(${myAS} cat "${myDROPIN}" 2>/dev/null; echo x)"
-	[ "${myTEXT}" == "${myOLD}"$'\n'"x" ] || return 0
-	mySSHD=$(PATH="${PATH}:/usr/sbin:/sbin" command -v sshd) || return 0
-	fuUI_INFO "Letting SSH bring LC_TERMINAL along (iTerm2) in ${myDROPIN} ..."
-	if ! printf '%s\n' "${myNEW}" | sudo tee "${myDROPIN}" > /dev/null;
-	  then
-	    fuUI_WARN "Could not write ${myDROPIN}, it stays as it was."
-	    fuDID warn "SSH does not take LC_TERMINAL along, ${myDROPIN} could not be written."
-	    echo
-	    return 0
-	fi
-	[ -d "${myRUN}" ] || sudo install -d -m 0755 "${myRUN}"
-	if ! myOUT=$(sudo "${mySSHD}" -t 2>&1);
-	  then
-	    printf '%s\n' "${myOLD}" | sudo tee "${myDROPIN}" > /dev/null
-	    fuUI_WARN "sshd -t did not accept it, ${myDROPIN} is back as it was:"
-	    fuUI_HINT "${myOUT}"
-	    fuDID warn "SSH does not take LC_TERMINAL along, sshd -t did not accept it (see above)."
-	    echo
-	    return 0
-	fi
-	# the unit the playbook restarts: ssh on Debian and Ubuntu, sshd elsewhere
-	for myUNIT in ssh sshd;
-	  do
-	    if systemctl is-active --quiet "${myUNIT}";
-	      then
-	        sudo systemctl reload "${myUNIT}" || fuUI_WARN "Could not reload ${myUNIT}, its next start takes it."
-	        break
-	    fi
-	done
-	fuUI_OK "SSH takes LC_TERMINAL along from the next login on."
-	fuDID ok "SSH takes LC_TERMINAL along (iTerm2 shows true colours from the next login on)."
-	echo
-}
-
 # The automatic updates on Debian (Raspberry Pi OS 64-bit included, its ID is debian), as the playbook of
 # this release sets them up for a new install (update.sh does not run it): the weekly security updates and
 # the guarded Docker Engine update at the daily reboot. Set up on every update, so a change of the release
@@ -3757,7 +3696,6 @@ fi
 
 fuTPOT_SETUP
 fuISO_COMPLETE
-fuSSHD_DROPIN
 fuAUTO_UPDATES
 fuMARK phase pull Pulling the images
 fuUPDATER

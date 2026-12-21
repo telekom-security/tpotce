@@ -1177,182 +1177,6 @@ class TaskScreenTest(Scripts):
         self.assertNotIn("fuUI_SPIN", body("fuEXPORT_ELASTIC"))
 
 
-class SshdDropinTest(Scripts):
-    """K: update.sh does not run the playbook, so an earlier T-Pot keeps its sshd drop-in with
-    "AcceptEnv COLORTERM" only. fuSSHD_DROPIN brings it to the line of this release, but only the very
-    file an earlier T-Pot wrote; sshd -t checks it (with /run/sshd first, as the playbook does) and a
-    failed check puts the old line back; SSH is reloaded as ssh or sshd. Stubs only: the drop-in and
-    /run/sshd are in the temporary HOME, sudo, sshd and systemctl write what they are asked to do."""
-
-    OLD = "AcceptEnv COLORTERM\n"
-    NEW = "AcceptEnv COLORTERM LC_TERMINAL LC_TERMINAL_VERSION\n"
-
-    def setUp(self):
-        super().setUp()
-        self.dropin = os.path.join(self.home, "etc", "ssh", "sshd_config.d", "tpot.conf")
-        os.makedirs(os.path.dirname(self.dropin))
-        self.run_dir = os.path.join(self.home, "run", "sshd")
-        os.makedirs(os.path.dirname(self.run_dir))
-        self.stub("sudo", '#!/bin/sh\necho "sudo $*" >> "$HOME/calls"\nexec "$@"\n')
-        # sshd -t: whether /run/sshd is there by then and what the drop-in says, FAKE_SSHD_RC its answer
-        self.stub("sshd", '#!/bin/sh\n{ echo "sshd $*"; [ -d "$myTPOT_SSHD_RUN" ] && echo "  run dir there"\n'
-                          '  sed "s/^/  file: /" "$myTPOT_SSHD_DROPIN"; } >> "$HOME/calls"\n'
-                          '[ -n "$FAKE_SSHD_RC" ] && echo "sshd: bad configuration option" >&2\n'
-                          'exit "${FAKE_SSHD_RC:-0}"\n')
-        self.stub("systemctl", '#!/bin/sh\necho "systemctl $*" >> "$HOME/calls"\n'
-                               'case "$*" in "is-active --quiet ${FAKE_ACTIVE:-ssh}") exit 0 ;; is-active*) exit 3 ;; esac\n')
-
-    def write_dropin(self, text, mode=0o644):
-        with open(self.dropin, "w", encoding="utf-8", newline="") as out:
-            out.write(text)
-        os.chmod(self.dropin, mode)
-
-    def dropin_text(self):
-        with open(self.dropin, encoding="utf-8", newline="") as handle:
-            return handle.read()
-
-    def migrate(self, **extra):
-        return self.source_update("fuSSHD_DROPIN; fuEND_LIST", myTPOT_SSHD_DROPIN=self.dropin,
-                                  myTPOT_SSHD_RUN=self.run_dir, **extra)
-
-    def source_update(self, call, **extra):
-        # fuEND_LIST: what the summary would say (myDONE)
-        call = call.replace("fuEND_LIST", 'for myITEM in "${myDONE[@]}"; do echo "done ${myITEM}"; done')
-        return super().source_update(call, **extra)
-
-    def test_the_line_of_an_earlier_t_pot_is_replaced(self):
-        for unit in ("ssh", "sshd"):
-            with self.subTest(unit=unit):
-                shutil.rmtree(self.run_dir, ignore_errors=True)
-                self.write_dropin(self.OLD)
-                result = self.migrate(FAKE_ACTIVE=unit)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(self.dropin_text(), self.NEW)
-                self.assertEqual(stat.S_IMODE(os.stat(self.dropin).st_mode), 0o644)
-                calls = self.calls()
-                # the privilege separation directory before the check, the check sees the new line
-                self.assertTrue(os.path.isdir(self.run_dir))
-                self.assertIn(f"sudo install -d -m 0755 {self.run_dir}", calls)
-                self.assertIn("sshd -t\n  run dir there\n  file: " + self.NEW, calls)
-                self.assertLess(calls.index("sshd -t"), calls.index(f"sudo systemctl reload {unit}"))
-                self.assertIn("done ok:SSH takes LC_TERMINAL along", result.stdout)
-                os.remove(os.path.join(self.home, "calls"))
-
-    def test_a_file_of_your_own_stays(self):
-        """Anything but the exact old file: yours (more lines, a comment, no line end, already the new
-        line, another case, a link), nothing is written, checked or reloaded."""
-        for text in ("AcceptEnv COLORTERM\nAcceptEnv FOO\n", "# mine\nAcceptEnv COLORTERM\n", "AcceptEnv COLORTERM",
-                     "AcceptEnv COLORTERM\n\n", " AcceptEnv COLORTERM\n", "acceptenv colorterm\n", self.NEW,
-                     "AcceptEnv COLORTERM\r\n", ""):
-            with self.subTest(text=text):
-                self.write_dropin(text)
-                result = self.migrate()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(self.dropin_text(), text)
-                self.assertEqual(self.calls(), "")
-                self.assertNotIn("done ", result.stdout)
-        with self.subTest(case="link"):
-            other = os.path.join(self.home, "mine.conf")
-            with open(other, "w", encoding="utf-8") as out:
-                out.write(self.OLD)
-            os.remove(self.dropin)
-            os.symlink(other, self.dropin)
-            self.migrate()
-            self.assertEqual(self.calls(), "")
-            with open(other, encoding="utf-8") as handle:
-                self.assertEqual(handle.read(), self.OLD)
-        with self.subTest(case="missing"):
-            os.remove(self.dropin)
-            result = self.migrate()
-            self.assertFalse(os.path.lexists(self.dropin))
-            self.assertEqual(self.calls(), "")
-
-    def test_a_failed_check_puts_the_old_line_back(self):
-        self.write_dropin(self.OLD)
-        result = self.migrate(FAKE_SSHD_RC="255")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.dropin_text(), self.OLD)
-        self.assertNotIn("reload", self.calls())
-        self.assertIn("sshd -t did not accept", result.stdout)
-        self.assertIn("bad configuration option", result.stdout)
-        self.assertIn("done warn:", result.stdout)
-
-    def lock_folder(self, sudo_works=True):
-        """r2-RA 1: AlmaLinux, Fedora, RHEL and Rocky keep /etc/ssh/sshd_config.d at 0700 root: the user
-        sees neither the file nor what it says, only sudo does. The folder is 000 here, the sudo stub opens
-        it for the one command it runs (or fails, FAKE_SUDO_FAIL)."""
-        if os.geteuid() == 0:
-            self.skipTest("root reads a folder of mode 000")
-        folder = os.path.dirname(self.dropin)
-        self.stub("sudo", '#!/bin/sh\necho "sudo $*" >> "$HOME/calls"\n'
-                          '[ -n "$FAKE_SUDO_FAIL" ] && { echo "sudo: a password is required" >&2; exit 1; }\n'
-                          'chmod 700 "$FAKE_LOCKED"; "$@"; rc=$?; chmod 000 "$FAKE_LOCKED"; exit $rc\n')
-        os.chmod(folder, 0)
-        self.addCleanup(os.chmod, folder, 0o700)
-        extra = {"FAKE_LOCKED": folder}
-        if not sudo_works:
-            extra["FAKE_SUDO_FAIL"] = "1"
-        return extra
-
-    def test_a_folder_only_root_can_read_is_read_through_sudo(self):
-        self.write_dropin(self.OLD)
-        result = self.migrate(**self.lock_folder())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        os.chmod(os.path.dirname(self.dropin), 0o700)
-        self.assertEqual(self.dropin_text(), self.NEW)
-        self.assertIn("sshd -t\n  run dir there\n  file: " + self.NEW, self.calls())
-        self.assertIn("done ok:SSH takes LC_TERMINAL along", result.stdout)
-
-    def test_a_file_of_your_own_in_such_a_folder_stays(self):
-        for text in ("AcceptEnv COLORTERM\nAcceptEnv FOO\n", self.NEW):
-            with self.subTest(text=text):
-                os.chmod(os.path.dirname(self.dropin), 0o700)
-                self.write_dropin(text)
-                result = self.migrate(**self.lock_folder())
-                self.assertEqual(result.returncode, 0, result.stderr)
-                os.chmod(os.path.dirname(self.dropin), 0o700)
-                self.assertEqual(self.dropin_text(), text)
-                self.assertNotIn("tee", self.calls())
-                self.assertNotIn("sshd -t", self.calls())
-                self.assertNotIn("done ", result.stdout)
-                if os.path.exists(os.path.join(self.home, "calls")):
-                    os.remove(os.path.join(self.home, "calls"))
-
-    def test_a_folder_sudo_cannot_read_either_is_named_in_the_summary(self):
-        self.write_dropin(self.OLD)
-        result = self.migrate(**self.lock_folder(sudo_works=False))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        os.chmod(os.path.dirname(self.dropin), 0o700)
-        self.assertEqual(self.dropin_text(), self.OLD)
-        self.assertNotIn("tee", self.calls())
-        warn = [line for line in result.stdout.splitlines() if line.startswith("done warn:")]
-        self.assertEqual(len(warn), 1, result.stdout)
-        self.assertIn(os.path.dirname(self.dropin), warn[0])
-        self.assertIn("LC_TERMINAL", warn[0])
-
-    def test_update_sh_runs_it_after_the_confirmation(self):
-        text = base.read("update.sh")
-        main = text[text.index("# Main section #"):]
-        self.assertLess(main.index('myRUNNING="1"'), main.index("\nfuSSHD_DROPIN\n"))
-        self.assertLess(main.index("\nfuTPOT_SETUP\n"), main.index("\nfuSSHD_DROPIN\n"))
-        self.assertLess(main.index("\nfuSSHD_DROPIN\n"), main.index("fuMARK phase pull"))
-        # not in --backup-only, which ends before
-        self.assertLess(main.index("--backup-only: the backup"), main.index("\nfuSSHD_DROPIN\n"))
-        self.assertLess(main[main.index("--backup-only: the backup"):].index("exit 0"),
-                        main[main.index("--backup-only: the backup"):].index("\nfuSSHD_DROPIN\n"))
-
-    def test_the_old_and_the_new_line_are_the_ones_of_the_playbook(self):
-        """The old line is what the regexp of the playbook task replaces, the new one is its line."""
-        text = base.read("update.sh")
-        function = re.search(r"function fuSSHD_DROPIN \(\) \{.*?\n\}", text, re.S).group(0)
-        playbook = base.read("installer/install/tpot.yml")
-        line = re.search(r'path: /etc/ssh/sshd_config.d/tpot.conf\n\s*regexp: .*\n\s*line: "([^"]+)"', playbook)
-        self.assertIn(f'myNEW="{line.group(1)}"', function)
-        self.assertIn(f'myOLD="{self.OLD.strip()}"', function)
-        self.assertIn("/etc/ssh/sshd_config.d/tpot.conf", function)
-        self.assertIn("/run/sshd", function)
-
-
 class AutoUpdatesTest(Scripts):
     """update.sh does not run the playbook: fuAUTO_UPDATES sets the automatic updates up on Debian (Raspberry
     Pi OS 64-bit included, ID=debian) with the helper of the checkout, as root, under a spinner (sudo -v first),
@@ -1449,10 +1273,10 @@ class AutoUpdatesTest(Scripts):
             result = self.setup_run()
             self.assertEqual(self.calls(), "")
 
-    def test_update_sh_runs_it_after_the_sshd_drop_in_before_the_pull(self):
+    def test_update_sh_runs_it_after_the_iso_completion_before_the_pull(self):
         text = base.read("update.sh")
         main = text[text.index("# Main section #"):]
-        self.assertLess(main.index("\nfuSSHD_DROPIN\n"), main.index("\nfuAUTO_UPDATES\n"))
+        self.assertLess(main.index("\nfuISO_COMPLETE\n"), main.index("\nfuAUTO_UPDATES\n"))
         self.assertLess(main.index("\nfuAUTO_UPDATES\n"), main.index("fuMARK phase pull"))
         self.assertLess(main[main.index("--backup-only: the backup"):].index("exit 0"),
                         main[main.index("--backup-only: the backup"):].index("\nfuAUTO_UPDATES\n"))
@@ -1460,7 +1284,7 @@ class AutoUpdatesTest(Scripts):
 
 
 class SshdDocsTest(unittest.TestCase):
-    """RC11 and K: the README on true colours over SSH (update.sh, sudo, e.g.), the names of the
+    """RC11 and K: the README on true colours over SSH (the installer, sudo, e.g.), the names of the
     playbook tasks."""
 
     def section(self):
@@ -1468,11 +1292,13 @@ class SshdDocsTest(unittest.TestCase):
         text = readme[readme.index("### True colours over SSH"):]
         return text[:text.index("\n## ")]
 
-    def test_the_readme_says_what_update_sh_does(self):
+    def test_the_readme_says_only_the_installer_writes_it(self):
+        """update.sh no longer brings the drop-in of 24.04 along (no update path from 24.04)."""
         section = self.section()
         self.assertNotIn("i.e. Debian 13", section)
         self.assertIn("e.g. Debian 13", section)
-        self.assertIn("update.sh", section)
+        self.assertIn("the installer writes", section)
+        self.assertNotIn("update.sh", section)
 
     def test_the_readme_does_not_say_sudo_drops_the_colours(self):
         """r2-RA 2: sudo's own env_check keeps TERM, COLORTERM, LANG and LC_* (Debian 13, Ubuntu 26.04 with

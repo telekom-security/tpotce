@@ -1267,7 +1267,7 @@ The menu shows every page everywhere; a page that cannot work on this host stays
 ### True colours over SSH
 iTerm2 is recognised over SSH by itself: it sets `LC_TERMINAL=iTerm2`, which the ssh of macOS sends along with the other `LC_*` and T-Pot accepts; kitty and Ghostty send a `TERM` of their own, which is enough as well. Other terminals say they can show true colours with `COLORTERM=truecolor`, which SSH does not take along by itself, so on the T-Pot host the T-Pot Manager only learns about 256 colours and uses its palette for them. To bring the true colours along:
 
-1. T-Pot accepts `COLORTERM` and `LC_TERMINAL`: the installer writes `AcceptEnv COLORTERM LC_TERMINAL LC_TERMINAL_VERSION` to `/etc/ssh/sshd_config.d/tpot.conf` (some distributions, e.g. Debian 13, accept them already). On a T-Pot installed before, `update.sh` brings the `AcceptEnv COLORTERM` of an earlier T-Pot to this line (only that file as T-Pot wrote it, checked with `sshd -t`, then SSH is reloaded; a file you changed stays as it is). Without the update, or with a file of your own, add it yourself:
+1. T-Pot accepts `COLORTERM` and `LC_TERMINAL`: the installer writes `AcceptEnv COLORTERM LC_TERMINAL LC_TERMINAL_VERSION` to `/etc/ssh/sshd_config.d/tpot.conf` (some distributions, e.g. Debian 13, accept them already). With a file of your own, add it yourself:
    ```
    echo "AcceptEnv COLORTERM LC_TERMINAL LC_TERMINAL_VERSION" | sudo tee /etc/ssh/sshd_config.d/tpot.conf
    sudo sshd -t && sudo systemctl reload ssh
