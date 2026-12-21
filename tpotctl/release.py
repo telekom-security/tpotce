@@ -118,7 +118,6 @@ EXCLUDED = (
               "documentation examples, the docs are reviewed by hand for a release"),
     Exclusion(("SECURITY.md",), None, "the support policy (which releases get fixes) is decided at the release"),
     Exclusion(("update.sh",), r"^\s*#", "comments of update.sh are migration history (\"until ...\", Beelzebub note)"),
-    Exclusion(("update.sh",), r"^myES_STEP_VERSION=", "Elasticsearch step version for old data"),
     Exclusion(("update.sh",),
               r'^\s*(?:if \[ "\$\{myINSTALLED\}" != "24\.04\.1"|elif \[ "\$\{myTARGET\}" != "24\.04\.2"|'
               r'myWHY="(?:Debian 12 updates require an existing T-Pot 24\.04\.1 or 24\.04\.2 installation\.|'

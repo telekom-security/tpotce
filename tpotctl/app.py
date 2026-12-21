@@ -3247,10 +3247,6 @@ LOSS_NOTES = {
                "--adapt-compose): what the line names as not carried over is not in the new file, the backup "
                "keeps your file. Back changes nothing; adapt it yourself (tpot edition set, compose/customizer.py "
                "or by hand), then update again.",
-    "elastic-step": "Yes lets update.sh take the step through Elasticsearch 8.19: the data goes into the backup "
-                    "of the update first, then Elasticsearch 8.19 (and Kibana 8.19 where the edition has it) runs "
-                    "once on it, then the new release. Should the step not go through, the update says how that "
-                    "backup puts the data from before back.",
 }
 
 
@@ -3359,7 +3355,7 @@ class UpdatePane(Vertical):
             yield Button("Restore a backup", id="run-restore")
             yield Button("Uninstall ...", id="run-uninstall", variant="error")
         with Horizontal(classes="actions"):
-            yield Checkbox("Full backup with data/ (for a newer Elastic Stack)", False, id="update-full")
+            yield Checkbox("Full backup with data/", False, id="update-full")
             yield Button("Rebuild the Manager's packages", id="run-setup")
         yield NavDataTable(id="backups", cursor_type="row")
 

@@ -19,7 +19,7 @@
       "kind": "function",
       "pattern": "fuES_(COPY_TO|UPGRADE_TEXT|ROOM_TEXT|ACCEPT_TEXT|IMAGE_VERSION|DATA_FITS|NEEDS_STEP|STEP_\\w+)|fuOLD_ES_VERSION|fuAPPEND_ES_DATA|fuCHECK_ELASTIC|myES_STEP\\w*",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so the Elasticsearch upgrade steps of update.sh have no host left to upgrade",
       "except": []
     },
@@ -28,7 +28,7 @@
       "kind": "term",
       "pattern": "elastic-step",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so the Elasticsearch upgrade step and its data-loss option have no host left to upgrade",
       "except": []
     },

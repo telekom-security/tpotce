@@ -248,37 +248,7 @@ class UpdateShTest(Harness):
         self.assertFalse(linked, out)
         self.assertTrue("[WARNING]" in out and "leaves it alone" in out, out)
 
-    def test_the_elastic_check_comes_before_the_tpot_setup(self):
-        main = read("update.sh").split("\nfuREMOVE_DROPPED_SERVICES\n", 1)[1]     # the main section
-        self.assertLess(main.index("\nfuCHECK_ELASTIC\n"), main.index("\nfuTPOT_SETUP\n"))
-
-    @staticmethod
-    def check_elastic():
-        return re.search(r"function fuCHECK_ELASTIC \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
-
     def test_the_trap_only_covers_the_question(self):
-        """Ctrl+C at the question of the Elasticsearch upgrade is a no (DataLossTest runs it)."""
-        text = self.check_elastic()
-        self.assertTrue(re.search(r"trap fuELASTIC_REFUSED INT\n\s*if fuLOSS_CONFIRM elastic .*\n\s*then\n"
-                                  r"\s*trap - INT\n", text), text[-900:])
-        refused = re.search(r"function fuELASTIC_REFUSED \(\) \{\n\ttrap - INT\n", read("update.sh"))
-        self.assertTrue(refused)
-        # the append of the Elasticsearch data (Ctrl+C is a no there as well) puts back the trap it found
-        # on both of its ways out, the rest of update.sh has the five above
-        append = re.search(r"function fuAPPEND_ES_DATA \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
-        self.assertEqual(len(re.findall(r'eval "\$\{myTRAP:-trap - INT\}"', append)), 2)
-        # the step through 8.19: INT, TERM and HUP only end it, its cleanup cannot be stopped, the traps it
-        # found come back; Ctrl+C from its question up to the step is a refusal, after it the trap goes
-        step = re.search(r"function fuES_STEP_819 \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
-        self.assertIn("trap 'myES_STEP_STOPPED=\"1\"' INT TERM HUP", step)
-        self.assertTrue(re.search(r"trap '' INT TERM HUP\n\tfuES_STEP_CLEANUP \"\$1\"\n"
-                                  r"\teval \"\$\{myTRAP_INT:-trap - INT\}\"\n\teval \"\$\{myTRAP_TERM:-trap - TERM\}\"\n"
-                                  r"\teval \"\$\{myTRAP_HUP:-trap - HUP\}\"", step), step)
-        block = re.search(r"trap fuES_STEP_REFUSED INT\n\s*fuLOSS_CONFIRM elastic-step .*?\n\s*trap - INT\n"
-                          r"\s*fuDID ok \"Elasticsearch data upgraded", text, re.S)
-        self.assertTrue(block, text[-900:])
-        self.assertEqual(re.findall(r"trap .*INT", block.group(0)), ["trap fuES_STEP_REFUSED INT", "trap - INT"])
-        self.assertTrue(re.search(r"function fuES_STEP_REFUSED \(\) \{\n\ttrap - INT\n", read("update.sh")))
         # the question about a compose file of your own: Ctrl+C there is a no, the trap it found comes back;
         # its cancel lets the rollback finish
         choice = re.search(r"function fuADOPT_ASK \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
@@ -290,20 +260,17 @@ class UpdateShTest(Harness):
         # the way back after a refusal behind an earlier updater cannot be stopped halfway
         refused = re.search(r"function fuPLATFORM_REFUSED \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
         self.assertEqual(re.findall(r"trap .*INT.*", refused), ["trap '' INT TERM HUP", "trap - INT TERM HUP"])
-        rest = read("update.sh").replace(append, "").replace(step, "").replace(choice, "").replace(cancel, "")
-        rest = rest.replace(refused, "")
-        self.assertEqual(len(re.findall(r"trap .*INT", rest)), 8)
+        rest = read("update.sh").replace(choice, "").replace(cancel, "").replace(refused, "")
+        self.assertEqual(re.findall(r"trap .*INT", rest), [])
 
     def test_the_refusal_never_names_full(self):
         """The update.sh of the release before makes room for --full by deleting older backups without a
-        question: no hint or summary item of the Elasticsearch check sends anyone there."""
+        question: no hint or summary item of a refusal sends anyone there."""
         text = read("update.sh")
-        for name in ("fuCHECK_ELASTIC", "fuELASTIC_REFUSED", "fuES_ROOM_TEXT", "fuES_ACCEPT_TEXT",
-                     "fuAPPEND_ES_DATA", "fuRESTART_AFTER_REFUSAL", "fuES_STEP_REFUSED_ITEMS", "fuES_STEP_RESTORE_ITEMS",
-                     "fuES_STEP_MANUAL", "fuES_STEP_ROOM", "fuES_STEP_819", "fuES_STEP_RESTORE_TEXT"):
+        for name in ("fuRESTART_AFTER_REFUSAL",):
             body = re.search(rf"function {name} \(\) \{{.*?\n\}}", text, re.S).group(0)
             said = [line for line in body.splitlines()
-                    if re.search(r"fuUI_(HINT|WARN|ERROR|OK)|fuDID|echo \"|myTEXT=|myES_APPEND_WHY=", line)]
+                    if re.search(r"fuUI_(HINT|WARN|ERROR|OK)|fuDID|echo \"|myTEXT=", line)]
             with self.subTest(name=name):
                 self.assertTrue(said)
                 self.assertFalse([line for line in said if "--full" in line], said)
@@ -730,6 +697,7 @@ class RestoreRetentionTest(RestoreScriptHarness):
                   'for myI in "${myWARNED[@]}"; do echo "warned=${myI}"; done\n')
         result = self.bash(script, terminal=terminal)
         return result.stdout + result.stderr
+
 
     def test_a_shorter_policy_without_terminal_is_not_put_back(self):
         out = self.elastic("365d", "30d")
@@ -2010,24 +1978,10 @@ DF = ('#!/bin/sh\ncase "$*" in\n  *size*) echo "1B-blocks"; cat "$HOME/df_size" 
       '    fi\n    echo "$a" ;;\n'
       '  *pcent*) echo "Use%"; cat "$HOME/df_pcent" 2>/dev/null || echo " 40%" ;;\nesac\n')
 # du -k <file>: the KiB of the file from HOME/sizes ("<name> <kib>" per line); du -scb (fuBACKUP_SIZE)
-# says what HOME/need holds; du -sb (fuES_DATA_FITS, the Elasticsearch data) what HOME/es_need holds,
-# without it the size cannot be read. It answers for any path, also one that does not exist
+# says what HOME/need holds. It answers for any path, also one that does not exist
 DU = ('#!/bin/sh\nfor a; do f="$a"; done\n'
-      'case "$1" in -sb) [ -f "$HOME/es_need" ] || exit 1; printf "%s\\t%s\\n" "$(cat "$HOME/es_need")" "$f"; exit 0 ;; esac\n'
       'case "$1" in -s*b) echo "$(cat "$HOME/need" 2>/dev/null || echo 1)\ttotal"; exit 0 ;; esac\n'
       'k=$(sed -n "s|^${f##*/} ||p" "$HOME/sizes" 2>/dev/null)\necho "${k:-1}\t$f"\n')
-
-
-# The functions of update.sh that put the Elasticsearch data into the archive of the run (fuCHECK_ELASTIC)
-# and start T-Pot again after a refusal
-ES_APPEND = ("fuSAME_DIR", "fuSAME_FS", "fuES_DATA_FITS", "fuARCHIVE_HAS_ES_DATA", "fuARCHIVE_NAME",
-             "fuARCHIVE_LIST", "fuROTATE", "fuARCHIVE_RENAMED", "fuAPPEND_ES_DATA", "fuRESTART_AFTER_REFUSAL",
-             "fuDONE_ROLLED_BACK", "fuES_COPY_TO", "fuES_UPGRADE_TEXT",
-             "fuES_ROOM_TEXT", "fuES_ACCEPT_TEXT", "fuES_STEP_REFUSED_ITEMS", "fuES_STEP_RESTORE_ITEMS",
-             # the step of the data of an Elasticsearch before 8.19 through 8.19
-             "fuES_NEEDS_STEP", "fuES_STEP_WHAT", "fuES_STEP_RESTORE_TEXT", "fuES_STEP_TEXT", "fuES_STEP_COMMANDS",
-             "fuES_STEP_LINE", "fuES_STEP_MANUAL",
-             "fuES_STEP_REFUSED", "fuES_STEP_ROOM", "fuES_STEP_WAIT", "fuES_STEP_CLEANUP", "fuES_STEP_819")
 
 
 class DataLossTest(Harness):
@@ -2168,212 +2122,7 @@ class DataLossTest(Harness):
         self.assertFalse(os.path.exists(self.backups))
         self.assertNotIn("@@tpot loss", result.stdout)
 
-    # --- the Elasticsearch upgrade -----------------------------------------------------------------
-
-    def elastic(self, archive_has_data, extra="", stub_confirm="", env=""):
-        os.makedirs(os.path.join(self.tpotce, "docker", "elk", "elasticsearch"), exist_ok=True)
-        with open(os.path.join(self.tpotce, "docker", "elk", "elasticsearch", "Dockerfile"), "w") as out:
-            out.write("FROM alpine\nARG ES_VER=9.1.0\n")
-        with open(os.path.join(self.tpotce, "docker-compose.yml"), "w") as out:
-            out.write("services:\n  elasticsearch:\n    image: x\n")
-        with open(os.path.join(self.tpotce, ".env"), "w") as out:
-            out.write("TPOT_REPO=ghcr.io/telekom-security\nTPOT_VERSION=24.04.2\n" + env)
-        return textwrap.dedent(f"""
-            myOLDVERSION=24.04.1 myARCHIVE="$HOME/tpot_backups/x.tar"
-            docker () {{ [ "$1 $2" = "image inspect" ] && printf 'PATH=/bin\\nES_VER=8.19.0\\n'; }}
-            tar () {{ {"return 0" if archive_has_data else "return 1"}; }}
-            fuROLLBACK_CHECKOUT () {{ echo "ROLLBACK"; return 0; }}
-            fuCAN_ROLLBACK () {{ return 0; }}
-            fuSTART_TPOT () {{ echo "STARTED"; return 0; }}
-            trap '[ -z "${{myTMPDIR}}" ] || rm -rf "${{myTMPDIR}}"' EXIT
-        """) + extra + self.functions("fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuENV_VALUE", "fuDATA_PATH", "fuCOMPOSE_HAS",
-                                      "fuES_IMAGE_VERSION", "fuOLD_ES_VERSION", "fuELASTIC_REFUSED", "fuOLD_RELEASE_BACKUP",
-                                      "fuTMPDIR", "fuOLD_UPDATER_ARCHIVE", "fuOLD_UPDATER_FRESH", "fuOLD_UPDATER_READ",
-                                      "fuOLD_UPDATER_FILE", "fuARCHIVE_MEMBER", "fuARCHIVE_MEMBER_NAME", "fuARCHIVE_ENV",
-                                      *ES_APPEND, "fuCHECK_ELASTIC") \
-            + stub_confirm + 'fuCHECK_ELASTIC\necho "went on"\n'
-
-    def test_elastic_upgrade_without_full_refused_rolls_back(self):
-        result = self.bash(self.elastic(archive_has_data=False))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertIn("ROLLBACK", out)
-        self.assertNotIn("went on", out)
-        self.assertNotIn("ASKED", out)
-        self.assertIn("WARN: Elasticsearch 8.19.0 -> 9.1.0 upgrades the data in "
-                      f"{self.tpotce}/data/elk on the next start. This cannot be undone and the backup "
-                      "of this run does not hold it.", out)
-        self.assertIn("DID: fail: Not updated: the Elasticsearch upgrade was not confirmed, the checkout "
-                      "and the configuration are back.", out)
-        self.assertLess(out.index("sudo cp -a"), out.index("WARN: Elasticsearch 8.19.0"))   # the copy hint first
-
-    def test_elastic_upgrade_with_accept_goes_on(self):
-        result = self.bash(self.elastic(archive_has_data=False, extra="myACCEPT_LOSS=1\n"))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertIn("went on", out)
-        self.assertNotIn("ROLLBACK", out)
-        self.assertIn("(confirmed with --accept-data-loss)", out)
-
-    def test_elastic_upgrade_with_full_archive_needs_no_confirmation(self):
-        result = self.bash(self.elastic(archive_has_data=True))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertIn("went on", out)
-        self.assertNotIn("ASKED", out)
-        self.assertNotIn("ROLLBACK", out)
-        self.assertNotIn("Not confirmed", out)
-
-    def test_ctrl_c_at_the_elastic_question_is_a_no(self):
-        """Ctrl+C reaches bash and the question at once: the checkout goes back as for a no (the plain
-        question of ui.sh reads from a pipe here, the signal needs no terminal)."""
-        import signal
-        import time
-        asked = os.path.join(self.home, "asked")
-        stub = (f'source "{REPO}/installer/lib/ui.sh"; fuUI_INIT\n'
-                + self.HELPERS.replace('fuUI_CONFIRM () { echo "ASKED: $*"; return 1; }', "")
-                + f'fuLOSS_CONFIRM () {{ : > "{asked}"; fuUI_CONFIRM --default no "Accept?" < <(sleep 30 2>/dev/null); }}\n')
-        script = self.elastic(archive_has_data=False, stub_confirm=stub)
-        for attempt in range(5):
-            if os.path.exists(asked):
-                os.remove(asked)
-            proc = subprocess.Popen(["bash", "-c", self.HELPERS + script], cwd=REPO, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, universal_newlines=True, start_new_session=True,
-                                    stdin=subprocess.DEVNULL, env=self.environment())
-            deadline = time.time() + 30
-            while not os.path.exists(asked) and proc.poll() is None and time.time() < deadline:
-                time.sleep(0.01)
-            self.assertTrue(os.path.exists(asked), f"run {attempt}: the question did not come")
-            time.sleep(0.2)
-            os.killpg(proc.pid, signal.SIGINT)
-            out, _err = proc.communicate(timeout=20)
-            self.assertEqual(proc.returncode, 5, f"run {attempt}: {out}")
-            self.assertIn("ROLLBACK", out)
-            self.assertNotIn("went on", out)
-
-    # --- the upgrade from 24.04.1, a refusal with -s, a custom data path with --full -------------
-
-    # tar: the archive of this run has no Elasticsearch data, a .tgz in HOME is read for real
-    REAL_TGZ = 'tar () { case "$*" in *.tgz*) command tar "$@" ;; *) return 1 ;; esac; }\n'
-
-    def old_release_backup(self, member="data/elk/data/nodes/0", age=0, env="TPOT_VERSION=24.04.1\n", prefix=""):
-        """What the update.sh of 24.04.1 wrote: tar cvf of * and .env of ~/tpotce (data included) to
-        HOME/*.tgz; env=None leaves the .env out, prefix="./" names the members ./data, ./.env."""
-        path = os.path.join(self.home, "20261011090000_tpot_backup.tgz")
-        source = os.path.join(self.home, "src")
-        shutil.rmtree(source, ignore_errors=True)
-        os.makedirs(os.path.join(source, os.path.dirname(member)), exist_ok=True)
-        with open(os.path.join(source, member), "w", encoding="utf-8") as out:
-            out.write("x\n")
-        with tarfile.open(path, "w") as archive:           # plain tar despite the name, as 24.04.1 did
-            archive.add(os.path.join(source, member.split("/")[0]), arcname=prefix + member.split("/")[0])
-            if env is not None:
-                with open(os.path.join(source, ".env"), "w", encoding="utf-8", newline="") as out:
-                    out.write(env)
-                archive.add(os.path.join(source, ".env"), arcname=prefix + ".env")
-        if age:
-            os.utime(path, (time.time() - age, time.time() - age))
-        return path
-
-    def first_update(self, env_here=None, **archive):
-        """The run the update.sh of 24.04.1 restarted into: ~/tpotce is the release after its reset (.env of
-        24.04.2, committed), the archive holds the .env of 24.04.1 and the data. As in the run,
-        fuOLD_UPDATER_CONFIG comes first, then myOLDVERSION as fuRESTORE reads it, then the check.
-        env_here: a .env of the user's own after the reset (the second update)."""
-        script = self.elastic(archive_has_data=False, extra=self.REAL_TGZ)
-        with open(os.path.join(self.tpotce, "version"), "w") as out:
-            out.write("24.04.2\n")
-        git = ["git", "-C", self.tpotce, "-c", "user.email=t@t", "-c", "user.name=t"]
-        shutil.rmtree(os.path.join(self.tpotce, ".git"), ignore_errors=True)
-        subprocess.run(["git", "init", "-q", self.tpotce], check=True)
-        subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ["commit", "-q", "-m", "release"], check=True)
-        if env_here is not None:
-            with open(os.path.join(self.tpotce, ".env"), "w") as out:
-                out.write(env_here)
-        path = self.old_release_backup(**archive)
-        restore = read("update.sh").split("function fuRESTORE () {", 1)[1]
-        start = restore.index("\tmyOLDVERSION=$(grep")
-        oldversion = restore[start:restore.index("esac\n", start) + 5]
-        chain = (f'eval "$(sed -n \'/^fuUI_VERSION_GE () {{/,/^}}/p\' {REPO}/installer/lib/ui.sh)"\n'
-                 + self.functions("fuTMPDIR", "fuOLD_UPDATER_NEWEST", "fuOLD_UPDATER_UNREADABLE", "fuOLD_UPDATER_CONFIG")
-                 + 'trap \'[ -z "${myTMPDIR}" ] || rm -rf "${myTMPDIR}"\' EXIT\n'
-                 + 'myPREPARED=""\nfuOLD_UPDATER_CONFIG\n' + oldversion + 'echo "OLDVERSION=${myOLDVERSION}"\n')
-        tail = 'fuCHECK_ELASTIC\necho "went on"\n'
-        self.assertTrue(script.endswith(tail))
-        return path, script[:-len(tail)] + chain + tail
-
-    def test_the_first_update_from_24_04_1_takes_its_archive(self):
-        for name, kwargs in (("as 24.04.1 wrote it", {}),
-                             ("./ members and a quoted version", {"prefix": "./", "env": 'TPOT_VERSION="24.04.1"\n'}),
-                             ("a CR", {"env": "TPOT_VERSION=24.04.1\r\n"})):
-            with self.subTest(name):
-                archive, script = self.first_update(**kwargs)
-                result = self.bash(script)
-                out = result.stdout + result.stderr
-                self.assertEqual(result.returncode, 0, out)
-                self.assertIn(f"Your configuration of 24.04.1 is back from {archive}", out)
-                self.assertIn("OLDVERSION=24.04.1\n", out)
-                self.assertIn("went on", out)
-                self.assertIn(f"OK: The Elasticsearch data is in {archive}", out)
-                self.assertNotIn("ASKED", out)
-                self.assertNotIn("Not confirmed", out)
-
-    def test_the_second_update_after_24_04_1_does_not_take_it(self):
-        """The update after the one from 24.04.1, within a day: .env is the user's of 24.04.2."""
-        _archive, script = self.first_update(env_here="TPOT_REPO=ghcr.io/telekom-security\nTPOT_VERSION=24.04.2\n"
-                                                      "WEB_USER=bWluZQ==\n")
-        result = self.bash(script)
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertNotIn("is back from", out)
-        self.assertIn("OLDVERSION=24.04.2\n", out)
-        self.assertNotIn("The Elasticsearch data is in", out)
-        self.assertIn("ROLLBACK", out)
-
-    def test_a_backup_of_24_04_1_counts_only_fresh_with_the_data_and_the_data_path(self):
-        for name, kwargs, env in (("old", {"age": 25 * 3600}, ""),
-                                  ("no data", {"member": "data/uuid"}, ""),
-                                  ("another data path", {}, f"TPOT_DATA_PATH={self.home}/elsewhere\n")):
-            with self.subTest(name):
-                for left in os.listdir(self.home):
-                    if left.endswith(".tgz"):
-                        os.remove(os.path.join(self.home, left))
-                self.old_release_backup(**kwargs)
-                result = self.bash(self.elastic(archive_has_data=False, extra=self.REAL_TGZ, env=env))
-                self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
-                self.assertNotIn("The Elasticsearch data is in", result.stdout)
-
-    def test_a_backup_of_24_04_1_counts_only_for_the_version_that_ran_before(self):
-        for name, kwargs, old in (("the second update after 24.04.1", {}, "24.04.2"),
-                                  ("an .env of another version", {"env": "TPOT_VERSION=24.04.0\n"}, "24.04.1"),
-                                  ("an .env without the version", {"env": "TPOT_REPO=x\n"}, "24.04.1"),
-                                  ("no .env", {"env": None}, "24.04.1")):
-            with self.subTest(name):
-                for left in os.listdir(self.home):
-                    if left.endswith(".tgz"):
-                        os.remove(os.path.join(self.home, left))
-                self.old_release_backup(**kwargs)
-                script = self.elastic(archive_has_data=False, extra=self.REAL_TGZ).replace(
-                    "myOLDVERSION=24.04.1", f"myOLDVERSION={old}", 1)
-                result = self.bash(script)
-                self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
-                self.assertNotIn("The Elasticsearch data is in", result.stdout)
-
-    def test_no_rollback_says_a_no_cannot_stop_the_upgrade(self):
-        result = self.bash(self.elastic(archive_has_data=False, stub_confirm="fuCAN_ROLLBACK () { return 1; }\n"))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        flat = " ".join(out.split())
-        self.assertIn("The checkout is already the new release", flat)
-        self.assertIn("declining cannot prevent that upgrade on the next start of T-Pot.", flat)
-        self.assertIn(f"copy {self.tpotce}/data/elk/data first (sudo cp -a {self.tpotce}/data/elk/data "
-                      f"{self.backups}/elk_data_8.19.0), then run the update again.", flat)
-        self.assertNotIn("answer no, copy it", out)                   # a no does not keep the data as it is
-        self.assertNotIn("ROLLBACK", out)
-        self.assertNotIn("STARTED", out)
-        self.assertIn("DID: fail: Not updated: the Elasticsearch upgrade was not confirmed. The checkout is already "
-                      "the new release, the next start of T-Pot upgrades the data: T-Pot stays stopped.", out)
+    # --- the rollback after a refusal ---------------------------------------------------------------
 
     def test_can_rollback_is_the_check_of_the_rollback(self):
         function = re.search(r"function fuCAN_ROLLBACK \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
@@ -2393,38 +2142,6 @@ class DataLossTest(Harness):
                 self.assertIn(f"rc={expected}", result.stdout, result.stdout + result.stderr)
         self.assertIn("if ! fuCAN_ROLLBACK;", re.search(r"function fuROLLBACK_CHECKOUT \(\) \{.*?\n\}",
                                                      read("update.sh"), re.S).group(0))
-
-    def test_a_refusal_with_start_starts_the_old_release(self):
-        result = self.bash(self.elastic(archive_has_data=False, extra="mySTART=1\n"))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertLess(out.index("ROLLBACK"), out.index("STARTED"))
-        self.assertIn("DID: ok: T-Pot runs again, on the release from before this update.", out)
-
-    def test_a_refusal_without_start_keeps_it_stopped(self):
-        result = self.bash(self.elastic(archive_has_data=False))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertNotIn("STARTED", out)
-        self.assertIn("DID: next: Copy ", out)
-
-    def test_a_refusal_with_start_but_no_rollback_does_not_start(self):
-        result = self.bash(self.elastic(archive_has_data=False, extra="mySTART=1\n",
-                                        stub_confirm='fuROLLBACK_CHECKOUT () { echo "ROLLBACK"; return 1; }\n'))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertNotIn("STARTED", out)
-
-    def test_full_with_a_custom_data_path_needs_no_question(self):
-        """The --full archive this run wrote (no handover) holds the data folder that runs, wherever it is."""
-        full = 'myFULL=1 myARCHIVE="$HOME/tpot_backups/20261014101010_tpot_backup_full.tar"\n'
-        result = self.bash(self.elastic(archive_has_data=True, env=f"TPOT_DATA_PATH={self.home}/custom\n",
-                                        extra=full))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertIn("went on", out)
-        self.assertNotIn("Not confirmed", out)
-        self.assertIn("OK: The Elasticsearch data is in", out)
 
     def test_no_pause_left(self):
         text = read("update.sh")
@@ -2480,25 +2197,22 @@ class DataLossTest(Harness):
     # --- the check before an update ----------------------------------------------------------------
 
     def target(self):
-        """An origin one commit ahead of ~/tpotce: Elasticsearch 9.1.0, the images :24.04.3."""
+        """An origin one commit ahead of ~/tpotce: the images :24.04.3."""
         git = ["-c", "user.email=t@t", "-c", "user.name=t"]
         origin = os.path.join(self.home, "origin")
-        os.makedirs(os.path.join(origin, "docker", "elk", "elasticsearch"))
+        os.makedirs(origin)
         subprocess.run(["git", "init", "-q", origin], check=True)
         subprocess.run(["git", "-C", origin, "checkout", "-q", "-b", "master"], check=True)
-        dockerfile = os.path.join(origin, "docker", "elk", "elasticsearch", "Dockerfile")
 
-        def commit(es, tag):
-            with open(dockerfile, "w") as out:
-                out.write(f"ARG ES_VER={es}\n")
+        def commit(tag):
             with open(os.path.join(origin, "env.example"), "w") as out:
                 out.write(f"TPOT_REPO=ghcr.io/telekom-security\nTPOT_VERSION={tag}\n")
             subprocess.run(["git", "-C", origin, "add", "-A"], check=True)
             subprocess.run(["git", "-C", origin] + git + ["commit", "-q", "-m", tag], check=True)
-        commit("8.19.0", "24.04.2")
+        commit("24.04.2")
         shutil.rmtree(self.tpotce)
         subprocess.run(["git", "clone", "-q", origin, self.tpotce], check=True)
-        commit("9.1.0", "24.04.3")
+        commit("24.04.3")
         with open(os.path.join(self.tpotce, ".env"), "w") as out:
             out.write("TPOT_REPO=ghcr.io/telekom-security\nTPOT_VERSION=24.04.2\n")
         with open(os.path.join(self.tpotce, "docker-compose.yml"), "w") as out:
@@ -2516,20 +2230,13 @@ class DataLossTest(Harness):
               printf '%s\\n' ghcr.io/telekom-security/elasticsearch:24.04.2 ghcr.io/telekom-security/mine:24.04.2 ;;
             "image inspect")
               for myA; do :; done
-              case "$4" in
-                *Env*) printf 'ES_VER=8.19.0\\n' ;;
-                *) case "${myA}" in *mine*) ;; *) echo "${myA%:*}@sha256:aaa" ;; esac ;;
-              esac ;;
+              case "${myA}" in *mine*) ;; *) echo "${myA%:*}@sha256:aaa" ;; esac ;;
             "buildx imagetools") echo "sha256:aaa" ;;
           esac
         }
     """)
     CHECK_FUNCTIONS = ("fuLOSS_ADD", "fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuDROP_OLDEST", "fuBACKUP_SIZE", "fuNO_ROOM",
-                       "fuCHECK_BACKUP_SPACE", "fuES_DATA_FITS", "fuES_COPY_TO", "fuES_UPGRADE_TEXT", "fuSAME_FS", "fuES_NEEDS_STEP", "fuES_STEP_WHAT", "fuES_STEP_TEXT",
-                       "fuENV_VALUE", "fuDATA_PATH", "fuCOMPOSE_HAS", "fuES_IMAGE_VERSION", "fuOLD_ES_VERSION", "fuIMAGE_PULLABLE", "fuSORT_IMAGES",
-                       # the archive of 24.04.1 is there to be found, the check must not take it
-                       "fuOLD_RELEASE_BACKUP", "fuOLD_UPDATER_ARCHIVE", "fuOLD_UPDATER_FRESH", "fuOLD_UPDATER_READ",
-                       "fuOLD_UPDATER_FILE", "fuARCHIVE_MEMBER", "fuARCHIVE_MEMBER_NAME", "fuARCHIVE_ENV",
+                       "fuCHECK_BACKUP_SPACE", "fuIMAGE_PULLABLE", "fuSORT_IMAGES",
                        "fuLOCAL_IMAGES_TEXT", "fuUNSURE_IMAGES_TEXT", "fuIMAGES", "fuLOSS_TARGET", "fuCHECK_DATA_LOSS")
 
     def check(self, extra=""):
@@ -2543,44 +2250,15 @@ class DataLossTest(Harness):
         return subprocess.run(["git", "-C", self.tpotce, "rev-parse", "HEAD"], capture_output=True,
                               universal_newlines=True).stdout
 
-    def test_check_mode_finds_the_elastic_upgrade_and_the_local_images(self):
+    def test_check_mode_finds_the_local_images(self):
         self.target()
         head = self.head()
         out, lines = self.check()
         self.assertIn("rc=3", out)
-        self.assertEqual([line.split()[2] for line in lines], ["elastic", "images"], out)
-        self.assertIn("8.19.0 -> 9.1.0", lines[0])
+        self.assertEqual([line.split()[2] for line in lines], ["images"], out)
         self.assertIn("1 image(s) built here cannot be pulled again: ghcr.io/telekom-security/mine:24.04.2",
-                      lines[1])
+                      lines[0])
         self.assertEqual(self.head(), head)                             # fetched, not moved
-
-    def test_check_mode_with_full_has_no_elastic_finding(self):
-        self.target()
-        os.makedirs(os.path.join(self.tpotce, "data", "elk", "data"))
-        out, lines = self.check(extra="myFULL=1\n")
-        self.assertEqual([line.split()[2] for line in lines], ["images"], out)
-
-    def test_check_mode_with_full_and_a_custom_data_path_has_no_elastic_finding(self):
-        self.target()
-        custom = os.path.join(self.home, "custom")
-        os.makedirs(os.path.join(custom, "elk", "data"))
-        with open(os.path.join(self.tpotce, ".env"), "a") as out:
-            out.write(f"TPOT_DATA_PATH={custom}\n")
-        out, lines = self.check(extra="myFULL=1\n")
-        self.assertEqual([line.split()[2] for line in lines], ["images"], out)
-
-    def test_check_mode_never_takes_a_backup_of_24_04_1(self):
-        """The check runs for a T-Pot past 24.04.1: a fresh archive of that updater belongs to an update
-        before this one, whatever its .env names."""
-        for version in ("24.04.2", "24.04.1"):
-            with self.subTest(version=version):
-                shutil.rmtree(os.path.join(self.home, "origin"), ignore_errors=True)
-                self.target()
-                archive = self.old_release_backup(env=f"TPOT_VERSION={version}\n")
-                out, lines = self.check()
-                self.assertEqual([line.split()[2] for line in lines], ["elastic", "images"], out)
-                self.assertIn("8.19.0 -> 9.1.0", lines[0])
-                self.assertNotIn(archive, out)
 
     def test_check_mode_says_error_without_a_target(self):
         self.target()
@@ -2697,7 +2375,7 @@ class DataLossTest(Harness):
         self.assertIn('"--adapt-compose: back up your compose file and adapt it to this release; the kept-out list '
                       'above is not carried over."', read("update.sh"))
 
-    # --- one data path, the old Elasticsearch under every registry ---------------------------------
+    # --- one data path -----------------------------------------------------------------------------
 
     def data_path(self, script, line):
         """fuDATA_PATH of update.sh or restore.sh with this TPOT_DATA_PATH line in ~/tpotce/.env."""
@@ -2728,25 +2406,6 @@ class DataLossTest(Harness):
             function = re.search(r"function fuDATA_PATH \(\) \{.*?\n\}", read(script), re.S).group(0)
             return function.split('local myPATH=""', 1)[1]
         self.assertEqual(body("update.sh"), body("restore.sh"))
-
-    def test_the_old_elasticsearch_is_found_under_every_registry(self):
-        """An installation that just moved from dtagdevsec to ghcr: its old images are dtagdevsec's."""
-        docker = ('myREPOS="dtagdevsec ghcr.io/telekom-security"\n'
-                  'docker () { case "$1 $2 $*" in "image inspect"*dtagdevsec/elasticsearch:24.04.1) '
-                  "printf 'ES_VER=8.19.0\\n' ;; esac; }\n")
-        result = self.bash(self.elastic(archive_has_data=False, stub_confirm=docker))
-        out = result.stdout + result.stderr
-        self.assertIn("HINT: Elasticsearch 8.19.0 -> 9.1.0.", out)
-        self.assertNotIn("Cannot tell which Elasticsearch version ran so far", out)
-
-    def test_check_mode_finds_the_old_elasticsearch_under_every_registry(self):
-        self.target()
-        docker = ('myREPOS="dtagdevsec ghcr.io/telekom-security"\n'
-                  'docker () { case "$1 $2 $*" in "image inspect"*Env*dtagdevsec/elasticsearch:24.04.2) '
-                  "printf 'ES_VER=8.19.0\\n' ;; esac; }\n")
-        out, lines = self.check(extra=docker)
-        self.assertEqual([line.split()[2] for line in lines], ["elastic"], out)
-        self.assertIn("8.19.0 -> 9.1.0", lines[0])
 
     # --- review round 1 ----------------------------------------------------------------------------
 
@@ -2866,34 +2525,10 @@ class DataLossTest(Harness):
     def test_check_mode_lists_images_that_cannot_be_told(self):
         self.target()
         out, lines = self.check(extra="myPULLABLE_DEADLINE=0\n")
-        self.assertEqual([line.split()[2] for line in lines], ["elastic", "images"], out)
+        self.assertEqual([line.split()[2] for line in lines], ["images"], out)
         self.assertIn("2 image(s) could not be confirmed as pullable again (registry not reachable or slow): "
                       "ghcr.io/telekom-security/elasticsearch:24.04.2, ghcr.io/telekom-security/mine:24.04.2",
-                      lines[1])
-
-    def test_ctrl_c_during_the_rollback_lets_it_finish(self):
-        """A second Ctrl+C while restore.sh puts the checkout back must not leave it half way."""
-        import signal
-        import time
-        rolling = os.path.join(self.home, "rolling")
-        script = self.elastic(archive_has_data=False, stub_confirm=(
-            f'fuROLLBACK_CHECKOUT () {{ : > "{rolling}"; sleep 2; echo "ROLLBACK DONE"; return 0; }}\n'))
-        for attempt in range(3):
-            if os.path.exists(rolling):
-                os.remove(rolling)
-            proc = subprocess.Popen(["bash", "-c", self.HELPERS + script], cwd=REPO, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, universal_newlines=True, start_new_session=True,
-                                    stdin=subprocess.DEVNULL, env=self.environment())
-            deadline = time.time() + 30
-            while not os.path.exists(rolling) and proc.poll() is None and time.time() < deadline:
-                time.sleep(0.01)
-            self.assertTrue(os.path.exists(rolling), f"run {attempt}: the rollback did not start")
-            time.sleep(0.2)
-            os.killpg(proc.pid, signal.SIGINT)
-            out, _err = proc.communicate(timeout=20)
-            self.assertEqual(proc.returncode, 5, f"run {attempt}: {out}")
-            self.assertIn("ROLLBACK DONE", out)
-            self.assertIn("the checkout and the configuration are back", out)
+                      lines[0])
 
     def test_still_short_after_deleting_stops_before_the_backup(self):
         names = self.archives([20000, 20000, 20000])
@@ -2926,21 +2561,6 @@ class DataLossTest(Harness):
         self.assertNotIn("went on", out)
         self.assertIn("HINT: --accept-data-loss-file does not confirm it: it was not shown like this before the run.",
                       out)
-
-    def test_a_file_with_only_images_refuses_the_elastic_upgrade(self):
-        result = self.bash(self.elastic(archive_has_data=False, extra=self.accept_file(self.IMAGES_ONLY)))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertIn("ROLLBACK", out)
-        self.assertNotIn("went on", out)
-
-    def test_a_partial_elastic_line_does_not_confirm_the_upgrade(self):
-        line = ("@@tpot loss elastic Elasticsearch 8.19.0 -> 9.1.0 upgrades the data in /x/elk on the next start.")
-        result = self.bash(self.elastic(archive_has_data=False, extra=self.accept_file(line)))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertNotIn("went on", out)
-        self.assertNotIn("(confirmed with --accept-data-loss-file)", out)
 
     def backups_line(self, *names):
         listed = ", ".join(f"{name} (5 MB)" for name in names)
@@ -3367,27 +2987,21 @@ class OldUpdaterConfigTest(Harness):
         self.assertIn("HINT: Nothing was changed.", out)
 
     def test_the_archive_is_listed_once_and_read_once(self):
-        """One tar tf and one tar xf of both files for the whole run, fuOLD_RELEASE_BACKUP of the same
-        archive included."""
+        """One tar tf and one tar xf of both files for the whole run."""
         real = shutil.which("tar")
         calls = os.path.join(self.home, "tar_calls")
         with open(os.path.join(self.bin, "tar"), "w", encoding="utf-8") as out:
             out.write(f'#!/bin/sh\necho "$*" >> "{calls}"\nexec {real} "$@"\n')
         os.chmod(os.path.join(self.bin, "tar"), 0o755)
         archive = self.archive()
-        os.makedirs(os.path.join(self.home, "src", "data", "elk", "data"))
-        with tarfile.open(archive, "a") as handle:
-            handle.add(os.path.join(self.home, "src", "data", "elk"), arcname="data/elk")
-        extra = DataLossTest.functions("fuOLD_RELEASE_BACKUP")
         script = (f'eval "$(sed -n \'/^fuUI_VERSION_GE () {{/,/^}}/p\' {REPO}/installer/lib/ui.sh)"\n'
-                  + DataLossTest.functions(*self.FUNCTIONS) + extra
+                  + DataLossTest.functions(*self.FUNCTIONS)
                   + 'trap \'[ -z "${myTMPDIR}" ] || rm -rf "${myTMPDIR}"\' EXIT\n'
-                  + f'fuOLD_UPDATER_CONFIG\necho "FOUND=$(fuOLD_RELEASE_BACKUP "{self.tpotce}/data" 24.04.1)"\n')
+                  + 'fuOLD_UPDATER_CONFIG\n')
         environment = dict(os.environ, HOME=self.home, PATH=f"{self.bin}:{os.environ['PATH']}", TPOT_GUM="off")
         result = subprocess.run(["bash", "-c", self.HELPERS + script], cwd=REPO, capture_output=True,
                                 universal_newlines=True, env=environment, stdin=subprocess.DEVNULL, timeout=60)
         out = result.stdout + result.stderr
-        self.assertIn(f"FOUND={archive}\n", out)
         self.assertEqual(self.get(".env"), self.USER_ENV, out)
         with open(calls, encoding="utf-8") as handle:
             named = [line for line in handle.read().splitlines() if archive in line]

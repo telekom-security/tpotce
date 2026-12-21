@@ -615,10 +615,10 @@ class MenuTest(AsyncTestCase):
 
     async def test_update_with_findings_asks_and_passes_accept(self):
         update = os.path.join(cli.REPO_DIR, "update.sh")
-        loss = (True, [("elastic", "Elasticsearch 8 -> 9 upgrades the data in /d/elk on the next start."),
+        loss = (True, [("images", "1 image built on this host cannot be pulled again: tpot/custom:dev."),
                        ("backups", "2 older backups go to make room.")], "")
         shown, seen, calls = await self.update_with(loss, "no")
-        self.assertIn("Elasticsearch 8 -> 9 upgrades the data", shown[0])
+        self.assertIn("cannot be pulled again: tpot/custom:dev.", shown[0])
         self.assertIn("2 older backups go to make room.", shown[0])
         self.assertEqual(shown[1], "no")                                  # the safe answer has the focus
         self.assertEqual(seen, [])                                        # no starts nothing
@@ -629,26 +629,9 @@ class MenuTest(AsyncTestCase):
         # only what the dialog showed is confirmed: the lines of the check in a file of this user
         self.assertEqual(seen, [[update, "-y", "-s", "--full", "--accept-data-loss-file", "FILE"]])
         self.assertNotIn("--accept-data-loss", seen[0])
-        self.assertEqual(FakeEngine.files, [(0o600, "@@tpot loss elastic Elasticsearch 8 -> 9 upgrades the data in "
-                                                    "/d/elk on the next start.\n"
+        self.assertEqual(FakeEngine.files, [(0o600, "@@tpot loss images 1 image built on this host cannot be pulled again: tpot/custom:dev.\n"
                                                     "@@tpot loss backups 2 older backups go to make room.\n")])
         self.assertIn("--accept-data-loss-file", shown[0])
-
-    async def test_update_with_the_elastic_step_names_it_and_passes_its_key(self):
-        update = os.path.join(cli.REPO_DIR, "update.sh")
-        step = ("The data of Elasticsearch 8.18.2 cannot be read by 9.5.4: the update first runs Elasticsearch and "
-                "Kibana 8.19.23 once on it (in /d/elk), then the new release.")
-        loss = (True, [("elastic-step", step)], "")
-        shown, seen, _calls = await self.update_with(loss, "no")
-        self.assertIn("cannot be read by 9.5.4", shown[0])
-        self.assertIn("Yes lets update.sh take the step through Elasticsearch 8.19", shown[0])   # the step named
-        self.assertIn("Kibana 8.19 where the edition has it", shown[0])
-        self.assertEqual(shown[1], "no")
-        self.assertEqual(seen, [])
-        FakeEngine.files.clear()
-        shown, seen, _calls = await self.update_with(loss, "yes")
-        self.assertEqual(seen, [[update, "-y", "--accept-data-loss-file", "FILE"]])
-        self.assertEqual(FakeEngine.files, [(0o600, f"@@tpot loss elastic-step {step}\n")])
 
     async def test_update_with_a_compose_file_of_your_own_offers_adapt(self):
         """The compose finding: Adapt passes --adapt-compose (never the file for it), Back runs nothing."""
@@ -668,20 +651,20 @@ class MenuTest(AsyncTestCase):
         self.assertEqual(FakeEngine.files, [])
         self.assertNotIn("--accept-data-loss-file", shown[0])
         # with another finding: Adapt confirms that one through the file, as ever, and adapts
-        elastic = "Elasticsearch 8 -> 9 upgrades the data in /d/elk on the next start."
-        loss = (True, [("compose", own), ("elastic", elastic)], "")
+        images = "1 image built on this host cannot be pulled again: tpot/custom:dev."
+        loss = (True, [("compose", own), ("images", images)], "")
         shown, seen, _calls = await self.update_with(loss, "yes", start=True)
-        self.assertIn(elastic, shown[0])
+        self.assertIn(images, shown[0])
         self.assertIn("Adapt confirms these and nothing else", shown[0])
         self.assertEqual(seen, [[update, "-y", "-s", "--adapt-compose", "--accept-data-loss-file", "FILE"]])
-        self.assertEqual(FakeEngine.files, [(0o600, f"@@tpot loss elastic {elastic}\n")])
+        self.assertEqual(FakeEngine.files, [(0o600, f"@@tpot loss images {images}\n")])
 
     async def test_the_compose_dialog_says_adapt_and_back(self):
         """Adapt / Back, Back focused; the title names the compose file alone, a neutral one where Adapt
         also confirms another loss."""
         own = ("compose", "Your docker-compose.yml is a compose file of your own.")
-        elastic = ("elastic", "Elasticsearch 8 -> 9 upgrades the data.")
-        for items, title in (([own], "Adapt your compose file?"), ([own, elastic], "Go on with these changes?")):
+        images = ("images", "1 image built on this host cannot be pulled again: tpot/custom:dev.")
+        for items, title in (([own], "Adapt your compose file?"), ([own, images], "Go on with these changes?")):
             with self.subTest(title=title):
                 backend = FakeBackend()
                 backend._loss = (True, items, "")

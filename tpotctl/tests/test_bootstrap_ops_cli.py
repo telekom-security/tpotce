@@ -445,11 +445,11 @@ class OpsTest(unittest.TestCase):
             return call
         lines = ("### Checking what the update brings ...\n"
                  "@@tpot loss backups 2 older backups go to make room.\n"
-                 "@@tpot loss elastic Elasticsearch 8 -> 9 upgrades the data.\n"
+                 "@@tpot loss images 1 image built on this host cannot be pulled again: tpot/custom:dev.\n"
                  "@@tpot phase done Done\n")
         self.assertEqual(ops.check_data_loss(["--full"], run=run(3, lines), repo_dir="/r"),
                          (True, [("backups", "2 older backups go to make room."),
-                                 ("elastic", "Elasticsearch 8 -> 9 upgrades the data.")], ""))
+                                 ("images", "1 image built on this host cannot be pulled again: tpot/custom:dev.")], ""))
         command, kwargs = seen[0]
         self.assertEqual(command, ["/r/update.sh", "--check-data-loss", "--full"])
         self.assertEqual(kwargs["cwd"], "/r")
@@ -467,20 +467,6 @@ class OpsTest(unittest.TestCase):
                                              repo_dir="/r"), (False, [], "no answer within 180 s"))
         self.assertEqual(ops.check_data_loss([], run=run(0, error=OSError("gone")), repo_dir="/r"),
                          (False, [], "gone"))
-
-    def test_check_data_loss_takes_the_elastic_step(self):
-        """The step of an Elasticsearch before 8.19 through 8.19 has a key of its own, with a dash."""
-        def run(command, **kwargs):
-            return subprocess.CompletedProcess(command, 3, (
-                "@@tpot loss elastic-step The data of Elasticsearch 8.18.2 cannot be read by 9.5.4: the update "
-                "first runs Elasticsearch and Kibana 8.19.23 once on it.\n"
-                "@@tpot loss elastic Elasticsearch 8 -> 9 upgrades the data.\n"), "")
-        self.assertIn("elastic-step", ops.LOSS_KEYS)
-        self.assertIn("elastic", ops.LOSS_KEYS)
-        self.assertEqual(ops.check_data_loss([], run=run, repo_dir="/r"),
-                         (True, [("elastic-step", "The data of Elasticsearch 8.18.2 cannot be read by 9.5.4: the "
-                                                  "update first runs Elasticsearch and Kibana 8.19.23 once on it."),
-                                 ("elastic", "Elasticsearch 8 -> 9 upgrades the data.")], ""))
 
     def test_the_loss_keys_are_the_ones_of_update_sh(self):
         with open(os.path.join(ops.REPO_DIR, "update.sh"), encoding="utf-8") as handle:

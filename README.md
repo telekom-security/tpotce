@@ -94,7 +94,6 @@ env bash -c '
   - [General Updates](#general-updates)
   - [Automatic Updates (Debian)](#automatic-updates-debian)
   - [Update Script](#update-script)
-  - [Elastic Stack Upgrades](#elastic-stack-upgrades)
   - [Updating From an Older Release](#updating-from-an-older-release)
   - [Restore Script](#restore-script)
   - [Build the Images Yourself](#build-the-images-yourself)
@@ -1486,8 +1485,7 @@ your changes to tracked files, your untracked files, the commit to roll back to,
 `~/tpotce/data` that exist nowhere else - the installation `uuid`, the nginx certificate your sensors
 depend on, `hive.crt`, the `ews` configuration and the honeypot host keys. Everything else in
 `~/tpotce` is tracked and comes back from git, and an update leaves the honeypot data under
-`~/tpotce/data` alone - except for the Elasticsearch data when a release brings a newer Elastic
-Stack, see [Elastic Stack Upgrades](#elastic-stack-upgrades). That keeps the archive at roughly a megabyte, which is why it is not
+`~/tpotce/data` alone. That keeps the archive at roughly a megabyte, which is why it is not
 compressed - on a Raspberry Pi compression would cost time for nothing. Add `--full` if you want
 `~/tpotce/data` in there as well; be aware that on a busy hive this turns a megabyte into tens of
 gigabytes. A `TPOT_DATA_PATH` outside `~/tpotce` is backed up the same way, and files that are hard links of
@@ -1507,7 +1505,7 @@ code 5, leaving T-Pot up and running rather than filling the disk. That includes
 never quietly swapped for the regular backup.
 
 ### Loss of Data
-`update.sh` never deletes data for good without your confirmation. Data counts as lost when the backup of the same run cannot bring it back: the Elasticsearch data of an upgrade that the backup has no room for (without `--full` the run adds that data to its backup by itself where there is room, the archive then has the name of a full one), the step of the data of an Elasticsearch before 8.19 through 8.19 on the way to 9 (key `elastic-step`, see [Elastic Stack Upgrades](#elastic-stack-upgrades)), older backups that are deleted to make room for the new one, and images that cannot be pulled again or that the registry does not confirm in time. Before each of these the script asks (default no) and names what goes. Regular rotation of the backups, the rollback of your checkout, the rewrite of `.env` and of an edition or a file of the customizer are no loss of data, they are only mentioned. A compose file of your own is rewritten only after a yes (key `compose`, `--adapt-compose` without a terminal, never `--accept-data-loss`), the old one stays in the archive.
+`update.sh` never deletes data for good without your confirmation. Data counts as lost when the backup of the same run cannot bring it back: older backups that are deleted to make room for the new one, and images that cannot be pulled again or that the registry does not confirm in time. Before each of these the script asks (default no) and names what goes. Regular rotation of the backups, the rollback of your checkout, the rewrite of `.env` and of an edition or a file of the customizer are no loss of data, they are only mentioned. A compose file of your own is rewritten only after a yes (key `compose`, `--adapt-compose` without a terminal, never `--accept-data-loss`), the old one stays in the archive.
 
 `-y` confirms the update, it does not confirm a loss of data. Without a terminal `--accept-data-loss` confirms every loss (for the command line and cron, where you typed it), `--accept-data-loss-file <file>` only the losses its lines name:
 ```
@@ -1515,69 +1513,14 @@ never quietly swapped for the regular backup.
 ./update.sh --check-data-loss | grep '^@@tpot loss ' > found   # read it, keep what you accept
 ./update.sh -y --accept-data-loss-file found
 ```
-The file holds the `@@tpot loss <key> <text>` lines of `--check-data-loss` that you accept. A loss of another key is not confirmed. For an Elasticsearch upgrade without a backup of its data (`elastic`), the entire finding must match. Older backups or images are only deleted if the lines name every one of them as a whole name: `cowrie:24.04` does not confirm `cowrie:24.04.1`, `20261010_tpot_backup` does not confirm `20261010_tpot_backup.tar`. What the run finds beyond that counts as not confirmed.
+The file holds the `@@tpot loss <key> <text>` lines of `--check-data-loss` that you accept. A loss of another key is not confirmed. Older backups or images are only deleted if the lines name every one of them as a whole name: `cowrie:24.04` does not confirm `cowrie:24.04.1`, `20261010_tpot_backup` does not confirm `20261010_tpot_backup.tar`. What the run finds beyond that counts as not confirmed.
 
 If you decline (or cannot answer):
  - older backups stay where they are, the update stops before it touches anything with exit code 5 and T-Pot keeps running. Free some space, or confirm.
- - the run exits 5 without upgrading the Elasticsearch data. Where rollback succeeds, the checkout and configuration go back and T-Pot can restart on the earlier release. If the checkout stays on the new release, declining does **not** prevent the next start from upgrading the data. Keep T-Pot stopped and copy `elk/data` from your data directory before starting the new release.
- - the step through Elasticsearch 8.19 does not happen: as for the upgrade, the checkout and your configuration go back, the data was never touched, exit code 5, and the run names the `docker run` lines to take the step by hand.
  - a compose file of your own is not adapted and the update stops with exit code 1: before the stop nothing changed, T-Pot keeps running. After the update.sh of an earlier release already pulled (it restarted into this one), the checkout and your configuration go back, or, without a handover, your configuration and your file are back from its backup; T-Pot starts again where `tpot.service` is enabled. In that run the packages the customizer needs (PyYAML, the venv module of Python) are installed before the question and stay installed, the release needs them either way.
  - images that cannot be pulled again are kept, and the update goes on. An image the registry can supply again (it has an image with the same digest) is removed without a question. One built here (no digest, or another one) and one the registry does not confirm within 90 seconds for all images together (not reachable, too slow) are kept unless you confirm their removal.
 
 `update.sh --check-data-loss` lists what the run would lose and changes nothing (a `git fetch` at most); exit code 0 means nothing found, 3 found, 1 it cannot tell. The T-Pot Manager runs this check before an update from its menu and asks first; a yes there confirms the findings it showed and nothing else (`--accept-data-loss-file`), if the check cannot tell it says why.
-
-### Elastic Stack Upgrades
-When a release ships a newer Elastic Stack, Elasticsearch and Kibana upgrade their data in
-`~/tpotce/data/elk` in place on the first start. ***This cannot be undone*** - the older version
-refuses to start on upgraded data. `update.sh` therefore takes `data/elk/data` into the backup of the
-run before the upgrade, by itself.
-
-Before it pulls the new images `update.sh` compares the Elasticsearch version that ran so far with
-the one of the release and, if they differ,
- - stops if the data partition is 90% full or more - Elasticsearch no longer allocates new indices
-   then. The checkout and your configuration are put back to the state before the update, nothing
-   was pulled, and T-Pot starts again when `tpot.service` is enabled (or with `-s`).
- - warns at 85% and more.
- - takes the data of an Elasticsearch before 8.19 through 8.19 first when the release ships 9 or
-   later: Elasticsearch 9 reads only the data of 8.19. The run says so and asks (default no; without
-   a terminal `--accept-data-loss`, or an `elastic-step` line in `--accept-data-loss-file`), puts
-   `data/elk/data` into its backup (also when the archive holds it already), checks that the Docker
-   root has about 4 GB free for the official images, and then runs Elasticsearch 8.19 once on the
-   data until it is yellow or green; where the edition has Kibana, Kibana 8.19 runs as well until it
-   has migrated its saved objects (MOBILE gets no Kibana). That takes 20 minutes at most
-   (`TPOT_ES_STEP_WAIT=<seconds>`, 60 to 86400, sets another bound; any other value stops the run
-   at once), a cluster that answers red for more than two minutes in a row ends it earlier. Its
-   containers, its network and the images it pulled are removed afterwards, the data belongs to
-   `2000:2000` again, then the update goes on with the new release. A no, Ctrl+C before the step
-   begins, no room for the data or the images, or a failed pull is a refusal as below, with the
-   commands to take the step by hand. A step that does not go through after Elasticsearch 8.19
-   started on the data (a timeout, a red cluster, a stop) puts the checkout back but leaves T-Pot
-   stopped; the summary says how the backup of that run puts the data from before the step back
-   (`restore.sh -f <archive> -g data`, or by hand with the `restore.sh` of the release before) and
-   what to start then. Where the checkout could not go back, the new release cannot read that data:
-   put the checkout back as well, or run the update again, it takes the step again. Copy that
-   archive elsewhere before you run the update again: the rotation of the full backups may remove
-   it. Every refusal of these checks ends with exit code 5, also one that loses nothing.
- - adds `data/elk/data` of the data folder in use (`TPOT_DATA_PATH`) to the backup of the run when
-   it is not in it yet (with `--full` it is). That needs room in `~/tpot_backups`: the size of the
-   data plus 10 %, the reserve of every backup kept free, and, where the backups share the
-   filesystem of the data, that filesystem below 85% afterwards. The archive then has the name of a
-   full one. A copy that fails or is stopped leaves the archive as it was. This also holds after the
-   update.sh of an earlier release restarted into this one.
- - asks only when there is no room, or the archive already holds a `data/elk/data` of another folder
-   (default no), and tells you how to copy it while T-Pot is still stopped. A no, or no terminal
-   without `--accept-data-loss`, puts the checkout and your configuration back and ends with exit
-   code 5; T-Pot starts again on the previous release when `tpot.service` is enabled (or with `-s`).
-   Make room and run the update again, or upgrade without a copy with `--accept-data-loss` (after an
-   earlier update.sh restarted into this one: `./update.sh -y -- --accept-data-loss`, an older
-   update.sh rejects the option without `--`). `-y` does not answer it. Where the checkout cannot go
-   back (it is the new release already, see below), the question says that a no cannot stop the
-   next start from upgrading the data: copy `data/elk/data` first, then update again.
-
-The first start after the upgrade takes longer than usual, give it a few minutes. To go back, stop
-T-Pot and restore the full archive of that update (`_full` in its name) with `restore.sh -f <archive> -y`: it replaces
-`data/elk/data` with the copy from the archive (it asks first; without a terminal `--accept-data-loss`
-confirms it) and brings back the checkout and `.env`, so T-Pot starts on the previous images again.
 
 ### Updating From an Older Release
 When `update.sh` finds a newer version of itself it pulls, restarts, and the new script finishes the
@@ -1614,13 +1557,7 @@ is still the one of the release, or already the one of the archive after a run t
 between; each file only while it is the one of the release) and says so. It reads both files from
 the archive before it writes either; if a write fails, it puts the files of the release back and
 stops, the next run takes both. Otherwise it leaves them, and if `.env` is the one of the release
-without a web user, it names the archive and the command to take your `.env` from it. A release with
-a newer Elasticsearch then takes the archive the old script wrote to `~/*_tpot_backup.tgz` as the
-backup of the Elasticsearch data, if it is younger than 24 hours, holds `data/elk/data` of the data
-folder and its `.env` names the version that ran before this update (`TPOT_VERSION`): the archive of
-an update before that one holds the data of an older release and does not count, and
-`update.sh --check-data-loss` (run by the T-Pot Manager on a T-Pot past 24.04.1) never counts it.
-Otherwise it says that a no cannot stop the upgrade and how to copy the data first.
+without a web user, it names the archive and the command to take your `.env` from it.
 The `update.sh` of `master` of 2026-08-24 restarted the same way, without handing anything
 over, after it wrote its backup to `~/tpot_backups/*_tpot_backup*.tar` (there `.env` is the
 member `env`): the new script takes `.env` and `docker-compose.yml` from the newer of that
@@ -1633,8 +1570,7 @@ starts the new `update.sh`, which goes on from there and restores from that back
 in `~/tpot_backups` holds `MANIFEST`, `rollback.txt`, `tracked.patch`, `env`,
 `docker-compose.yml`, `untracked/` and the Kibana objects and ILM policy in `elastic/` where
 there are any, and the files of `data/` that T-Pot keeps, always from `~/tpotce/data`, whatever
-`TPOT_DATA_PATH` says; `data/elk/data` only with `--full` (the new script adds it where there is
-room, see above). Its `tracked.patch` has no binary changes: a changed binary file in
+`TPOT_DATA_PATH` says; `data/elk/data` only with `--full`. Its `tracked.patch` has no binary changes: a changed binary file in
 `~/tpotce` is not in it, copy it yourself first. The warnings of that first pass are not in the
 summary of the new script, read them in its output above. If it handed over no edition
 (`TPOT_DOCKER_COMPOSE` names another file, or there was no `docker-compose.yml`), the edition
