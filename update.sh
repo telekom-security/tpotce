@@ -72,12 +72,9 @@ myACCEPT_FILE=""
 myLOSSES=0
 
 # --adapt-compose: a docker-compose.yml of your own (no edition, not built by compose/customizer.py) is
-# backed up and adapted to the release without a question (fuADOPT_COMPOSE), and so is the compose file of
-# a SENSOR that still runs Logstash (fuSENSOR_SHIPPER: fluentbit in its place); at a terminal the run asks,
+# backed up and adapted to the release without a question (fuADOPT_COMPOSE); at a terminal the run asks,
 # the choice "adapt" sets it as well, so a restarted update.sh gets it (fuRESTART_ARGS). -y never does.
 myADAPT_COMPOSE=""
-# a file of your own on a SENSOR that still runs Logstash (fuADOPT_COMPOSE): a cancel names E9 as well
-mySENSOR_LOGSTASH=""
 # the report lines of the last compose/customizer.py --adopt (fuADOPT_RUN), set once the question was
 # answered in this run (fuADOPT_COMPOSE), and a Ctrl+C at that question (a no)
 myADOPT_LINES=()
@@ -395,11 +392,10 @@ hands one over), keys backups, images.
 A loss it does not name, or older backups it does not all
 name, is not confirmed." \
 	  --opt "--adapt-compose" "For a docker-compose.yml of your own (no edition, not built by
-compose/customizer.py), and on a SENSOR whose compose file still
-runs Logstash (adapted to fluentbit): back up your compose file
-and adapt it to this release without a question; what the run
-lists as kept-out is not carried over. At a terminal the run asks
-(default: cancel, on the SENSOR: keep), -y does not choose." \
+compose/customizer.py): back up your compose file and adapt it to
+this release without a question; what the run lists as kept-out
+is not carried over. At a terminal the run asks (default: cancel),
+-y does not choose." \
 	  --opt "-h" "Show this help message" \
 	  --example "./update.sh -y" "Update from the branch of ~/tpotce, T-Pot stays stopped afterwards" \
 	  --example "./update.sh -y -s --full" "Update with all of data/ in the backup and start T-Pot again" \
@@ -416,9 +412,7 @@ Not confirmed, the run keeps the images and goes on, or stops with exit 5 (T-Pot
 (compose/customizer.py --adopt, the backup keeps your file) only after a yes at a terminal or with
 --adapt-compose; otherwise it stops with exit 1 before it changes anything (after a handover the
 checkout goes back and T-Pot starts again where tpot.service is enabled). A file of the customizer
-before v2 (# T-Pot: CUSTOM EDITION) is rebuilt without a question. A SENSOR whose compose file
-still runs Logstash is offered the same adaptation (fluentbit in its place); kept, the run goes
-on and its summary warns: the HIVE refuses the events of Logstash."
+before v2 (# T-Pot: CUSTOM EDITION) is rebuilt without a question."
 	exit 0
 }
 
@@ -3186,7 +3180,6 @@ function fuADOPT_WAYS () {
 function fuADOPT_CANCEL () {   # $1 = check | restore
 	local myRC=0
 	trap - INT
-	[ -z "${mySENSOR_LOGSTASH}" ] || fuDID warn "$(fuSENSOR_E9 docker-compose.yml)"
 	echo
 	if [ "$1" == "check" ];
 	  then
@@ -3326,10 +3319,9 @@ function fuADOPT_GREW () {
 # The adopted file in place of ~/tpotce/docker-compose.yml, with what it did: the report, the diff against
 # your file in the archive, each item it did not carry over in the summary (the ones not in the list shown
 # before the choice say so). rc 1 when it could not be copied.
-function fuADOPT_WRITE () {   # $1 = v1 | own | sensor
+function fuADOPT_WRITE () {   # $1 = v1 | own
 	local myLINE="" myITEM="" myNOTE="" myWHAT="Your docker-compose.yml is adapted to this release"
 	[ "$1" != "v1" ] || myWHAT="Your docker-compose.yml of the customizer before v2 is rebuilt for this release"
-	[ "$1" != "sensor" ] || myWHAT="Your docker-compose.yml now sends with Fluent Bit instead of Logstash"
 	if ! cp "${myTMPDIR}/adopted.yml" "$HOME/tpotce/docker-compose.yml";
 	  then
 	    fuUI_ERROR "The adapted docker-compose.yml could not be put in place."
@@ -3399,11 +3391,6 @@ function fuADOPT_COMPOSE () {   # $1 = the compose file before the update, $2 = 
 	    myRC=0
 	    fuADOPT_RUN "$1" "${myTMPDIR}/adopted.yml" "${myCUSTOMIZER}" --dry-run || myRC=$?
 	    fuUI_WARN "Your docker-compose.yml is a compose file of your own: the changes of this release do not reach it (mem_limit, volumes, new and removed services), T-Pot may not run properly with it."
-	    if fuSENSOR_RUNS_LOGSTASH "$1" "$(fuADOPT_TYPE)";
-	      then
-	        fuUI_WARN "${mySENSOR_REASON}"
-	        mySENSOR_LOGSTASH="1"
-	    fi
 	    if [ "${myRC}" -ne 0 ];
 	      then
 	        fuUI_HINT "It cannot be adapted automatically: $(fuADOPT_WHY "${myRC}"), see above."
@@ -3426,116 +3413,6 @@ function fuADOPT_COMPOSE () {   # $1 = the compose file before the update, $2 = 
 	fi
 	fuADOPT_GREW || fuADOPT_CANCEL restore
 	fuADOPT_WRITE own || fuADOPT_CANCEL restore
-	return 0
-}
-
-# E9: a SENSOR sends with Fluent Bit from this release on, the HIVE refuses the events of Logstash. The one
-# test (tpotinit's fuCOMPOSE_HAS, tpotctl.settings.logstash_on_sensor): TPOT_TYPE SENSOR and a service
-# logstash in the compose file. rc 0 for such a SENSOR.
-myCUSTOM_KEPT_TEXT="Your custom docker-compose.yml is put back as it was, the changes of this release are not in it: run compose/customizer.py again."
-mySENSOR_REASON="This SENSOR runs Logstash: from this release on a SENSOR sends with Fluent Bit and the HIVE refuses the events of Logstash. The adaptation puts fluentbit in its place."
-function fuSENSOR_RUNS_LOGSTASH () {   # $1 = compose file, $2 = TPOT_TYPE
-	[ "$2" == "SENSOR" ] && grep -qE "^  logstash:" "$1" 2>/dev/null
-}
-
-# A word for a command line shown to the user: in single quotes, a leading ~/ stays outside for the shell
-function fuSHELL_WORD () {   # $1 = word
-	local myWORD="$1" myHEAD=""
-	if [ "${myWORD:0:2}" == "~/" ];
-	  then
-	    myHEAD="~/"
-	    myWORD="${myWORD:2}"
-	fi
-	printf "%s'%s'" "${myHEAD}" "${myWORD//\'/\'\\\'\'}"
-}
-
-# The warning of E9 for a compose file ($1 as the .env names it); another file than docker-compose.yml gets
-# the command that writes the adapted file next to it with the Python of fuCUSTOMIZER_PYTHON (the file stays
-# the only copy of the user until they put the new one in place).
-function fuSENSOR_E9 () {   # $1 = compose file
-	local myPYTHON=""
-	if [ "$1" == "docker-compose.yml" ];
-	  then
-	    echo "This SENSOR still runs Logstash: the HIVE refuses its events until docker-compose.yml uses fluentbit (tpot customize or update.sh --adapt-compose)."
-	  else
-	    myPYTHON=$(fuCUSTOMIZER_PYTHON)
-	    [ "${myPYTHON}" == "python3" ] || myPYTHON=$(fuSHELL_WORD "${myPYTHON}")
-	    echo "This SENSOR still runs Logstash: the HIVE refuses its events until $1 uses fluentbit (cd ~/tpotce && ${myPYTHON} compose/customizer.py --adopt $(fuSHELL_WORD "$1") --tpot-type SENSOR -o $(fuSHELL_WORD "$1.fluentbit") writes the adapted file next to it; check it, then put it in place of $1)."
-	fi
-}
-
-# After fuRESTORE_EDITION, before the pull (the image of fluentbit comes in the same run): a SENSOR whose
-# compose file still runs Logstash (an edition copy of another type, a customizer file edited by hand, a
-# file of an older release) is offered the adaptation of compose/customizer.py --adopt, which puts
-# fluentbit in place of logstash. --adapt-compose adapts, at a terminal the question (default: keep), no
-# terminal keeps; -y never chooses. A kept file or a failed adaptation only warns, the update goes on: the
-# honeypots keep running. A TPOT_DOCKER_COMPOSE of another file is never written, only warned about. Not
-# with --backup-only, on an older checkout or a release without fluentbit in its catalogue.
-function fuSENSOR_SHIPPER () {
-	local myCONFIG="" myFILE="$HOME/tpotce/docker-compose.yml" myRC=0 myADAPT="" myITEM=""
-	local myKEEP=()
-	[ -z "${myOLDER_CHECKOUT}" ] && [ -z "${myBACKUP_ONLY}" ] || return 0
-	grep -qE "^  fluentbit:" "$HOME/tpotce/compose/tpot_services.yml" 2>/dev/null || return 0
-	[ "$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_TYPE)" == "SENSOR" ] || return 0
-	myCONFIG=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_DOCKER_COMPOSE)
-	if [ -n "${myCONFIG}" ] && [ "$(basename "${myCONFIG}")" != "docker-compose.yml" ];
-	  then
-	    case "${myCONFIG}" in
-	      /*) myFILE="${myCONFIG}" ;;
-	      "~/"*) myFILE="$HOME/${myCONFIG#\~/}" ;;
-	      *) myFILE="$HOME/tpotce/${myCONFIG#./}" ;;
-	    esac
-	    if fuSENSOR_RUNS_LOGSTASH "${myFILE}" SENSOR;
-	      then
-	        fuUI_WARN "$(fuSENSOR_E9 "${myCONFIG}")"
-	        fuDID warn "$(fuSENSOR_E9 "${myCONFIG}")"
-	    fi
-	    return 0
-	fi
-	fuSENSOR_RUNS_LOGSTASH "${myFILE}" SENSOR || return 0
-	echo
-	fuUI_INFO "Checking the log shipper of this SENSOR ..."
-	fuUI_WARN "${mySENSOR_REASON}"
-	fuTMPDIR
-	myADOPT_NEW=()
-	fuADOPT_RUN "${myFILE}" "${myTMPDIR}/adopted.yml" "$(fuADOPT_CUSTOMIZER restore)" || myRC=$?
-	if [ "${myRC}" -ne 0 ];
-	  then
-	    fuUI_HINT "It cannot be adapted automatically: $(fuADOPT_WHY "${myRC}"), see above."
-	  else
-	    fuUI_HINT "Back up and adapt it for Fluent Bit: your file goes into the backup of the update, compose/customizer.py builds it anew from your services with fluentbit in place of logstash. This may lose changes of yours, the list below is not carried over."
-	    fuADOPT_REPORT before
-	    if [ -n "${myADAPT_COMPOSE}" ];
-	      then
-	        fuUI_HINT "--adapt-compose: back up your compose file and adapt it for Fluent Bit; the kept-out list above is not carried over."
-	        myADAPT="1"
-	    elif [ ! -t 0 ];
-	      then
-	        fuUI_HINT "Not adapted: no terminal. $(fuADAPT_COMMAND) adapts it, -y does not."
-	    elif fuADOPT_ASK "What should the update do with the compose file of this SENSOR?" \
-	           "Back up and adapt it for Fluent Bit" "Keep it, adapt it myself";
-	      then
-	        myADAPT="1"
-	    fi
-	    if [ -n "${myADAPT}" ] && fuADOPT_WRITE sensor;
-	      then
-	        # the adopted file is a customizer file of this release: stamped as such, and the warning of
-	        # fuRESTORE_CUSTOM that the release is not in it no longer holds
-	        if [ -n "${myCOMPOSE_KEPT}" ];
-	          then
-	            myCOMPOSE_KEPT=""
-	            myKEEP=()
-	            for myITEM in ${myDONE[@]+"${myDONE[@]}"};
-	              do
-	                [ "${myITEM}" == "warn:${myCUSTOM_KEPT_TEXT}" ] || myKEEP+=("${myITEM}")
-	              done
-	            myDONE=(${myKEEP[@]+"${myKEEP[@]}"})
-	        fi
-	        return 0
-	    fi
-	fi
-	fuUI_WARN "$(fuSENSOR_E9 docker-compose.yml)"
-	fuDID warn "$(fuSENSOR_E9 docker-compose.yml)"
 	return 0
 }
 
@@ -3843,7 +3720,7 @@ function fuRESTORE_CUSTOM () {
 	fuUI_OK "Your docker-compose.yml is restored from the backup."
 	fuUI_WARN "The changes of this release were not applied to it. Run the customizer again to build it anew:"
 	fuUI_HINT "  cd $HOME/tpotce/compose && python3 customizer.py"
-	fuDID warn "${myCUSTOM_KEPT_TEXT}"
+	fuDID warn "Your custom docker-compose.yml is put back as it was, the changes of this release are not in it: run compose/customizer.py again."
 }
 
 function fuSTAMP_RUNTIME_ENV () {
@@ -4384,7 +4261,6 @@ fuSTAMP_RUNTIME_ENV || exit 1
 # them either way
 fuCUSTOMIZER_DEPS
 fuRESTORE_EDITION
-fuSENSOR_SHIPPER
 fuREMOVE_DROPPED_SERVICES
 fuSTAMP_RUNTIME_COMPOSE || exit 1
 

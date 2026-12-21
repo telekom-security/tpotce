@@ -73,7 +73,7 @@
       "kind": "function",
       "pattern": "fuSENSOR_(SHIPPER|E9|RUNS_LOGSTASH)",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so no SENSOR is left that still ships its logs with Logstash",
       "except": []
     },

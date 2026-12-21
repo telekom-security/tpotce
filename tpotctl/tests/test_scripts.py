@@ -995,192 +995,6 @@ class RestoreRetentionTest(RestoreScriptHarness):
         self.assertIn("--nonsense", result.stdout + result.stderr)
 
 
-# compose/customizer.py --adopt for restore.sh: the call into HOME/calls, the report on stdout, a SENSOR file
-# with fluentbit in -o (exit code from HOME/adopt_rc)
-RESTORE_ADOPT_STUB = textwrap.dedent('''\
-    import os, sys
-    home = os.environ["HOME"]
-    args = sys.argv[1:]
-    with open(os.path.join(home, "calls"), "a") as out:
-        out.write("customizer " + " ".join(args) + "\\n")
-    rc = int(open(os.path.join(home, "adopt_rc")).read()) if os.path.exists(os.path.join(home, "adopt_rc")) else 0
-    print("info: logstash replaced by fluentbit: a SENSOR sends its logs with Fluent Bit")
-    print("kept-out: logstash: environment X=1")
-    if rc == 0:
-        with open(args[args.index("-o") + 1], "w") as out:
-            out.write("# T-Pot: CUSTOM\\n# customizer: version=2 base=SENSOR\\nservices:\\n  fluentbit:\\n    image: x\\n")
-    sys.exit(rc)
-''')
-
-
-class RestoreSensorShipperTest(RestoreScriptHarness):
-    """E9: an archive of a SENSOR whose docker-compose.yml runs Logstash (24.04.1): restore.sh offers the
-    adaptation to fluentbit at a terminal (no is the default, -y does not adapt), otherwise the restored file
-    stays and the summary warns."""
-
-    E9 = ("This SENSOR still runs Logstash: the HIVE refuses its events until docker-compose.yml uses fluentbit "
-          "(tpot customize or update.sh --adapt-compose).")
-    LOGSTASH = "# T-Pot: SENSOR\nservices:\n  logstash:\n    image: dtagdevsec/logstash:24.04.1\n"
-
-    def setUp(self):
-        super().setUp()
-        compose = os.path.join(self.tpotce, "compose")
-        os.makedirs(compose)
-        with open(os.path.join(compose, "customizer.py"), "w", encoding="utf-8") as out:
-            out.write(RESTORE_ADOPT_STUB)
-        with open(os.path.join(compose, "tpot_services.yml"), "w", encoding="utf-8") as out:
-            out.write("services:\n  fluentbit:\n    image: x\n  logstash:\n    image: x\n")
-        # the venv of the T-Pot Manager: this Python
-        venv = os.path.join(self.home, "data", "tpotce", "venv", "bin")
-        os.makedirs(venv)
-        with open(os.path.join(venv, "python3"), "w", encoding="utf-8") as out:
-            out.write(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
-        os.chmod(os.path.join(venv, "python3"), 0o755)
-
-    def restore(self, env="TPOT_TYPE=SENSOR\n", compose=LOGSTASH, terminal=False):
-        manifest = MANIFEST.replace("24.04.2", "24.04.1")
-        members = {"MANIFEST": manifest, "env": env}
-        if compose is not None:
-            members["docker-compose.yml"] = compose
-        archive = make_backup(self.home, members)
-        result = self.bash(f"export XDG_DATA_HOME=\"$HOME/data\"\nmyARCHIVE='{archive}' myDO_CONFIG=1\n"
-                           "fuTMPDIR; fuTOC\nfuDO_CONFIG\nfuEND\n", terminal=terminal)
-        return result.stdout + result.stderr
-
-    def compose(self):
-        with open(os.path.join(self.tpotce, "docker-compose.yml"), encoding="utf-8") as handle:
-            return handle.read()
-
-    def calls(self):
-        path = os.path.join(self.home, "calls")
-        if not os.path.exists(path):
-            return ""
-        with open(path, encoding="utf-8") as handle:
-            return handle.read()
-
-    @unittest.skipUnless(yaml, "PyYAML is not installed")
-    def test_at_a_terminal_yes_adapts_to_fluentbit(self):
-        open(os.path.join(self.home, "yes"), "w").close()
-        out = self.restore(terminal=True)
-        self.assertIn("ASKED: --default no", out)
-        self.assertIn("  fluentbit:", self.compose())
-        self.assertNotIn("logstash", self.compose())
-        self.assertIn("--tpot-type SENSOR", self.calls())
-        self.assertIn("logstash replaced by fluentbit: a SENSOR sends its logs with Fluent Bit", out)
-        self.assertIn("not carried over: logstash: environment X=1", out)
-        self.assertIn("docker-compose.yml now sends with Fluent Bit instead of Logstash", out)
-        self.assertNotIn(f"[WARNING] - The configuration (.env and docker-compose.yml): {self.E9}", out)
-
-    @unittest.skipUnless(yaml, "PyYAML is not installed")
-    def test_no_at_a_terminal_or_no_terminal_keeps_the_file_and_warns(self):
-        for terminal in (True, False):
-            with self.subTest(terminal=terminal):
-                out = self.restore(terminal=terminal)
-                self.assertEqual(self.compose(), self.LOGSTASH)
-                self.assertEqual("ASKED: --default no" in out, terminal, out)
-                self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): "
-                                           f"{self.E9}"), 1, out)
-        # the customizer fails: the same warning
-        with open(os.path.join(self.home, "adopt_rc"), "w", encoding="utf-8") as out:
-            out.write("3")
-        open(os.path.join(self.home, "yes"), "w").close()
-        out = self.restore(terminal=True)
-        self.assertEqual(self.compose(), self.LOGSTASH)
-        self.assertNotIn("ASKED:", out)
-        self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): {self.E9}"),
-                         1, out)
-
-    def test_another_compose_file_with_logstash_only_warns(self):
-        """The restored .env names another compose file (never written by restore.sh): one that still runs
-        Logstash gets the summary warning of update.sh with its command, one without nothing."""
-        mine = "services:\n  logstash:\n    image: mine\n"
-        path = os.path.join(self.tpotce, "my-sensor.yml")
-        with open(path, "w", encoding="utf-8") as out:
-            out.write(mine)
-        env = "TPOT_TYPE=SENSOR\nTPOT_DOCKER_COMPOSE=./my-sensor.yml\n"
-        python = os.path.join(self.home, "data", "tpotce", "venv", "bin", "python3")
-        text = ("This SENSOR still runs Logstash: the HIVE refuses its events until ./my-sensor.yml uses fluentbit "
-                f"(cd ~/tpotce && '{python}' compose/customizer.py --adopt './my-sensor.yml' --tpot-type SENSOR "
-                "-o './my-sensor.yml.fluentbit' writes the adapted file next to it; check it, then put it in place "
-                "of ./my-sensor.yml).")
-        for compose in (self.LOGSTASH, "# T-Pot: SENSOR\nservices:\n  fluentbit:\n    image: x\n"):
-            with self.subTest(compose=compose):
-                out = self.restore(env=env, compose=compose, terminal=True)
-                self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): {text}"),
-                                 1, out)
-                self.assertNotIn("ASKED:", out)
-                self.assertEqual(self.calls(), "")
-                with open(path, encoding="utf-8") as handle:
-                    self.assertEqual(handle.read(), mine)
-        with open(path, "w", encoding="utf-8") as out:
-            out.write("services:\n  fluentbit:\n    image: x\n")
-        self.assertNotIn("Logstash", self.restore(env=env, terminal=True))
-
-    def test_env_only_archive_warns(self):
-        """An archive with .env but no docker-compose.yml: the .env naming a compose file that runs Logstash
-        still gets the summary warning, once."""
-        with open(os.path.join(self.tpotce, "other.yml"), "w", encoding="utf-8") as out:
-            out.write("services:\n  logstash:\n    image: mine\n")
-        python = os.path.join(self.home, "data", "tpotce", "venv", "bin", "python3")
-        text = ("This SENSOR still runs Logstash: the HIVE refuses its events until ./other.yml uses fluentbit "
-                f"(cd ~/tpotce && '{python}' compose/customizer.py --adopt './other.yml' --tpot-type SENSOR "
-                "-o './other.yml.fluentbit' writes the adapted file next to it; check it, then put it in place "
-                "of ./other.yml).")
-        out = self.restore(env="TPOT_TYPE=SENSOR\nTPOT_DOCKER_COMPOSE=./other.yml\n", compose=None)
-        self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): {text}"), 1, out)
-
-    def test_env_only_archive_does_not_adapt_the_present_compose_file(self):
-        """An archive without docker-compose.yml: the checkout's docker-compose.yml that runs Logstash is no file
-        this restore wrote and no archive holds, so it is not adapted (no --adopt, no question), even with a yes
-        at hand; the summary warns."""
-        with open(os.path.join(self.tpotce, "docker-compose.yml"), "w", encoding="utf-8") as out:
-            out.write(self.LOGSTASH)
-        open(os.path.join(self.home, "yes"), "w").close()
-        out = self.restore(compose=None, terminal=True)
-        self.assertEqual(self.compose(), self.LOGSTASH)
-        self.assertNotIn("ASKED:", out)
-        self.assertEqual(self.calls(), "")
-        self.assertNotIn("archive keeps", out)
-        self.assertIn("WARN: This SENSOR runs Logstash: from this release on a SENSOR sends with Fluent Bit", out)
-        self.assertIn("HINT: This restore did not write docker-compose.yml, so it is not adapted here.", out)
-        self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): {self.E9}"),
-                         1, out)
-
-    def test_no_check_when_the_configuration_was_not_restored(self):
-        """docker-compose.yml of the archive or its .env could not be restored: no shipper check at all."""
-        with open(os.path.join(self.tpotce, ".env"), "w", encoding="utf-8") as out:
-            out.write("TPOT_TYPE=SENSOR\n")
-        with open(os.path.join(self.tpotce, "docker-compose.yml"), "w", encoding="utf-8") as out:
-            out.write(self.LOGSTASH)
-        open(os.path.join(self.home, "yes"), "w").close()
-        real = shutil.which("tar") or "/usr/bin/tar"
-        for name, member in (("compose not restored", "docker-compose.yml"), ("env not restored", "env")):
-            with self.subTest(name):
-                self.fake("tar", f'#!/bin/sh\nfor a; do l="$a"; done\n[ "$1" = xf ] && [ "$l" = {member} ] '
-                                 f'&& exit 2\nexec {real} "$@"\n')
-                out = self.restore(terminal=True)
-                self.assertIn(f"Could not restore {'.env' if member == 'env' else member}.", out)
-                self.assertEqual(self.compose(), self.LOGSTASH)
-                self.assertEqual(self.calls(), "")
-                self.assertNotIn("Logstash", out)
-
-    def test_nothing_to_do(self):
-        """A HIVE with logstash, a SENSOR with fluentbit, a checkout without fluentbit: no question, no warning."""
-        fluent = "# T-Pot: SENSOR\nservices:\n  fluentbit:\n    image: x\n"
-        for name, env, compose, catalogue in (("HIVE", "TPOT_TYPE=HIVE\n", self.LOGSTASH, True),
-                                              ("fluentbit", "TPOT_TYPE=SENSOR\n", fluent, True),
-                                              ("older checkout", "TPOT_TYPE=SENSOR\n", self.LOGSTASH, False)):
-            with self.subTest(name):
-                if not catalogue:
-                    with open(os.path.join(self.tpotce, "compose", "tpot_services.yml"), "w",
-                              encoding="utf-8") as out:
-                        out.write("services:\n  logstash:\n    image: x\n")
-                out = self.restore(env=env, compose=compose, terminal=True)
-                self.assertEqual(self.compose(), compose)
-                self.assertEqual(self.calls(), "")
-                self.assertNotIn("Logstash", out)
-
-
 # tar for restore.sh: what extracts data/* is recorded in HOME/tar_calls and does nothing, the rest
 # is the real tar
 REAL_TAR = shutil.which("tar") or "/usr/bin/tar"
@@ -2221,16 +2035,14 @@ class DataLossTest(Harness):
         self.assertTrue(re.search(r"^  --adapt-compose  ", result.stdout, re.M), result.stdout)
         flat = " ".join(result.stdout.split())
         self.assertIn("[--accept-data-loss-file <file>] [--adapt-compose]", flat)
-        self.assertIn("For a docker-compose.yml of your own (no edition, not built by compose/customizer.py), and "
-                      "on a SENSOR whose compose file still runs Logstash (adapted to fluentbit): back up your "
-                      "compose file and adapt it to this release without a question; what the run lists as "
-                      "kept-out is not carried over. At a terminal the run asks (default: cancel, on the SENSOR: "
-                      "keep), -y does not choose.", flat)
+        self.assertIn("For a docker-compose.yml of your own (no edition, not built by compose/customizer.py): "
+                      "back up your compose file and adapt it to this release without a question; what the run "
+                      "lists as kept-out is not carried over. At a terminal the run asks (default: cancel), -y "
+                      "does not choose.", flat)
         self.assertIn("A file of the customizer before v2 (# T-Pot: CUSTOM EDITION) is rebuilt without a question.",
                       flat)
         cli = " ".join(read("tpotctl/cli.py").split())
-        self.assertIn('"your own, or one of a SENSOR that still runs Logstash, it adapts after a yes, " '
-                      '"without a terminal with --adapt-compose)"', cli)
+        self.assertIn('"your own it adapts after a yes, without a terminal with --adapt-compose)"', cli)
         app = " ".join(read("tpotctl/app.py").split())
         self.assertIn("Adapt lets update.sh back up your compose file and adapt it to this release (update.sh "
                       '" "--adapt-compose)', app)

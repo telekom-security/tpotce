@@ -3616,12 +3616,10 @@ class SensorCertPlayTest(unittest.TestCase):
         condition = self.when(e9).replace(" ", "")
         self.assertIn("'logstash'intpot_services", condition)
         self.assertIn("nottpot_legacy_sensor", condition)
-        from tpotctl import settings
         self.assertIn("This SENSOR still runs Logstash: the HIVE refuses its events until ",
                       e9["ansible.builtin.debug"]["msg"])
         self.assertIn("uses fluentbit (tpot customize or update.sh --adapt-compose).",
                       e9["ansible.builtin.debug"]["msg"])
-        self.assertTrue(settings.LOGSTASH_ON_SENSOR)
 
         none = self.task("runs no fluentbit service")
         self.assertEqual(none["ansible.builtin.debug"]["msg"],

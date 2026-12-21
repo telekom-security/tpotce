@@ -914,12 +914,9 @@ Lines longer than 1 MB are skipped, each with a warning in `docker logs fluentbi
 **Update the Hive first.** A **Sensor** of 24.04.1 still sends with Logstash in the old format. The **Hive** refuses
 these events, they are not stored, and the *Sensors* page and `tpot sensors list` show the sensor as **update
 needed (events refused)** until 15 minutes after the last refusal; the *Status* page counts it as refused. Update such sensors right
-after the **Hive** (`tpot sensors update`, or `update.sh` on the **Sensor**). The update puts `fluentbit` in the place
-of `logstash` in the **Sensor** edition; a `docker-compose.yml` of your own that still runs Logstash is adapted after
-a question at a terminal, with `update.sh --adapt-compose` or with `tpot customize`. Kept as it is, its honeypots go
-on running and T-Pot warns that the **Hive** refuses its events. A **Sensor** of this release does not send to an
-older **Hive**: the logs since its last T-Pot start wait until the **Hive** is updated, earlier lines stay in the
-rotated log files on the **Sensor** and are not sent.
+after the **Hive** (`tpot sensors update`, or `update.sh` on the **Sensor**). A **Sensor** of this release does not
+send to an older **Hive**: the logs since its last T-Pot start wait until the **Hive** is updated, earlier lines stay
+in the rotated log files on the **Sensor** and are not sent.
 
 ### Sensor Heartbeats
 The *Sensors* page and `tpot sensors list` show **Sensor | Host | Version | Heartbeat | Last event | State**.
