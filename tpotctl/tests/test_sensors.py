@@ -2390,7 +2390,7 @@ class SensorsPaneTest(AsyncTestCase):
     async def test_fleet_discard_is_available_before_collecting_credentials(self):
         from tpotctl import app as tapp
         from tpotctl.screens.dialogs import ChoiceDialog, ConfirmDialog
-        from tpotctl.screens.fleet import FleetUpdateDialog, FleetUpdateScreen
+        from tpotctl.screens.fleet import FleetUpdateDialog
         _repo, backend = self.heartbeat_backend()
         preparing = {
             "run_id": "a" * 32,

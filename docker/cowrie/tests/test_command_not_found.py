@@ -15,7 +15,7 @@ from pathlib import Path
 from tests.test_patch import FIXTURE, PATCH, FakeConfig, method, module_parts
 from tpot_personas import catalog, system
 from tpot_personas.identity import draw
-from tpot_personas.render import render, render_cfg
+from tpot_personas.render import render_cfg
 
 HONEYPOT = "src/cowrie/shell/honeypot.py"
 

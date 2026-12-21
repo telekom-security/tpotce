@@ -942,7 +942,6 @@ class PackageNamesTest(unittest.TestCase):
         for persona in catalog.PERSONAS:
             ident, out, _ = render_one(self, persona, 2)
             path = out / system.PACKAGE_NAMES
-            server = persona.kind == "server"
             self.assertEqual(path.is_file(), persona.id in samples or persona.family == "ubiquiti", persona.id)
             if persona.family == "ubiquiti":
                 # EdgeOS names no apt sources
@@ -1392,7 +1391,6 @@ class RenderTest(unittest.TestCase):
                 self.assertEqual(cfg.get("shell", "top_style"), style)
                 self.assertEqual(cfg.get("shell", "procps_version", fallback=None), version)
                 self.assertEqual(cfg.get("shell", "pidof_style", fallback=None), pidof)
-                processes = json.loads((out / "cmdoutput.json").read_text())["command"]["ps"]
                 threads = cfg.getint("shell", "kernel_threads")
                 # the kernel threads ps lists ([shell] kernel_thread_list) are those top counts
                 listed = json.loads((out / "kernel_threads.json").read_text())

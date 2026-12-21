@@ -260,7 +260,6 @@ class ChecksCliTest(unittest.TestCase):
                 return False
         stdin = mock.Mock()
         stdin.isatty.return_value = False
-        path = trun.result_path
 
         def run(*argv):
             with mock.patch.object(trun, "result_path", lambda environ=None: result_file), \

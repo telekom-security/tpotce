@@ -8,7 +8,6 @@ touches the host. Its apt and Docker side is checked in a Debian container, not 
 
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile

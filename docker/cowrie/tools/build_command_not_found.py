@@ -23,7 +23,6 @@ and for a command of COMMANDS no package has, the spelling suggestions of comman
 """
 import gzip
 import lzma
-import re
 import sys
 from pathlib import Path
 

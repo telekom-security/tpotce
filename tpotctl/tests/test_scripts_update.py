@@ -19,11 +19,9 @@ import stat
 import subprocess
 import sys
 import tarfile
-import textwrap
 import time
 import unittest
 
-from tpotctl.tests import ptyhelper
 from tpotctl.tests import test_scripts as base
 from tpotctl.tests import test_ui as ui
 from tpotctl import generated

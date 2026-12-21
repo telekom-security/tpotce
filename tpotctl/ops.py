@@ -9,7 +9,6 @@ import os
 import platform
 import re
 import shutil
-import stat
 import struct
 import subprocess
 import sys

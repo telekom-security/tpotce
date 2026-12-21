@@ -15,7 +15,7 @@ import types
 import unittest
 from pathlib import Path
 
-from tests.helpers import DIST, base_tree
+from tests.helpers import base_tree
 from tests.test_patch import FIXTURE, PATCH, FakeCommand, FakeConfig, module_all
 from tpot_personas import catalog, system
 
@@ -923,7 +923,6 @@ class FixRoundTest(unittest.TestCase):
 
     def test_stopping_a_socket_unit_closes_its_listener(self):
         from tests.test_telnet_network import TelnetNetworkTest
-        from tpot_personas import network
         run = Session("rhel-9")
         data = json.loads((run.out / "network.json").read_text())
         self.assertEqual(run("stop", "telnet.socket"), ("", "", 0))

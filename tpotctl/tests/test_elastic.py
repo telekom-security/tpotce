@@ -1284,7 +1284,6 @@ class RunElasticTest(unittest.TestCase):
 
     def test_a_red_index_is_named_size_unknown(self):
         red = elastic.Index("logstash-red", 1.0, 0, 0, unknown_size=True)
-        closed = elastic.Index("logstash-closed", 1.0, 0, 0, True)
         chosen = self.plan(doomed=[self.OLD, red], shortening=True)
         self.assertEqual(self.run_cli(["retention", "30"], plan=chosen), 0)
         text = self.out.getvalue()

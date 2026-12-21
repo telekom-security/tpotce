@@ -1,6 +1,5 @@
 """Fleet selection and orchestration against synthetic HIVE state."""
 
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -8,7 +7,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 
-from tpotctl import fleet, fleet_remote, fleet_transport, sensors
+from tpotctl import fleet, fleet_transport, sensors
 
 
 class SelectionTest(unittest.TestCase):

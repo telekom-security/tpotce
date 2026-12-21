@@ -2,7 +2,6 @@
 names the host ports of compose/standard.yml, a honeypot the standard edition does not run those of
 the edition it belongs to (or of the catalogue, with the customizer only), and every other edition
 that publishes other ports for it has a footnote that names that edition and those ports."""
-import glob
 import os
 import re
 import unittest

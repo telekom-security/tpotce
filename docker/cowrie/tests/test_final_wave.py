@@ -1,8 +1,6 @@
 """Final wave, the smaller items: one rule of the process name for systemd and the persona data, the privilege
 check of the package managers, the size of a file a package writes, logrotate of RHEL, a reinstall of
 openssh-server that keeps the session's sshd, and the commands of a fresh time window that answer in full."""
-import re
-import time
 import types
 import unittest
 

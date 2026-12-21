@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_awk import awk
-from tests.test_awk_regex import STYLES, style_of
+from tests.test_awk_regex import style_of
 
 REFS = json.loads((Path(__file__).parent / "fixtures" / "awk_arrays.json").read_text(encoding="utf-8"))["images"]
 # every clash of mawk (up to five) with its line, BusyBox's `for ((k) in a)` and its "Not an array" at run time

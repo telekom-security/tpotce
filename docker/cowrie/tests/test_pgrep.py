@@ -3,7 +3,6 @@ a firmware (the output of the real programs in containers, fixtures/pgrep_refs.j
 same rows as ps and top."""
 import ast
 import json
-import re
 import shlex
 import sys
 import tempfile
@@ -13,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.test_grep import grep_classes
-from tests.test_top import PS, Config, PatchedTest, Session
+from tests.test_top import Config, PatchedTest, Session
 
 REFS = json.loads((Path(__file__).parent / "fixtures" / "pgrep_refs.json").read_text(encoding="utf-8"))
 BANNER_136 = "BusyBox v1.36.1 (2023-05-18 22:34:17 UTC)"

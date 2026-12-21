@@ -12,8 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tests import test_patch
-from tests.helpers import tmpdir
-from tests.test_render import cfg_of, render_one
+from tests.test_render import render_one
 from tpot_personas import catalog, system
 from tpot_personas.identity import draw
 

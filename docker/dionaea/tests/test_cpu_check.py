@@ -11,7 +11,6 @@ Run: python3 -m unittest discover -s docker/dionaea/tests
 import contextlib
 import importlib.util
 import io
-import os
 import tempfile
 import unittest
 from pathlib import Path

@@ -1,0 +1,5 @@
+target-version = "py39"
+extend-exclude = ["docker/cowrie/tests/fixtures"]
+
+[lint]
+select = ["F401", "F841"]

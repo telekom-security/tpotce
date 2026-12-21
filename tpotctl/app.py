@@ -25,7 +25,7 @@ from textual.widgets.option_list import Option
 
 from tpotctl.widgets import nav
 from tpotctl.widgets.nav import DialogTitle, NavDataTable, NavInput, NavModal, NavOptionList, NavScroll
-from tpotctl import glyphs, logo, menu, ops, prefs, theme
+from tpotctl import glyphs, menu, ops, prefs, theme
 from tpotctl.bootstrap import REPO_DIR
 from tpotctl.elastic import EVENTS, RETENTIONS, Retention
 from tpotctl.commands import TpotCommands
@@ -2309,9 +2309,9 @@ class ChecksPane(Vertical):
     def show_hold(self) -> None:
         """What ewsposter says of its hold (<data>/ews/hold.state): stuck is a warning."""
         try:
-            state, age = self.app.backend.ews_state()
+            state, _age = self.app.backend.ews_state()
         except Exception:                   # noqa: BLE001 - the line only informs
-            state, age = "unknown", None
+            state = "unknown"
         try:
             quarantined = self.app.backend.ews_quarantine() if state == "normal" else []
         except Exception:                   # noqa: BLE001 - the line only informs

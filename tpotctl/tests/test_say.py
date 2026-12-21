@@ -9,7 +9,7 @@ import subprocess
 import sys
 import unittest
 
-from tpotctl import prefs, say
+from tpotctl import say
 from tpotctl.tests import isolate
 
 isolate()
