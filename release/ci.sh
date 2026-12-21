@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The CI of T-Pot: prepares its tools (the venv of the T-Pot Manager, gum and yq on Linux, ruff
-# and the libraries of the cowrie tests in a venv of its own, Cowrie's fs.pickle) and runs the test suites through release/ci_run.py. The one command for a
-# maintainer and the GitHub workflow. Never as root.
+# and the libraries of the cowrie tests in a venv of its own, Cowrie's fs.pickle) and runs the
+# test suites through release/ci_run.py. The one command for a maintainer. Never as root.
 
 # an exported CDPATH turns a cd into a search that prints the folder it found ($(cd ... && pwd)
 # gives two lines): every cd of this script means the folder it names
@@ -127,6 +127,13 @@ myCI_YQ_SHA256_arm64="578648e463a11c1b6db6010cbf41eafed6bee79466fcffa1bb446672cf
 myCI_COWRIE_COMMIT="085ed091a84ae1cee7f15b6e8aa549d11826a0f7"
 myCI_COWRIE_FS_SHA256="c54b9d6d550db961fb003cd94760918e2dce36d87632b3cfcb1205665731f941"
 myCI_COWRIE_FS="${myCACHE}/cowrie-fs-${myCI_COWRIE_COMMIT}.pickle"
+# the host tools of a strict run, "<command>[ <command>]|<Debian package>": the commands its tests
+# skip or fail without (one of them is enough); yq is not among them, ci.sh brings its own
+myCI_HOST_TOOLS=("git|git" "curl|curl" "python3|python3" "shellcheck|shellcheck" "jq|jq"
+                 "lua luajit|lua5.4" "ruby|ruby" "htpasswd|apache2-utils"
+                 "ansible-playbook|ansible-core" "ps|procps")
+myCI_PACKAGES="git ca-certificates curl python3 python3-venv shellcheck jq lua5.4 ruby apache2-utils"
+myCI_PACKAGES+=" ansible-core procps"
 
 fuHELP () {
   fuUI_HELP "CI" "release/ci.sh [options]" \
@@ -136,26 +143,42 @@ Manager (tpot setup), gum and yq ${myCI_YQ_VERSION} (mikefarah) on Linux (${myGU
 and the libraries of the cowrie tests in a venv of its own (${myCI_VENV}, Python
 ${myCI_PYTHON_MIN} or newer), which also runs docker/cowrie/tests, and the fs.pickle of Cowrie
 ${myCI_COWRIE_COMMIT:0:12} (${myCACHE}). Never as root. The log of the preparation is ${myLOG}." \
-    --opt "--strict" "Fail on a skip reason not in release/ci-skips.json (Linux)" \
+    --opt "--strict" "Fail on a skip reason not in release/ci-skips.json (Linux); checks the host
+tools of its tests first" \
     --opt "-h, --help" "This help" \
+    --note "A strict run needs these packages (Debian 13):
+sudo apt-get install --no-install-recommends ${myCI_PACKAGES}" \
     --note "Exit codes: 0 green, 1 the tests are red or a wrong option, 3 the environment
-(root, a download, a checksum, a venv), 130 cancelled."
+(root, no Python ${myCI_PYTHON_MIN} or newer, a missing host tool with --strict, a download, a
+checksum, a venv), 130 cancelled."
+}
+
+fuCI_FETCH () {
+  # fuCI_FETCH <url> <file> [<seconds>]: the download with curl, else wget (60 s by default); rc 1
+  # with the reason on stderr when it fails or gives an empty file
+  local myRC=0
+  if command -v curl >/dev/null;
+    then curl -fsSL --max-time "${3:-60}" -o "$2" "$1" || myRC=$?
+    else wget -q -T "${3:-60}" -O "$2" "$1" || myRC=$?
+  fi
+  if [ "${myRC}" -ne 0 ] || [ ! -s "$2" ];
+    then echo "The download of $1 failed." >&2; return 1
+  fi
 }
 
 fuCI_GUM () {
   # gum of the pinned release of installer/lib/ui.sh into myGUM_DIR, its sha256 checked; rc 1 with
   # the reason on stderr
-  local myARCH mySHA myNAME myURL myTMP myRC=0
+  local myARCH mySHA myNAME myURL myTMP myVER myRC=0
   if [ -z "${myUI_GUM_VERSION:-}" ];
     then echo "installer/lib/ui.sh is missing: no gum release to take." >&2; return 1
   fi
-  # gum --version prints "gum version 2.0.2 (<commit>)"
-  myRC=$("${myGUM_DIR}/gum" --version 2>/dev/null)
-  if [[ "${myRC}" =~ ^gum\ version\ v?([0-9][0-9.]*)([[:space:]]|$) ]] \
+  # gum --version prints "gum version <version> (<commit>)"
+  myVER=$("${myGUM_DIR}/gum" --version 2>/dev/null)
+  if [[ "${myVER}" =~ ^gum\ version\ v?([0-9][0-9.]*)([[:space:]]|$) ]] \
      && [ "${BASH_REMATCH[1]}" = "${myUI_GUM_VERSION}" ];
     then echo "gum ${myUI_GUM_VERSION} is there."; return 0
   fi
-  myRC=0
   case "$(uname -m)" in
     x86_64|amd64) myARCH="x86_64"; mySHA="${myUI_GUM_SHA256_x86_64}" ;;
     aarch64|arm64) myARCH="arm64"; mySHA="${myUI_GUM_SHA256_arm64}" ;;
@@ -165,12 +188,8 @@ fuCI_GUM () {
   myURL="https://github.com/charmbracelet/gum/releases/download/v${myUI_GUM_VERSION}/${myNAME}.tar.gz"
   mkdir -p "${myGUM_DIR}" && myTMP=$(mktemp -d "${myCACHE}/gum.XXXXXX") \
     || { echo "No folder for gum in ${myCACHE}." >&2; return 1; }
-  if command -v curl >/dev/null;
-    then curl -fsSL --max-time 60 -o "${myTMP}/gum.tgz" "${myURL}" || myRC=$?
-    else wget -q -T 60 -O "${myTMP}/gum.tgz" "${myURL}" || myRC=$?
-  fi
-  if [ "${myRC}" -ne 0 ] || [ ! -s "${myTMP}/gum.tgz" ];
-    then echo "The download of ${myURL} failed." >&2; myRC=1
+  if ! fuCI_FETCH "${myURL}" "${myTMP}/gum.tgz";
+    then myRC=1
   elif ! echo "${mySHA}  ${myTMP}/gum.tgz" | sha256sum -c --status;
     then echo "The sha256 of ${myNAME}.tar.gz is not the one of installer/lib/ui.sh." >&2; myRC=1
   elif ! tar xzf "${myTMP}/gum.tgz" -C "${myTMP}" "${myNAME}/gum" \
@@ -199,12 +218,8 @@ fuCI_YQ () {
   myURL="https://github.com/mikefarah/yq/releases/download/v${myCI_YQ_VERSION}/yq_linux_${myARCH}"
   mkdir -p "${myGUM_DIR}" && myTMP=$(mktemp -d "${myCACHE}/yq.XXXXXX") \
     || { echo "No folder for yq in ${myCACHE}." >&2; return 1; }
-  if command -v curl >/dev/null;
-    then curl -fsSL --max-time 60 -o "${myTMP}/yq" "${myURL}" || myRC=$?
-    else wget -q -T 60 -O "${myTMP}/yq" "${myURL}" || myRC=$?
-  fi
-  if [ "${myRC}" -ne 0 ] || [ ! -s "${myTMP}/yq" ];
-    then echo "The download of ${myURL} failed." >&2; myRC=1
+  if ! fuCI_FETCH "${myURL}" "${myTMP}/yq";
+    then myRC=1
   elif ! echo "${mySHA}  ${myTMP}/yq" | sha256sum -c --status;
     then echo "The sha256 of yq_linux_${myARCH} is not the one of release/ci.sh." >&2; myRC=1
   elif ! install -m 0755 "${myTMP}/yq" "${myGUM_DIR}/yq";
@@ -215,13 +230,10 @@ fuCI_YQ () {
 }
 
 fuSHA256_OK () {
-  # fuSHA256_OK <sha256> <file>: the file has that sha256 (sha256sum, else shasum of macOS)
+  # fuSHA256_OK <sha256> <file>: the file has that sha256
   local mySUM
-  if command -v sha256sum >/dev/null;
-    then mySUM=$(sha256sum "$2" 2>/dev/null) || return 1
-    else mySUM=$(shasum -a 256 "$2" 2>/dev/null) || return 1
-  fi
-  [ "${mySUM%% *}" = "$1" ]
+  mySUM=$(fuSHA256 "$2") || return 1
+  [ "${mySUM}" = "$1" ]
 }
 
 fuCI_COWRIE_FS () {
@@ -234,12 +246,8 @@ fuCI_COWRIE_FS () {
   myURL="https://raw.githubusercontent.com/cowrie/cowrie/${myCI_COWRIE_COMMIT}/src/cowrie/data/fs.pickle"
   myTMP=$(mktemp "${myCACHE}/cowrie-fs.XXXXXX") \
     || { echo "No temporary file for the fs.pickle in ${myCACHE}." >&2; return 1; }
-  if command -v curl >/dev/null;
-    then curl -fsSL --max-time 120 -o "${myTMP}" "${myURL}" || myRC=$?
-    else wget -q -T 120 -O "${myTMP}" "${myURL}" || myRC=$?
-  fi
-  if [ "${myRC}" -ne 0 ] || [ ! -s "${myTMP}" ];
-    then echo "The download of ${myURL} failed." >&2; myRC=1
+  if ! fuCI_FETCH "${myURL}" "${myTMP}" 120;
+    then myRC=1
   elif ! fuSHA256_OK "${myCI_COWRIE_FS_SHA256}" "${myTMP}";
     then echo "The sha256 of the fs.pickle is not the one of release/ci.sh." >&2; myRC=1
   elif ! mv -f "${myTMP}" "${myCI_COWRIE_FS}";
@@ -249,15 +257,35 @@ fuCI_COWRIE_FS () {
   return "${myRC}"
 }
 
+fuSHA256 () {
+  # fuSHA256 <file>: its sha256 on stdout (sha256sum, else shasum of macOS)
+  local mySUM
+  if command -v sha256sum >/dev/null;
+    then mySUM=$(sha256sum "$1" 2>/dev/null) || return 1
+    else mySUM=$(shasum -a 256 "$1" 2>/dev/null) || return 1
+  fi
+  echo "${mySUM%% *}"
+}
+
 fuCI_RUFF () {
   # the ci-venv: ruff and the libraries of the cowrie tests (release/ci-requirements.txt, hashes and
-  # wheels only)
+  # wheels only); pip runs only while the stamp in the venv is not the sha256 of that file
+  local myREQ="${myREPO}/release/ci-requirements.txt" mySUM
+  local mySTAMP="${myCI_VENV}/.tpot-ci-requirements.sha256"
   if [ ! -x "${myCI_VENV}/bin/python" ] && ! python3 -m venv "${myCI_VENV}";
     then echo "The venv ${myCI_VENV} could not be made (python3 -m venv)." >&2; return 1
   fi
-  "${myCI_VENV}/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes \
-    --only-binary :all: -r "${myREPO}/release/ci-requirements.txt" \
-    || { echo "ruff and the libraries of the cowrie tests could not be installed into ${myCI_VENV}." >&2; return 1; }
+  mySUM=$(fuSHA256 "${myREQ}") || { echo "${myREQ} cannot be read." >&2; return 1; }
+  if [ -f "${mySTAMP}" ] && [ "$(cat "${mySTAMP}")" = "${mySUM}" ];
+    then echo "The ci-venv has the packages of release/ci-requirements.txt."; return 0
+  fi
+  rm -f "${mySTAMP}"
+  if ! "${myCI_VENV}/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes \
+         --only-binary :all: -r "${myREQ}";
+    then echo "ruff and the libraries of the cowrie tests could not be installed into" \
+              "${myCI_VENV}." >&2; return 1
+  fi
+  echo "${mySUM}" > "${mySTAMP}"
 }
 
 fuCI_PYTHON_OK () {
@@ -265,6 +293,9 @@ fuCI_PYTHON_OK () {
   # the reason on stderr and rc 1
   local myPY="python3" myVER
   [ -x "${myCI_VENV}/bin/python" ] && myPY="${myCI_VENV}/bin/python"
+  if [ "${myPY}" = "python3" ] && ! command -v python3 >/dev/null;
+    then echo "The checks need Python ${myCI_PYTHON_MIN} or newer; python3 is missing." >&2; return 1
+  fi
   myVER=$("${myPY}" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null)
   if [[ ! "${myVER}" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]];
     then echo "The checks need Python ${myCI_PYTHON_MIN} or newer; ${myPY} does not run." >&2; return 1
@@ -272,8 +303,32 @@ fuCI_PYTHON_OK () {
   if [ "${BASH_REMATCH[1]}" -lt "${myCI_PYTHON_MIN%%.*}" ] \
      || { [ "${BASH_REMATCH[1]}" -eq "${myCI_PYTHON_MIN%%.*}" ] && [ "${BASH_REMATCH[2]}" -lt "${myCI_PYTHON_MIN#*.}" ]; };
     then echo "The checks need Python ${myCI_PYTHON_MIN} or newer (ruff and the cowrie libraries of" \
-              "release/ci-requirements.txt); ${myPY} is ${myVER}." >&2; return 1
+              "release/ci-requirements.txt); ${myPY} is ${myVER}." >&2
+       [ "${myPY}" = "python3" ] || echo "A newer python3 makes a new ci-venv after: rm -rf ${myCI_VENV}" >&2
+       return 1
   fi
+}
+
+fuCI_HOST_TOOLS () {
+  # --strict: the commands of myCI_HOST_TOOLS and python3's venv module are there; else the missing
+  # ones and the apt line on stderr and rc 1
+  local myENTRY myCMD myFOUND myLIST="" myMISSING=()
+  for myENTRY in "${myCI_HOST_TOOLS[@]}"; do
+    myFOUND=""
+    for myCMD in ${myENTRY%%|*}; do command -v "${myCMD}" >/dev/null && myFOUND=1; done
+    [ -n "${myFOUND}" ] || myMISSING+=("${myENTRY%%|*}")
+  done
+  if command -v python3 >/dev/null && ! python3 -c 'import ensurepip, venv' 2>/dev/null;
+    then myMISSING+=("python3 -m venv")
+  fi
+  [ "${#myMISSING[@]}" -eq 0 ] && return 0
+  for myENTRY in "${myMISSING[@]}"; do
+    [ "${myENTRY}" = "python3 -m venv" ] || myENTRY="${myENTRY// / or }"
+    myLIST+="${myLIST:+, }${myENTRY}"
+  done
+  echo "A strict run needs host tools that are missing: ${myLIST}. On Debian 13:" >&2
+  echo "sudo apt-get install --no-install-recommends ${myCI_PACKAGES}" >&2
+  return 1
 }
 
 fuSTEP () {
@@ -299,6 +354,9 @@ if [ "$(id -u)" = "0" ];
   then fuUI_ERROR "release/ci.sh does not run as root: start it as a regular user."; exit 3
 fi
 fuUI_BANNER "CI"
+if [ "${#mySTRICT[@]}" -gt 0 ] && ! myWHY=$(fuCI_HOST_TOOLS 2>&1);
+  then fuUI_ERROR "${myWHY}"; exit 3
+fi
 if ! mkdir -p "${myCACHE}" || ! : > "${myLOG}";
   then fuUI_ERROR "The log ${myLOG} cannot be written."; exit 3
 fi

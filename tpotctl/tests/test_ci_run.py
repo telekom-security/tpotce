@@ -360,6 +360,7 @@ class CiShellTest(unittest.TestCase):
         os.makedirs(os.path.join(repo, "release"))
         os.makedirs(os.path.join(repo, "installer", "lib"))
         shutil.copy(os.path.join(REPO, "release", "ci.sh"), os.path.join(repo, "release"))
+        shutil.copy(os.path.join(REPO, "release", "ci-requirements.txt"), os.path.join(repo, "release"))
         shutil.copy(os.path.join(REPO, "installer", "lib", "ui.sh"), os.path.join(repo, "installer", "lib"))
         for path, rc in ((os.path.join(repo, "tpot"), 0),
                          (os.path.join(self.tmp, "data", "tpotce", "venv", "bin", "python"), data_rc)):
@@ -481,10 +482,79 @@ class CiShellTest(unittest.TestCase):
     def test_the_pinned_yq_is_not_downloaded_again(self):
         script = self.ci_repo(0)
         data_bin = self.linux_with_gum()
-        self.script(os.path.join(data_bin, "yq"), 'echo "yq (https://github.com/mikefarah/yq/) version v4.53.3"')
+        version = re.search(r'^myCI_YQ_VERSION="([^"]+)"', Path(script).read_text(encoding="utf-8"), re.M).group(1)
+        self.script(os.path.join(data_bin, "yq"), f'echo "yq (https://github.com/mikefarah/yq/) version v{version}"')
         self.stub("curl", "exit 22")
         r = self.ci(script)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def bare(self, script: str, *args: str) -> subprocess.CompletedProcess:
+        """ci.sh with the stub folder alone as PATH, the basic tools linked into it: no tool of the host."""
+        for name in ("dirname", "id", "uname", "mkdir", "cat", "rm", "tr", "sed", "grep", "env", "tail"):
+            found = shutil.which(name)
+            if found and not os.path.exists(os.path.join(self.bin, name)):
+                os.symlink(found, os.path.join(self.bin, name))
+        return subprocess.run([shutil.which("bash"), script, *args], capture_output=True, text=True,
+                              cwd=self.tmp, timeout=60,
+                              env={"PATH": self.bin, "TPOT_GUM": "off", "HOME": self.tmp,
+                                   "XDG_DATA_HOME": os.path.join(self.tmp, "data"),
+                                   "XDG_CACHE_HOME": os.path.join(self.tmp, "cache")})
+
+    def test_a_missing_python3_is_named_as_missing(self):
+        script = self.ci_repo(0)
+        shutil.rmtree(os.path.join(self.tmp, "cache", "tpotce", "ci-venv"))
+        self.stub("uname", "echo Darwin")
+        r = self.bare(script)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("python3 is missing", r.stdout + r.stderr)
+
+    def test_an_old_ci_venv_names_the_folder_to_remove(self):
+        script = self.ci_repo(0)
+        self.script(os.path.join(self.tmp, "cache", "tpotce", "ci-venv", "bin", "python"),
+                    'case "$1" in -c) echo 3.9.6 ;; esac')
+        self.stub("uname", "echo Darwin")
+        r = self.ci(script)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn(f"rm -rf {os.path.join(self.tmp, 'cache', 'tpotce', 'ci-venv')}", r.stdout + r.stderr)
+
+    def test_pip_runs_only_when_the_requirements_changed(self):
+        script = self.ci_repo(0)
+        requirements = os.path.join(self.tmp, "repo", "release", "ci-requirements.txt")
+        with open(requirements, "w", encoding="utf-8") as out:
+            out.write("ruff==0.0.0\n")
+        calls = os.path.join(self.tmp, "pip-calls")
+        self.script(os.path.join(self.tmp, "cache", "tpotce", "ci-venv", "bin", "python"),
+                    f'case "$1" in -c) echo 3.13.5 ;; -m) echo "$*" >> "{calls}" ;; esac')
+        self.stub("uname", "echo Darwin")
+        for _ in range(2):
+            r = self.ci(script)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(requirements, "a", encoding="utf-8") as out:
+            out.write("# changed\n")
+        r = self.ci(script)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(calls, encoding="utf-8") as handle:
+            self.assertEqual(len([c for c in handle.read().splitlines() if "pip install" in c]), 2)
+
+    def test_strict_names_missing_host_tools_before_any_venv_or_download(self):
+        """--strict checks its host tools first: one missing command is exit 3 with the apt line."""
+        script = self.ci_repo(0)
+        shutil.rmtree(os.path.join(self.tmp, "cache", "tpotce", "ci-venv"))
+        calls = os.path.join(self.tmp, "calls")
+        self.script(os.path.join(self.tmp, "repo", "tpot"), f'echo "tpot $*" >> "{calls}"')
+        for name in ("git", "curl", "wget", "jq", "lua", "ruby", "htpasswd", "ansible-playbook", "ps"):
+            self.stub(name, f'echo "{name} $*" >> "{calls}"')
+        self.stub("python3", f'echo "python3 $*" >> "{calls}"\ncase "$1" in -c) echo 3.13.5 ;; esac')
+        r = self.bare(script, "--strict")
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 3, out)
+        self.assertIn("shellcheck", out)
+        self.assertIn("sudo apt-get install --no-install-recommends", out)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "cache", "tpotce", "ci-venv")))
+        if os.path.exists(calls):    # neither tpot setup nor a download ran
+            with open(calls, encoding="utf-8") as handle:
+                self.assertEqual([c for c in handle.read().splitlines()
+                                  if not c.startswith("python3 -c ")], [])
 
 
 if __name__ == "__main__":
