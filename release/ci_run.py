@@ -10,17 +10,21 @@ of a START named by --python runs with that PYTHON (an executable file, Python
 3.10 or newer), the others with the Python of ci_run.py. A start
 that ends without its result counts as an error. Ctrl+C and SIGTERM end the
 run with 130: the running start gets the signal (SIGTERM passed on, SIGINT
-when it is not in the terminal's foreground), its cleanup ends first, and no
+when it is not in the terminal's foreground; each signal once, a SIGTERM after
+a SIGINT too), its cleanup ends first, and no
 further start runs. A SIGINT sent to the parent's PID alone while it runs in
 the terminal's foreground is not passed on (the terminal's Ctrl+C reaches the
 whole group); stop it from outside with SIGTERM.
+A start that ends with 130 or SIGINT of its own while the runner got no
+signal is a start without a result, not a cancel.
 Strict mode (--strict or TPOT_CHECKS_STRICT=1) fails on a skip reason that no
 pattern of the list matches in full.
 
 Exit 0 green, 1 a failure, an error, an unexpected success, a start without
 tests or (strict) an unlisted skip, 2 a wrong call (an empty START, a --python
-for no START of the run too), a missing folder, a PYTHON that is no executable
-file or a skip list that cannot be read or is invalid, 130 cancelled.
+for no START of the run or for one START twice), a missing folder, a PYTHON (a
+relative one from the working folder) that is no executable file or a skip list
+that cannot be read or is invalid, 130 cancelled.
 """
 
 from __future__ import annotations
@@ -139,29 +143,31 @@ class _Child:
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
         self.cancelled = False
-        self.signum: int | None = None
-        self.sent = False
+        self.noted: list[int] = []
+        self.sent: set[int] = set()
 
     def signal(self, signum, frame) -> None:
         self.cancelled = True
-        self.signum = signum
+        if signum not in self.noted:
+            self.noted.append(signum)
         self.forward()
 
     def forward(self) -> None:
-        """Passes the noted signal on to the child once: TERM always, INT when the terminal did not."""
+        """Passes each noted signal on to the child once: TERM always, INT when the terminal did not."""
         proc = self.proc
-        if self.signum is None or self.sent or proc is None or proc.poll() is not None:
+        if proc is None or proc.poll() is not None:
             return
-        if self.signum == signal.SIGTERM or not _in_foreground(proc.pid):
-            self.sent = True
-            proc.send_signal(self.signum)
+        for signum in self.noted:
+            if signum not in self.sent and (signum == signal.SIGTERM or not _in_foreground(proc.pid)):
+                self.sent.add(signum)
+                proc.send_signal(signum)
 
     def run(self, start: str, top: str | None, python: str | None = None) -> tuple[int, dict | None]:
         """The exit code of the child of one start and its result (None: none it wrote in full)."""
         handle, path = tempfile.mkstemp(prefix="tpot-ci-run-", suffix=".json")
         os.close(handle)
         try:
-            self.sent = False
+            self.sent = set()
             self.proc = subprocess.Popen([python or sys.executable, os.path.abspath(__file__), CHILD, path, start,
                                           top or ""])
             self.forward()    # a signal between the spawn and the line above was only noted
@@ -193,7 +199,7 @@ def _run(starts: list[tuple[str, str | None]], strict: bool,
         if child.cancelled:
             return CANCELLED
         code, result = child.run(start, top, pythons.get(start))
-        if child.cancelled or code in (CANCELLED, -signal.SIGINT):
+        if child.cancelled:    # the runner got the signal; a start's own 130 is a start without a result
             return CANCELLED
         if result is None:
             lost.append((start, code))
@@ -249,8 +255,11 @@ def main(argv: list[str] | None = None) -> int:
     pythons = {}
     for item in args.python:
         start, _, python = item.partition("=")
-        if not python or os.path.abspath(start) not in {path for path, _ in starts}:
+        if not start or not python or os.path.abspath(start) not in {path for path, _ in starts}:
             parser.error(f"argument --python: {item!r} names no START of this run (START=PYTHON)")
+        if os.path.abspath(start) in pythons:
+            parser.error(f"argument --python: {start!r} is named twice")
+        python = os.path.abspath(python)    # the file checked is the file run, never one of PATH
         if not (os.path.isfile(python) and os.access(python, os.X_OK)):
             print(f"ci_run: no executable Python for {start}: {python}", file=sys.stderr)
             return 2

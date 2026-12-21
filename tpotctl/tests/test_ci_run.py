@@ -205,13 +205,38 @@ class RunTest(TempMixin, unittest.TestCase):
         self.assertIn(f"ci_run: {dead} ended without a result (exit code 3)", result.stdout)
         self.assertIn("ci_run: 1 tests, 0 failures, 1 errors,", result.stdout)
 
-    def test_a_cancelled_start_ends_the_run_with_130(self):
-        marker = os.path.join(self.tempdir(), "ran")
-        cancel = self.suite("import os, signal\n" + PASS.replace("pass", "os.kill(os.getpid(), signal.SIGINT)"))
-        later = self.suite(f"open({marker!r}, 'w').close()\n" + PASS)
-        result = self.ci(cancel, later)
-        self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
-        self.assertFalse(os.path.exists(marker))
+    def test_a_start_that_exits_130_on_its_own_is_an_error_not_a_cancel(self):
+        # only a signal the runner got cancels the run; a start's own 130 or SIGINT is a start without a result
+        for code in ("os._exit(130)", "os.kill(os.getpid(), signal.SIGINT)"):
+            with self.subTest(code=code):
+                marker = os.path.join(self.tempdir(), "ran")
+                own = self.suite("import os, signal\n" + PASS.replace("pass", code))
+                later = self.suite(f"open({marker!r}, 'w').close()\n" + PASS)
+                result = self.ci(own, later)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"ci_run: {own} ended without a result", result.stdout)
+                self.assertTrue(os.path.exists(marker))
+
+    def test_a_relative_python_is_the_file_of_the_working_folder(self):
+        folder = self.tempdir()
+        marker = os.path.join(folder, "ran")
+        with open(os.path.join(folder, "python"), "w", encoding="utf-8") as handle:
+            handle.write(f'#!/bin/sh\necho ran >> "{marker}"\nexec "{sys.executable}" "$@"\n')
+        os.chmod(os.path.join(folder, "python"), 0o755)
+        start = self.suite(PASS)
+        result = self.ci("--python", f"{start}=python", start, cwd=folder)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(marker, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "ran\n")
+
+    def test_an_empty_or_twice_named_start_of_python_is_a_usage_error(self):
+        start = os.path.realpath(self.suite(PASS))    # the working folder: an empty START would name it
+        for options in (["--python", f"={sys.executable}"],
+                        ["--python", f"{start}={sys.executable}", "--python", f"{start}={sys.executable}"]):
+            with self.subTest(options=options):
+                result = self.ci(*options, start, cwd=start)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertNotIn("ci_run:", result.stdout)
 
     def interrupted(self, signum: int) -> None:
         # the start cleans up after a sleep; the signal goes to the parent alone (no terminal: it must forward)
@@ -235,6 +260,29 @@ class RunTest(TempMixin, unittest.TestCase):
         self.assertLess(time.monotonic() - begun, 5, "the cancel took too long")
         self.assertTrue(os.path.exists(cleaned), "the start was cut off before its cleanup")
         self.assertFalse(os.path.exists(later))
+
+    def test_a_sigterm_after_a_sigint_is_passed_on_too(self):
+        # the start ignores SIGINT; the SIGTERM that follows must still reach it
+        folder = self.tempdir()
+        started, got_int, cleaned = (os.path.join(folder, name) for name in ("started", "int", "cleaned"))
+        slow = self.suite(
+            "import signal, time, unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n"
+            f"        signal.signal(signal.SIGINT, lambda *_: open({got_int!r}, 'w').close())\n"
+            f"        open({started!r}, 'w').close()\n        try:\n            time.sleep(30)\n"
+            f"        finally:\n            open({cleaned!r}, 'w').close()\n")
+        parent = subprocess.Popen([sys.executable, CI_RUN, "--skips", self.file(LIST), slow],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: parent.poll() is None and os.killpg(parent.pid, signal.SIGKILL))
+        for marker, signum in ((started, None), (got_int, signal.SIGINT)):
+            if signum:
+                os.kill(parent.pid, signum)
+            deadline = time.monotonic() + 30
+            while not os.path.exists(marker) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(os.path.exists(marker), marker)
+        os.kill(parent.pid, signal.SIGTERM)
+        self.assertEqual(parent.wait(timeout=10), 130)
+        self.assertTrue(os.path.exists(cleaned), "the SIGTERM did not reach the start")
 
     def test_ctrl_c_waits_for_the_cleanup_of_the_start(self):
         self.interrupted(signal.SIGINT)
