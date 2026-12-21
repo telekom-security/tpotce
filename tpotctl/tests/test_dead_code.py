@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import collections
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from typing import Dict, Iterator, List, Tuple
 
@@ -24,9 +27,7 @@ KEEP: Dict[str, str] = {}
 
 
 def _texts(root: str) -> Iterator[Tuple[str, str]]:
-    files = subprocess.run(["git", "-C", root, "ls-files", "-z"], check=True, timeout=60,
-                           stdout=subprocess.PIPE).stdout.decode("utf-8", "surrogateescape").split("\0")
-    for path in filter(None, files):
+    for path in retired.tracked(root):
         text = retired._read(root, path)
         if text is not None:
             yield path, text
@@ -35,6 +36,11 @@ def _texts(root: str) -> Iterator[Tuple[str, str]]:
 def _defined_name(line: str):
     match = DEFINITION.match(line)
     return match and (match.group(1) or match.group(2))
+
+
+# The two sides read different files on purpose: `defined` takes a definition from every tracked text
+# file, the ones the retired list excepts too (a function defined there must still be called), while
+# `uncalled` counts no call in those files (they name what is gone) and none on a comment line.
 
 
 def defined(root: str) -> Dict[str, Tuple[str, int]]:
@@ -65,6 +71,53 @@ def uncalled(root: str) -> List[str]:
                 words[name] -= 1
             calls.update(+words)
     return sorted(name for name in defined(root) if not calls[name])
+
+
+class RulesTest(unittest.TestCase):
+    """The rules of `uncalled` on a small tree of its own."""
+
+    def tree(self, files: Dict[str, str], excepted: List[str] = ()) -> str:
+        root = tempfile.mkdtemp(prefix="tpot-dead-code-")
+        self.addCleanup(shutil.rmtree, root, True)
+        files = dict(files, **{"release/retired.json": json.dumps({"except": list(excepted), "entries": []})})
+        for name, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+            with open(os.path.join(root, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+        subprocess.run(["git", "init", "-q", root], check=True, timeout=30)
+        subprocess.run(["git", "-C", root, "add", "--", *files], check=True, timeout=30)
+        return root
+
+    def test_a_called_function_is_not_reported(self):
+        root = self.tree({"a.sh": "fuUSED () {\n  :\n}\nfuUSED\n", "b.sh": "function fuOTHER {\n  :\n}\n",
+                          "c.py": 'subprocess.run(["bash", "-c", "fuOTHER"])\n'})
+        self.assertEqual(uncalled(root), [])
+
+    def test_a_function_never_called_is_reported(self):
+        root = self.tree({"a.sh": "fuUSED () { :; }\nfuDEAD () { :; }\nfunction fuDEAD2 { :; }\nfuUSED\n"})
+        self.assertEqual(uncalled(root), ["fuDEAD", "fuDEAD2"])
+
+    def test_a_definition_or_a_comment_is_no_call(self):
+        root = self.tree({"a.sh": "fuDEAD () { :; }\n# fuDEAD is called nowhere\n  # fuDEAD\n"})
+        self.assertEqual(uncalled(root), ["fuDEAD"])
+
+    def test_a_call_inside_its_own_definition_line_counts(self):
+        root = self.tree({"a.sh": "fuSELF () { fuSELF; }\n"})
+        self.assertEqual(uncalled(root), [])
+
+    def test_a_name_inside_a_longer_word_is_no_call(self):
+        root = self.tree({"a.sh": "fuDEAD () { :; }\nmyfuDEAD=1\n"})
+        self.assertEqual(uncalled(root), ["fuDEAD"])
+
+    def test_a_call_in_a_file_the_retired_list_excepts_does_not_count(self):
+        files = {"a.sh": "fuGONE () { :; }\n", "CHANGELOG.md": "- removed fuGONE\n"}
+        self.assertEqual(uncalled(self.tree(files)), [])
+        self.assertEqual(uncalled(self.tree(files, excepted=["CHANGELOG.md"])), ["fuGONE"])
+
+    def test_a_definition_in_an_excepted_file_still_counts(self):
+        root = self.tree({"old.sh": "fuOLD () { :; }\n"}, excepted=["old.sh"])
+        self.assertEqual(defined(root), {"fuOLD": ("old.sh", 1)})
+        self.assertEqual(uncalled(root), ["fuOLD"])
 
 
 class DeadCodeTest(unittest.TestCase):

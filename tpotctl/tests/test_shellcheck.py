@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from typing import Dict, List
 
@@ -45,11 +46,10 @@ def first_line(path: str) -> str:
 
 
 def scripts(root: str) -> List[str]:
-    out = subprocess.run(["git", "-C", root, "ls-files", "-z"], check=True, capture_output=True, timeout=60).stdout
     found = []
-    for name in out.decode("utf-8", "surrogateescape").split("\0"):
+    for name in retired.tracked(root):
         path = os.path.join(root, name)
-        if not name or os.path.islink(path) or not os.path.isfile(path):
+        if os.path.islink(path) or not os.path.isfile(path):
             continue
         if name.endswith(".sh") or interpreter(first_line(path)) in SHELLS:
             found.append(name)
@@ -84,8 +84,19 @@ class ScriptsTest(unittest.TestCase):
     def test_scripts_without_suffix_and_no_links(self):
         names = scripts(REPO)
         self.assertIn("installer/install/auto-updates/tpot-auto-updates", names)
-        self.assertNotIn("tpotctl/nginx_passwd.py", names)
         self.assertIn("update.sh", names)
+
+    def test_a_tracked_link_to_a_script_is_left_out(self):
+        root = tempfile.mkdtemp(prefix="tpot-shellcheck-")
+        self.addCleanup(shutil.rmtree, root, True)
+        for name, text in (("a.sh", "echo a\n"), ("tool", "#!/usr/bin/env bash\necho b\n"), ("notes.txt", "c\n")):
+            with open(os.path.join(root, name), "w", encoding="utf-8") as handle:
+                handle.write(text)
+        os.symlink("a.sh", os.path.join(root, "link.sh"))
+        os.symlink("tool", os.path.join(root, "link-tool"))
+        subprocess.run(["git", "init", "-q", root], check=True, timeout=30)
+        subprocess.run(["git", "-C", root, "add", "--", "."], check=True, timeout=30)
+        self.assertEqual(scripts(root), ["a.sh", "tool"])
 
 
 @unittest.skipUnless(shutil.which("shellcheck"), "needs shellcheck")
