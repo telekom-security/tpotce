@@ -1816,7 +1816,8 @@ class HelpersTest(unittest.TestCase):
         self.assertTrue(result.stdout.endswith("rc=130\n"), result.stdout + result.stderr)
         self.assertIn("! Stopped: Pulling the images", result.stdout)
         self.assertNotIn("✓", result.stdout)
-        # everything the step started is gone (a zombie is reaped soon)
+        # everything the step started is gone (a zombie is reaped soon, or never in a container
+        # without an init: it counts as gone)
         for name in ("inner", "sleep"):
             pid = int(read(os.path.join(home, name)))
             deadline = time.time() + 10
@@ -1824,6 +1825,13 @@ class HelpersTest(unittest.TestCase):
                 try:
                     os.kill(pid, 0)
                 except ProcessLookupError:
+                    break
+                try:
+                    with open(f"/proc/{pid}/stat", encoding="utf-8") as handle:
+                        line = handle.read()
+                except OSError:
+                    line = ""
+                if line[line.rfind(")") + 2:].split()[:1] == ["Z"]:
                     break
                 time.sleep(0.1)
             else:
