@@ -124,6 +124,8 @@ class PrepareTest(SensorHome):
             stream.write("TPOT_VERSION=24.04.0\nTPOT_REPO=ghcr.io/telekom-security\nTPOT_DATA_PATH=./data\n")
         self.stub("sudo", '#!/bin/sh\n[ "$1" != -n ] || shift\n'
                   '[ "$1" != -v ] || exit 0\nexec "$@"\n')
+        # the updater's platform check asks for the machine (uname -m), not only the system
+        self.stub("uname", '#!/bin/sh\n[ "$1" != -m ] || { echo x86_64; exit 0; }\necho Linux\n')
         self.stub("docker", '#!/bin/sh\n[ "$1" != info ] || echo "$HOME"\nexit 0\n')
         self.stub("curl", "#!/bin/sh\nexit 7\n")
         self.stub("wget", "#!/bin/sh\nexit 7\n")
