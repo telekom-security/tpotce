@@ -1,11 +1,11 @@
-"""The version number of a release: the file `version` is the one source.
+"""The release number: the file `version` is the one source.
 
 Scripts and the T-Pot Manager read that file (or TPOT_VERSION of the `.env` of an
 installed T-Pot). A few places cannot read it, because they are static files or
 defaults of other tools; they are listed in PLACES and this module keeps them in step:
 
-    python3 -m tpotctl.release check                    every place has the number of `version`
-    python3 -m tpotctl.release set-version X.Y.Z        writes `version` and every place (all or none)
+    python3 -m tpotctl.release check                    each place follows its source number
+    python3 -m tpotctl.release set-version YY.MM        writes `version` and its places (all or none)
 
 Places that name the version on purpose and must not follow a release are listed in
 EXCLUDED, each with its reason; the tests (`tpotctl/tests/test_release.py`) turn red on a
@@ -29,8 +29,15 @@ ROOT = Path(__file__).resolve().parent.parent
 # the number a place carries: digits first, then word characters, dashes and inner dots
 # (a dot that ends a sentence is not part of it)
 V = r"([0-9][\w-]*(?:\.[\w-]+)*)"
-RELEASE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+MONTH_RELEASE = r"[0-9]{2}\.(0[1-9]|1[0-2])"
+RELEASE = re.compile("^" + MONTH_RELEASE + "$")
 IMAGE = r"(?:dtagdevsec|ghcr\.io/telekom-security)/[\w.-]+:" + V
+IMAGE_VERSION = "24.04.2"
+MONTH_SCRIPTS: Tuple[str, ...] = ()
+
+
+def is_month_release(text: str) -> bool:
+    return isinstance(text, str) and RELEASE.fullmatch(text) is not None
 
 
 class ReleaseError(Exception):
@@ -59,6 +66,7 @@ class Place(NamedTuple):
     pattern: str
     what: str
     skip: Tuple[str, ...] = ()
+    follows: str = "version"
 
 
 class Exclusion(NamedTuple):
@@ -80,29 +88,36 @@ SMOKE_HELP = tuple(f"docker/_tests/tests/{name}.sh" for name in
                    ("hellpot", "heralding", "honeytrap", "log4pot", "miniprint"))
 
 PLACES = (
-    Place(("env.example",), r"^TPOT_VERSION=" + V + r"\s*$", "TPOT_VERSION of the defaults (image tag)"),
-    Place(("docker/_builder/.env",), r"^TPOT_VERSION=" + V + r"\s*$", "the tag the builder builds and pushes"),
+    Place(("env.example",), r"^TPOT_VERSION=" + V + r"\s*$", "TPOT_VERSION of the defaults (image tag)",
+          follows="image"),
+    Place(("docker/_builder/.env",), r"^TPOT_VERSION=" + V + r"\s*$", "the tag the builder builds and pushes",
+          follows="image"),
     Place(("docker/*/docker-compose.yml", "docker/*/*/docker-compose.yml"),
           r'^\s*image:\s*"?' + IMAGE + r'"?\s*$', "image tags of the standalone compose file of each service",
           skip=("docker/_builder/docker-compose.yml",           # takes ${TPOT_VERSION} of docker/_builder/.env
-                "docker/deprecated/*/docker-compose.yml")),     # see EXCLUDED
-    Place(("CITATION.cff",), r"^title: T-Pot " + V + r"\s*$", "CITATION.cff title"),
+                "docker/deprecated/*/docker-compose.yml"),      # see EXCLUDED
+          follows="image"),
+    Place(("CITATION.cff",), r"^title: T-Pot " + V + r"\s*$", "CITATION.cff title", follows="image"),
     Place(("CITATION.cff",), r"^\s*https://github\.com/telekom-security/tpotce/releases/tag/" + V + r"\s*$",
-          "CITATION.cff release URL"),
-    Place(("CITATION.cff",), r"^\s*description: T-Pot Release " + V + r"\s*$", "CITATION.cff release description"),
-    Place(("CITATION.cff",), r"^version: " + V + r"\s*$", "CITATION.cff version (date-released is set by hand)"),
+          "CITATION.cff release URL", follows="image"),
+    Place(("CITATION.cff",), r"^\s*description: T-Pot Release " + V + r"\s*$",
+          "CITATION.cff release description", follows="image"),
+    Place(("CITATION.cff",), r"^version: " + V + r"\s*$",
+          "CITATION.cff version (date-released is set by hand)", follows="image"),
     Place(("docker/nginx/dist/html/index.html",), r'<span class="version">' + V + r"</span>",
           "the version on the landing page (static HTML)"),
-    Place(("docker/p0f/dist/run.sh",), r"dtagdevsec/p0f:" + V, "the offline example in the header of run.sh"),
+    Place(("docker/p0f/dist/run.sh",), r"dtagdevsec/p0f:" + V, "the offline example in the header of run.sh",
+          follows="image"),
     Place(("docker/p0f/tools/build_os_confidence.py",), r'default="dtagdevsec/p0f:' + V + r'"',
-          "the default image of the p0f confidence builder"),
+          "the default image of the p0f confidence builder", follows="image"),
     Place(("docker/_tests/tests/*.sh",), r'^DEFAULT_\w*IMAGE="' + IMAGE + r'"\s*$',
           "the image a smoke test checks by default (it does not read the compose file)",
           skip=("docker/_tests/tests/sensor_heartbeat.sh",   # reads Dockerfile/compose image versions
                 "docker/_tests/tests/sensor_parity.sh",      # reads Dockerfile/compose image versions
                 "docker/_tests/tests/logstash_es.sh",        # reads Dockerfile/compose image versions
-                "docker/_tests/tests/sensor_dashboard.sh")), # reads Dockerfile image versions
-    Place(SMOKE_HELP, r"Defaults to " + IMAGE, "the default image in the help of a smoke test"),
+                "docker/_tests/tests/sensor_dashboard.sh"),  # reads Dockerfile image versions
+          follows="image"),
+    Place(SMOKE_HELP, r"Defaults to " + IMAGE, "the default image in the help of a smoke test", follows="image"),
 )
 
 # Logic that carries the version but has to read it instead (none left since stage 8e:
@@ -114,8 +129,10 @@ PENDING_READERS = ()
 
 EXCLUDED = (
     Exclusion(("version",), None, "the source itself"),
+    Exclusion(("tpotctl/release.py",), r"^(?:IMAGE_VERSION = |.*release number YY\.MM \(e\.g\. 26\.12\).*)",
+              "the image version until TP 2 drops TPOT_VERSION"),
     Exclusion(("CHANGELOG.md",), None, "release notes name the release they describe"),
-    Exclusion(("README.md", "docker/_tests/README.md", "docker/p0f/README.md"), None,
+    Exclusion(("README.md", "CLAUDE.md", "docker/_tests/README.md", "docker/p0f/README.md"), None,
               "documentation examples, the docs are reviewed by hand for a release"),
     Exclusion(("SECURITY.md",), None, "the support policy (which releases get fixes) is decided at the release"),
     Exclusion(("update.sh",), r"^\s*#", "comments of update.sh are migration history (\"until ...\", Beelzebub note)"),
@@ -123,6 +140,8 @@ EXCLUDED = (
     Exclusion(("tpotctl/tests/**/*", "compose/tests/**/*", "docker/tpotinit/tests/**/*"), None,
               "test data, fixed so the tests do not change with a release"),
     Exclusion(("docker/**/*.ndjson",), None, "Kibana saved objects carry their own version fields"),
+    Exclusion(("docker/tpotinit/dist/etc/objects/kibana_export.ndjson",), r'_at":"[^"]*26\.12',
+              "milliseconds of a saved object's timestamp"),
     Exclusion(("docker/cowrie/tests/test_packages.py",), r"ubuntu\d+(\.\d+)*\.24\.04\.\d", "Ubuntu package versions of noble"),
     Exclusion(("tpotctl/sensors.py",), r"^SHIPPER_SINCE = ", "first release with Fluent Bit on SENSORs"),
 )
@@ -209,37 +228,46 @@ def _scan(root, places, optional=False, read=None):
     return found, problems
 
 
-def check(root=ROOT, places=PLACES, pending=PENDING_READERS, version=None) -> List[str]:
-    """Every place against the file `version`; the list of problems, empty when all agree."""
+def check(root=ROOT, places=None, pending=None, version=None, image=IMAGE_VERSION) -> List[str]:
+    """Every place against its release or image version; empty when all agree."""
     root = Path(root)
+    places = PLACES if places is None else places
+    pending = PENDING_READERS if pending is None else pending
     version = version or read_version(root)
     problems, read = [], {}
     for group, optional in ((places, False), (pending, True)):
-        found, missing = _scan(root, group, optional, read)
+        _found, missing = _scan(root, group, optional, read)
         problems += missing
-        problems += [f"{hit.path}:{hit.line}: found {hit.value}, expected {version}"
-                     for got in found.values() for hit in got if hit.value != version]
+        for place in group:
+            expected = image if place.follows == "image" else version
+            for rel in files_of(place, root):
+                problems += [f"{hit.path}:{hit.line}: found {hit.value}, expected {expected}"
+                             for hit in hits(place, root, rel, read[rel].lines)
+                             if hit.value != expected]
     return problems
 
 
-def set_version(root, new, places=PLACES, pending=PENDING_READERS) -> List[str]:
-    """Writes `new` into `version` and every place, in place (mode, owner and line endings stay).
+def set_version(root, new, places=None, pending=None) -> List[str]:
+    """Writes `new` into `version` and its places, in place (mode, owner and line endings stay).
 
     All or nothing: every file is read once, every target is opened for writing before the
     first write, and a write that fails puts back the files already written and the one
-    that failed. Refuses (ReleaseError, nothing written) a number that is not X.Y.Z, a place
+    that failed. Refuses (ReleaseError, nothing written) a number that is not YY.MM, a place
     that has no line any more, a target it cannot open and one that was replaced or changed
     after it was read. A failed write raises ReleaseError with `failed`, `restored` and
     `unrestored` (see there). Returns the files it changed."""
     root = Path(root)
-    if not isinstance(new, str) or not RELEASE.fullmatch(new):
-        raise ReleaseError(f"{new!r} is not a release number X.Y.Z (digits, e.g. 24.04.3)")
+    places = PLACES if places is None else places
+    pending = PENDING_READERS if pending is None else pending
+    if not is_month_release(new):
+        raise ReleaseError(f"{new!r} is not a release number YY.MM (e.g. 26.12)")
     read = {}
     found, problems = _scan(root, places, read=read)
     if problems:
         raise ReleaseError("places without the version, nothing written:\n  " + "\n  ".join(problems))
-    for rel, got in _scan(root, pending, optional=True, read=read)[0].items():
-        found.setdefault(rel, []).extend(got)
+    _scan(root, pending, optional=True, read=read)
+    version_places = tuple(place for place in places if place.follows == "version")
+    found = _scan(root, version_places + tuple(pending), optional=True, read=read)[0]
 
     writes = {}     # {path: (read, new bytes)}, in the order of writing (`version` last)
     for rel, got in sorted(found.items()):
@@ -392,21 +420,23 @@ def _covered(root, version, groups):
     return covered
 
 
-def unlisted(root=ROOT, version=None) -> List[str]:
-    """`git grep` of the version minus places, pending readers and exclusions: a new hard
-    coded number, `path:line: text`. Needs a git checkout (tracked files only)."""
+def unlisted(root=ROOT, version=None, image=IMAGE_VERSION) -> List[str]:
+    """`git grep` of both version numbers minus places and exclusions: `path:line: text`.
+
+    Needs a git checkout (tracked files only)."""
     root = Path(root)
     version = version or read_version(root)
-    done = subprocess.run(["git", "-C", str(root), "grep", "-I", "-l", "-F", "-e", version,
-                           "--", ".", ":(exclude).env"],
-                          capture_output=True, text=True, timeout=60)
-    if done.returncode not in (0, 1):
-        raise ReleaseError("git grep failed: " + done.stderr.strip())
-    covered = _covered(root, version, (PLACES, PENDING_READERS))
     excluded = _excluded(root)
     out = []
-    for rel in sorted(filter(None, done.stdout.splitlines())):
-        out += _uncovered(root, rel, _lines(root, rel), version, covered, excluded)
+    for literal in dict.fromkeys((version, image)):
+        done = subprocess.run(["git", "-C", str(root), "grep", "-I", "-l", "-F", "-e", literal,
+                               "--", ".", ":(exclude).env"],
+                              capture_output=True, text=True, timeout=60)
+        if done.returncode not in (0, 1):
+            raise ReleaseError("git grep failed: " + done.stderr.strip())
+        covered = _covered(root, literal, (PLACES, PENDING_READERS))
+        for rel in sorted(filter(None, done.stdout.splitlines())):
+            out += _uncovered(root, rel, _lines(root, rel), literal, covered, excluded)
     return out
 
 
@@ -440,13 +470,13 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv=None) -> int:
     parser = _Parser(prog="python3 -m tpotctl.release",
-                     description="The version of a release: `version` is the source, the other places follow it.")
+                     description="The release number: `version` is the source; image places follow IMAGE_VERSION.")
     sub = parser.add_subparsers(dest="command", metavar="command")
     sub.required = True
-    one = sub.add_parser("check", help="every place has the version of the file `version` (exit 1 if not)")
+    one = sub.add_parser("check", help="every place follows `version` or IMAGE_VERSION (exit 1 if not)")
     one.add_argument("--root", default=str(ROOT), help="the checkout (default: this one)")
-    two = sub.add_parser("set-version", help="write X.Y.Z into `version` and every place")
-    two.add_argument("version", help="the new release number, X.Y.Z")
+    two = sub.add_parser("set-version", help="write YY.MM into `version` and its places")
+    two.add_argument("version", help="the new release number, YY.MM")
     two.add_argument("--root", default=str(ROOT), help="the checkout (default: this one)")
     # the unit that tells an installed T-Pot, for the tests (they never read the host's)
     args = parser.parse_args(argv)
@@ -459,7 +489,10 @@ def main(argv=None) -> int:
                 print(f"version {version}: {len(problems)} place(s) do not agree:")
                 for problem in problems:
                     print("  " + problem)
-                print("set them with: python3 -m tpotctl.release set-version " + version)
+                if any(f"expected {version}" in problem for problem in problems):
+                    print("set version places with: python3 -m tpotctl.release set-version " + version)
+                if any(f"expected {IMAGE_VERSION}" in problem for problem in problems):
+                    print("image places follow IMAGE_VERSION in tpotctl/release.py")
                 return 1
             print(f"version {version}: every place agrees")
             return 0
