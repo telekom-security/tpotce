@@ -415,6 +415,7 @@ function fuDATA_PATH () {
 	local myPATH=""
 	myPATH=$(fuENV_VALUE "${myTPOTDIR}/.env" TPOT_DATA_PATH)
 	[ -z "${myPATH}" ] && myPATH="./data"
+	# shellcheck disable=SC2088 # the pattern of a ~ written in .env, which this case expands
 	case "${myPATH}" in
 	  /*) ;;
 	  "~"|"~/"*) myPATH="${HOME}${myPATH#\~}" ;;
