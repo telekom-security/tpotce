@@ -1818,6 +1818,7 @@ function fuDATA_PATH () {
 	local myPATH=""
 	myPATH=$(fuENV_VALUE "${myTPOTDIR}/.env" TPOT_DATA_PATH)
 	[ -z "${myPATH}" ] && myPATH="./data"
+	# shellcheck disable=SC2088 # the pattern of a ~ written in .env, which this case expands
 	case "${myPATH}" in
 	  /*) ;;
 	  "~"|"~/"*) myPATH="${HOME}${myPATH#\~}" ;;
@@ -1877,15 +1878,15 @@ function fuROLLBACK_CHECKOUT () {   # [$1 = archive]
 # After fuROLLBACK_CHECKOUT: the items of the summary that named the checkout and the .env of the new
 # release go, one item names what the host is on now, read anew from the checkout and .env.
 function fuDONE_ROLLED_BACK () {
-	local myITEM="" myKEEP=()
+	local myITEM="" myKEPT_ITEMS=()
 	for myITEM in ${myDONE[@]+"${myDONE[@]}"};
 	  do
 	    case "${myITEM}" in
 	      "ok:The checkout is on "*|"ok:Your configuration (.env) is back"*) ;;
-	      *) myKEEP+=("${myITEM}") ;;
+	      *) myKEPT_ITEMS+=("${myITEM}") ;;
 	    esac
 	  done
-	myDONE=(${myKEEP[@]+"${myKEEP[@]}"})
+	myDONE=(${myKEPT_ITEMS[@]+"${myKEPT_ITEMS[@]}"})
 	local myVERSION="" myTAG=""
 	myVERSION=$(cat "$HOME/tpotce/version" 2>/dev/null | tr -d "[:space:]")
 	myTAG=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_VERSION)
@@ -1982,6 +1983,7 @@ function fuROLLBACK_OLD_TGZ () {   # $1 = tgz, $2 = commit
 	  do
 	    if [ ! -f "$HOME/tpotce/${myFILE}" ] || [ -L "$HOME/tpotce/${myFILE}" ];
 	      then
+	        # shellcheck disable=SC2088 # the path as text for the person
 	        fuUI_WARN "~/tpotce/${myFILE} is no regular file, the checkout stays on this release."
 	        return 1
 	    fi
@@ -1993,6 +1995,7 @@ function fuROLLBACK_OLD_TGZ () {   # $1 = tgz, $2 = commit
 	    myMODES[${myI}]=$(stat -c %a -- "$HOME/tpotce/${myFILE}" 2>/dev/null || stat -f %Lp -- "$HOME/tpotce/${myFILE}" 2>/dev/null)
 	    if ! [[ "${myMODES[${myI}]}" =~ ^[0-7]{3,4}$ ]] || ! cp -- "$HOME/tpotce/${myFILE}" "${myKEEP}/${myFILE}" 2>/dev/null;
 	      then
+	        # shellcheck disable=SC2088 # the path as text for the person
 	        fuUI_WARN "~/tpotce/${myFILE} could not be kept aside, the checkout stays on this release."
 	        return 1
 	    fi
@@ -2023,6 +2026,7 @@ function fuROLLBACK_OLD_TGZ () {   # $1 = tgz, $2 = commit
 	[ "${myRC}" -eq 0 ] || fuUI_ERROR "The checkout could not be put back to $2."
 	for myFILE in "${myFAILED[@]}";
 	  do
+	    # shellcheck disable=SC2088 # the path as text for the person
 	    fuUI_ERROR "~/tpotce/${myFILE} could not be written back."
 	  done
 	if myRESCUE=$(mktemp -d "$HOME/tpot_rollback.XXXXXX") \
@@ -2229,7 +2233,7 @@ function fuARCHIVE_ENV () {   # $1 = archive, $2 = key
 # configuration from the archive it hands over.
 function fuOLD_UPDATER_CONFIG () {
 	local myOLD="" myVER="" myCHECKOUT="" myFILE="" myMEMBER="" myENV="" myUNDO="" myBACK="" myKEPT=""
-	local myTAKE=() myWRITTEN=() myAGAIN=() myLEFT=()
+	local myTAKE=() myWRITTEN=() myAGAIN=() myNOT_UNDONE=()
 	local myGIT=(git -C "$HOME/tpotce")
 	[ -z "${myPREPARED}" ] || return 0
 	myOLD=$(fuOLD_UPDATER_NEWEST) || return 0
@@ -2304,13 +2308,13 @@ function fuOLD_UPDATER_CONFIG () {
 	              then
 	                [ "${myUNDO}" == "${myFILE}" ] || myAGAIN+=("${myUNDO}")
 	              else
-	                myLEFT+=("${myUNDO}")
+	                myNOT_UNDONE+=("${myUNDO}")
 	            fi
 	          done
 	        myMEMBER=$(fuARCHIVE_MEMBER "${myOLD}" "${myFILE}")
 	        fuUI_ERROR "Could not put ${myFILE} back from ${myOLD}, the earlier updater had reset it."
 	        [ "${#myAGAIN[@]}" -eq 0 ] || fuUI_HINT "${myAGAIN[*]} is the one of the checkout again."
-	        for myUNDO in ${myLEFT[@]+"${myLEFT[@]}"};
+	        for myUNDO in ${myNOT_UNDONE[@]+"${myNOT_UNDONE[@]}"};
 	          do
 	            fuUI_HINT "${myUNDO} could not be put back to the one of the checkout: git -C ~/tpotce checkout HEAD -- ${myUNDO}"
 	            fuDID fail "${myUNDO} could not be put back to the one of the checkout: git -C ~/tpotce checkout HEAD -- ${myUNDO}"
