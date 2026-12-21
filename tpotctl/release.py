@@ -83,8 +83,7 @@ PLACES = (
     Place(("docker/*/docker-compose.yml", "docker/*/*/docker-compose.yml"),
           r'^\s*image:\s*"?' + IMAGE + r'"?\s*$', "image tags of the standalone compose file of each service",
           skip=("docker/_builder/docker-compose.yml",           # takes ${TPOT_VERSION} of docker/_builder/.env
-                "docker/deprecated/*/docker-compose.yml",       # see EXCLUDED
-                "docker/tpotinit/macvlan/docker-compose.yml")),  # a macvlan example with the upstream nginx
+                "docker/deprecated/*/docker-compose.yml")),     # see EXCLUDED
     Place(("CITATION.cff",), r"^title: T-Pot " + V + r"\s*$", "CITATION.cff title"),
     Place(("CITATION.cff",), r"^\s*https://github\.com/telekom-security/tpotce/releases/tag/" + V + r"\s*$",
           "CITATION.cff release URL"),

@@ -109,7 +109,7 @@
       "kind": "path",
       "pattern": "^docker/tpotinit/dist/bin/deprecated/|^docker/tpotinit/macvlan/|^tpotctl/tests/test_legacy_helpers\\.py$",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so the deprecated helper scripts and the macvlan example kept for 24.04 hosts go; the tpot sub-commands do their work",
       "except": []
     },

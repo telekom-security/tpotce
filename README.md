@@ -1369,11 +1369,6 @@ ZIP with `zip -X kibana_export.ndjson.zip kibana_export.ndjson` in that director
 then regenerate/check the Kibana hash manifest. The Cisco-ASA integration test
 checks that the ZIP contains exactly the shipped NDJSON.
 
-Historical helpers in `docker/tpotinit/dist/bin/deprecated/` remain shipped for
-legacy reference; they are not the supported Manager or wrapper commands.
-`docker/tpotinit/macvlan/docker-compose.yml` is likewise a historical example,
-not a maintained edition. Use the current Manager commands and customizer instead.
-
 The JSON log overlays of Elasticpot and IPPHoney preserve their upstream event
 format while writing each complete record in append mode. This allows the check's
 GeoIP fixtures to be appended without later honeypot writes overwriting them.
