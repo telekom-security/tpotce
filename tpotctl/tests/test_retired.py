@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -93,6 +94,81 @@ class RetiredTest(unittest.TestCase):
         repo = self.repo({"a.sh": "x\n"})
         self.write(repo, "new.sh", "fuOLD_X\n")
         self.assertEqual(self.found(repo, kind="function", pattern="fuOLD_X"), [])
+
+    def test_a_name_right_after_an_escape_is_found(self):
+        repo = self.repo({"a.sh": 'echo "a\\nfuOLD_X"\necho "\\tfuOLD_X"\necho "\\rfuOLD_X"\nnfuOLD_X\n'})
+        self.assertEqual(self.found(repo, kind="function", pattern="fuOLD_X"), [("a.sh", 1), ("a.sh", 2), ("a.sh", 3)])
+
+    def test_a_fifo_is_skipped_without_opening_it(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("needs os.mkfifo (POSIX)")
+        repo = self.repo({"pipe": "x\n", "ok.sh": "fuOLD_X\n"})
+        os.unlink(os.path.join(repo, "pipe"))
+        os.mkfifo(os.path.join(repo, "pipe"))
+        result = []
+        worker = threading.Thread(target=lambda: result.append(self.found(repo, kind="function", pattern="fuOLD_X")),
+                                  daemon=True)
+        worker.start()
+        worker.join(10)
+        if worker.is_alive():
+            # a writer end releases the blocked open, so the thread ends
+            os.close(os.open(os.path.join(repo, "pipe"), os.O_WRONLY | os.O_NONBLOCK))
+            self.fail("the scan opened the FIFO and blocked")
+        self.assertEqual(result, [[("ok.sh", 1)]])
+
+    def test_a_non_utf8_path_is_printed_without_surrogates(self):
+        name = b"caf\xe9.sh"
+        repo = self.repo({})
+        try:
+            with open(os.path.join(os.fsencode(repo), name), "wb") as handle:
+                handle.write(b"fuOLD_X\n")
+        except OSError as error:
+            self.skipTest("the file system refuses a non-UTF-8 name: %s" % error)
+        subprocess.run([b"git", b"-C", os.fsencode(repo), b"add", b"--", name], check=True, timeout=30)
+        path = os.path.join(self.folder(), "retired.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"except": [], "entries": [dict(VALID, id="gone", kind="function", pattern="fuOLD_X")]}, handle)
+        out = io.StringIO()
+        with mock.patch.object(retired, "ROOT", repo), mock.patch.object(retired, "RETIRED", path), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(retired.main([]), 1)
+        self.assertEqual(out.getvalue(), "caf\\xe9.sh:1: gone\n")
+
+    def test_main_prints_a_surrogate_path_escaped(self):
+        # what git ls-files gives for a non-UTF-8 name, on every file system
+        out = io.StringIO()
+        with mock.patch.object(retired, "violations", return_value=[retired.Violation("caf\udce9.sh", 1, "gone")]), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(retired.main([]), 1)
+        self.assertEqual(out.getvalue(), "caf\\xe9.sh:1: gone\n")
+
+    def test_main_reports_an_unreadable_file_in_one_line(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads a file of mode 000")
+        repo = self.repo({"a.sh": "fuOLD_X\n"})
+        os.chmod(os.path.join(repo, "a.sh"), 0)
+        self.addCleanup(os.chmod, os.path.join(repo, "a.sh"), 0o644)
+        path = os.path.join(self.folder(), "retired.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"except": [], "entries": [dict(VALID, id="gone", kind="function", pattern="fuOLD_X")]}, handle)
+        err = io.StringIO()
+        with mock.patch.object(retired, "ROOT", repo), mock.patch.object(retired, "RETIRED", path), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(retired.main([]), 2)
+        self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+        self.assertTrue(err.getvalue().startswith("python3 -m tpotctl.retired: "), err.getvalue())
+
+    def test_an_empty_tp_lists_open_entries_and_does_not_scan(self):
+        with mock.patch.object(retired, "violations", side_effect=AssertionError("scanned")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(retired.main(["--tp", ""]), 0)
+
+    def test_load_refuses_unknown_top_level_keys(self):
+        path = os.path.join(self.folder(), "retired.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"except": [], "entries": [VALID], "exceptions": []}, handle)
+        with self.assertRaisesRegex(ValueError, "unknown keys exceptions"):
+            retired.load(path)
 
     def test_load_refuses(self):
         for broken in ({"kind": "file"}, {"state": "gone"}, {"pattern": "("}, {"why": ""}, {"tp": ""}, "duplicate id",

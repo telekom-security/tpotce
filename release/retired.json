@@ -11,7 +11,7 @@
       "pattern": "fuUI_STYLE",
       "tp": "1A",
       "state": "done",
-      "why": "no update path from 24.04.1, so the style helper only its scripts used goes with them",
+      "why": "no update path from 24.04.1, so the style helper that only the scripts of that path used goes with them",
       "except": []
     },
     {

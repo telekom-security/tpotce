@@ -18,6 +18,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from typing import List, NamedTuple, Optional, Tuple
@@ -65,14 +66,16 @@ def _globs(value, where: str) -> Tuple[str, ...]:
     return tuple(_text(glob, where) for glob in value)
 
 
-def regex(entry: Entry) -> "re.Pattern[str]":
-    # MULTILINE: a match in a line is then also one in the whole text, which is searched first
+def _regex(entry: Entry) -> "re.Pattern[str]":
+    # MULTILINE: a match in a line is then also one in the whole text, which is searched first;
+    # an escape \n, \t or \r of a string ends a name too ("a\nfuOLD" names fuOLD)
     if entry.kind in ("function", "key"):
-        return re.compile("(?<!%s)(?:%s)(?!%s)" % (NAME, entry.pattern, NAME), re.MULTILINE)
+        return re.compile(r"(?:(?<!%s)|(?<=\\[ntr]))(?:%s)(?!%s)" % (NAME, entry.pattern, NAME), re.MULTILINE)
     return re.compile(entry.pattern, re.MULTILINE)
 
 
 FIELDS = ("id", "kind", "pattern", "tp", "state", "why")
+TOP = ("except", "entries")
 
 
 def load(path: str = RETIRED) -> Retired:
@@ -83,6 +86,9 @@ def load(path: str = RETIRED) -> Retired:
             raise ValueError("%s: %s" % (path, error)) from None
     if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
         raise ValueError("%s: needs an object with a list `entries`" % path)
+    unknown = sorted(set(data) - set(TOP))
+    if unknown:
+        raise ValueError("%s: unknown keys %s" % (path, ", ".join(unknown)))
     entries, seen = [], set()
     for number, raw in enumerate(data["entries"]):
         if not isinstance(raw, dict):
@@ -102,7 +108,7 @@ def load(path: str = RETIRED) -> Retired:
             raise ValueError("%s: state %r is none of %s" % (where, entry.state, ", ".join(STATES)))
         try:
             re.compile(entry.pattern)   # on its own: `a)|(?:b` only balances inside the name boundaries
-            regex(entry)
+            _regex(entry)
         except re.error as error:
             raise ValueError("%s: pattern %r: %s" % (where, entry.pattern, error)) from None
         entries.append(entry)
@@ -113,11 +119,28 @@ def _excepted(path: str, globs) -> bool:
     return any(fnmatch.fnmatchcase(path, glob) for glob in globs)
 
 
+def tracked(root: str, *pathspecs: str) -> List[str]:
+    """The tracked files of the checkout root (`git ls-files -z`), relative paths; a name that is no
+    UTF-8 keeps its bytes as surrogates. CalledProcessError (with git's stderr) if git fails."""
+    out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--", *pathspecs], check=True, timeout=60,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+    return [name for name in out.decode("utf-8", "surrogateescape").split("\0") if name]
+
+
+def printable(path: str) -> str:
+    """A path of tracked() for a terminal: the bytes of a non-UTF-8 name as \\xNN."""
+    return path.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
 def _read(root: str, path: str) -> Optional[str]:
     full = os.path.join(root, path)
-    # a link is git's own entry, its tracked target is read under its own path;
-    # a folder is a submodule, a missing file one deleted but not yet committed
-    if os.path.islink(full) or os.path.isdir(full) or not os.path.lexists(full):
+    # only a regular file is read: a link is git's own entry, its tracked target is read under its
+    # own path; a folder is a submodule, a missing file one deleted but not yet committed; a FIFO,
+    # socket or device would block or never end
+    try:
+        if not stat.S_ISREG(os.lstat(full).st_mode):
+            return None
+    except (FileNotFoundError, NotADirectoryError):
         return None
     with open(full, "rb") as handle:
         data = handle.read()
@@ -130,11 +153,9 @@ def _read(root: str, path: str) -> Optional[str]:
 
 
 def violations(root: str, retired: Retired) -> List[Violation]:
-    files = subprocess.run(["git", "-C", root, "ls-files", "-z"], check=True, timeout=60,
-                           stdout=subprocess.PIPE).stdout.decode("utf-8", "surrogateescape").split("\0")
-    rules = [(entry, regex(entry)) for entry in retired.entries if entry.state == "done"]
+    rules = [(entry, _regex(entry)) for entry in retired.entries if entry.state == "done"]
     found = []
-    for path in filter(None, files):
+    for path in tracked(root):
         if _excepted(path, retired.exceptions):
             continue
         active = [(entry, rx) for entry, rx in rules if not _excepted(path, entry.exceptions)]
@@ -166,16 +187,18 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         rules = load(RETIRED)
-        if args.open or args.tp:
+        if args.open or args.tp is not None:
             for entry in open_entries(rules, args.tp):
                 print("%s (tp %s): %s" % (entry.id, entry.tp, entry.pattern))
             return 0
         found = violations(ROOT, rules)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
-        print("%s: %s" % (parser.prog, error), file=sys.stderr)
+        why = getattr(error, "stderr", None)
+        why = why.decode("utf-8", "replace").strip().splitlines()[-1:] if isinstance(why, bytes) else []
+        print("%s: %s" % (parser.prog, " ".join([str(error)] + why)), file=sys.stderr)
         return 2
     for violation in found:
-        print("%s:%d: %s" % violation)
+        print("%s:%d: %s" % (printable(violation.path), violation.line, violation.id))
     return 1 if found else 0
 
 
