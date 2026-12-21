@@ -18,7 +18,7 @@ fi
 # Fluent Bit sends the logs of a SENSOR; it never asks Listbot or touches /etc/listbot
 if [ "$TPOT_TYPE" == "SENSOR" ];
   then
-    echo "Logstash does not run on a SENSOR: Fluent Bit sends its logs, adapt docker-compose.yml (tpot customize or update.sh --adapt-compose)." >&2
+    echo "Logstash does not run on a SENSOR: Fluent Bit sends its logs, adapt docker-compose.yml (tpot customize)." >&2
     exit 1
 fi
 

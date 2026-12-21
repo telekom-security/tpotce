@@ -3618,7 +3618,7 @@ class SensorCertPlayTest(unittest.TestCase):
         self.assertIn("nottpot_legacy_sensor", condition)
         self.assertIn("This SENSOR still runs Logstash: the HIVE refuses its events until ",
                       e9["ansible.builtin.debug"]["msg"])
-        self.assertIn("uses fluentbit (tpot customize or update.sh --adapt-compose).",
+        self.assertIn("uses fluentbit (tpot customize).",
                       e9["ansible.builtin.debug"]["msg"])
 
         none = self.task("runs no fluentbit service")
@@ -4474,7 +4474,7 @@ class HiveAddressCliTest(unittest.TestCase):
                                      probes={"s1": [probe(**new), probe(hive_ip=self.NEW, **new)]})
         self.assertEqual(code, 1, text)
         self.assertEqual(seen.beats, 1)                             # only before: nothing to wait for
-        self.assertIn("~/tpotce/update.sh --adapt-compose", text)
+        self.assertIn("on the sensor run tpot customize", text)
         self.assertEqual(self.registry().get("s1").hive_address, self.NEW)
         self.assertNotIn("By hand", text)
 

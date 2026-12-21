@@ -1613,61 +1613,31 @@ class KibanaObjectsHintTest(Scripts):
         self.assertNotIn("Saved Objects > Import", text)
 
 
-# compose/customizer.py of the checkout for the tests of --adopt: every call goes into HOME/calls (with the
-# file it adopts in HOME/adopted_input), the report on stdout from HOME/adopt_report, the exit code from
-# HOME/adopt_rc (HOME/adopt_rc_dry for --dry-run, HOME/adopt_report_real for the report without it, the
-# --old-catalog it gets in HOME/old_catalog_input); without --dry-run and with 0 it writes -o with the text
-# of HOME/adopt_out
-ADOPT_STUB = textwrap.dedent('''\
-    # a stub of compose/customizer.py --adopt
-    import os, shutil, sys
-    home = os.environ["HOME"]
-    args = sys.argv[1:]
-    with open(os.path.join(home, "calls"), "a") as out:
-        out.write("customizer " + " ".join(args) + "\\n")
-    def read(name, default=""):
-        try:
-            with open(os.path.join(home, name)) as handle:
-                return handle.read()
-        except OSError:
-            return default
-    dry = "--dry-run" in args
-    shutil.copy(args[args.index("--adopt") + 1], os.path.join(home, "adopted_input"))
-    if "--old-catalog" in args:
-        shutil.copy(args[args.index("--old-catalog") + 1], os.path.join(home, "old_catalog_input"))
-    rc = int((read("adopt_rc_dry" if dry else "adopt_rc", "0") or "0").strip() or "0")
-    report = read("adopt_report", "kept-out: kibana: mem_limit 1g (the release has 2g)\\n")
-    sys.stdout.write(report if dry else read("adopt_report_real", report))
-    if rc == 0 and not dry:
-        with open(args[args.index("-o") + 1], "w") as out:
-            out.write(read("adopt_out", ADOPTED))
-    sys.exit(rc)
-''').replace("ADOPTED", repr("# T-Pot: CUSTOM\n# customizer: version=2 base=STANDARD\nservices: {}\n"))
+# what update.sh says about a compose file of your own: before the stop, and after the pull (the summary too)
+KEEP_HINT = "Your docker-compose.yml is no edition of T-Pot and no file of the customizer, the update keeps it as it is."
+KEPT = "docker-compose.yml is not a T-Pot or customizer file; it was kept as it is."
 
 
-class ComposeAdoptTest(Scripts):
-    """A compose file that is no edition: one of the customizer before v2 ('# T-Pot: CUSTOM EDITION') is
-    rebuilt with compose/customizer.py --adopt without a question; one of your own is adapted only after a
-    yes at a terminal (default: cancel) or with --adapt-compose, before the stop in the first pass, after
-    the pull (from the file of the archive) after a handover. A no stops the update: before the stop
-    nothing changed, after the handover the checkout goes back and T-Pot starts again."""
+class ComposeKeptTest(Scripts):
+    """A compose file that is no edition and no file of the customizer from v2 on is kept as it is: the
+    check before the stop names it, after the pull (or the handover) the file of the archive goes back and
+    the summary warns; no question, no stop."""
 
     V1 = "# T-Pot: CUSTOM EDITION\n# Generated on: 2025-03-01 12:00:00\nservices:\n  cowrie:\n    image: x\n"
     OWN = "services:\n  kibana:\n    image: mine\n    mem_limit: 1g\n"
     STANDARD = "# T-Pot: STANDARD\nservices:\n  tpotinit:\n    image: release\n"
-    ADOPTED = "# T-Pot: CUSTOM\n# customizer: version=2 base=STANDARD\nservices: {}\n"
 
     def setUp(self):
         super().setUp()
         os.makedirs(os.path.join(self.tpotce, "compose"))
-        self.write(os.path.join(self.tpotce, "compose", "customizer.py"), ADOPT_STUB)
         self.write(os.path.join(self.tpotce, "compose", "standard.yml"), self.STANDARD)
         self.write(os.path.join(self.tpotce, "compose", "sensor.yml"), "# T-Pot: SENSOR\nservices: {}\n")
         self.write(os.path.join(self.tpotce, "compose", "tpot_services.yml"), "services: {}\n")
         self.write(os.path.join(self.tpotce, ".env"), "TPOT_TYPE=HIVE\n")
-        # the venv of the T-Pot Manager: this Python (it has PyYAML)
+        # the venv of the T-Pot Manager: this Python
         self.python = os.path.join(self.home, "data", "tpotce", "venv", "bin", "python3")
-        self.venv_python()
+        self.write(self.python, f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+        os.chmod(self.python, 0o755)
         restore = os.path.join(self.tpotce, "restore.sh")
         self.write(restore, '#!/bin/sh\necho "restore.sh $*" >> "$HOME/calls"\n')
         os.chmod(restore, 0o755)
@@ -1684,16 +1654,9 @@ class ComposeAdoptTest(Scripts):
         subprocess.run(git + ["commit", "-q", "-m", "before"], check=True)
         self.before = subprocess.run(["git", "-C", self.tpotce, "rev-parse", "HEAD"], capture_output=True,
                                      universal_newlines=True, check=True).stdout.strip()
-        # the release has a catalogue of its own: --old-catalog is the one of the commit that ran
+        # the release changes the catalogue: the checkout moves on from the commit of the archive
         self.write(os.path.join(self.tpotce, "compose", "tpot_services.yml"), "services: {release: {}}\n")
         subprocess.run(git + ["commit", "-q", "-a", "-m", "release"], check=True)
-
-    def venv_python(self, yaml=True):
-        """The Python of the venv: this one, which says it has PyYAML (the stub of the customizer needs none);
-        yaml=False: one without PyYAML."""
-        probe = f'case "$*" in *"import yaml"*) exit {0 if yaml else 1} ;; esac\n'
-        self.write(self.python, f"#!/bin/sh\n{probe}exec {shlex.quote(sys.executable)} \"$@\"\n")
-        os.chmod(self.python, 0o755)
 
     def write(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1716,72 +1679,36 @@ class ComposeAdoptTest(Scripts):
     def summary(self, out):
         return [line for line in out.splitlines() if line.startswith("### [")]
 
-    # --- a file of the customizer before v2 ---------------------------------------------------------
+    # --- the check before the stop and the restore after the pull ------------------------------------
 
-    def test_v1_is_rebuilt_without_a_question(self):
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.V1)
-        archive = self.archive(self.V1)
-        self.write(os.path.join(self.home, "adopt_report"),
-                   "dropped: spiderfoot (removed in this release)\nport: cowrie:2222/tcp=22\n"
-                   "new: conpot_x (in this release, not in your file: compose/customizer.py --add conpot_x)\n"
-                   "kept-out: cowrie: environment COWRIE_X=1\n")
-        result = self.source_update(f'myRUNNING=1 myARCHIVE=""\nfuCHECK_EDITION\nmyARCHIVE="{archive}"\n'
-                                    'fuRESTORE_EDITION\necho "went on"\nexit 0\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertIn("went on", out)
-        self.assertNotIn("Choice", out)
-        self.assertNotIn("compose file of your own", out)
-        self.assertEqual(self.compose(), self.ADOPTED)
-        calls = [line for line in self.calls().splitlines() if line.startswith("customizer ")]
-        self.assertEqual(len(calls), 2, calls)
-        self.assertIn("--dry-run", calls[0])                                # before the stop: only a check
-        self.assertNotIn("--dry-run", calls[1])
-        self.assertIn("--report", calls[1])
-        self.assertIn("--tpot-type HIVE", calls[1])
-        self.assertIn("--old-catalog", calls[1])                            # the catalogue that ran
-        self.assertEqual(self.read(os.path.join(self.home, "adopted_input")), self.V1)
-        self.assertIn(f"tar xOf {archive} docker-compose.yml | diff - {self.tpotce}/docker-compose.yml", out)
-        self.assertIn("dropped: spiderfoot (removed in this release)", out)
-        self.assertIn("your host port, kept: cowrie:2222/tcp=22", out)
-        self.assertIn("compose/customizer.py --add conpot_x", out)
-        summary = self.summary(result.stdout)
-        self.assertIn("### [WARNING] - Not carried over from your docker-compose.yml: cowrie: environment "
-                      "COWRIE_X=1", summary)
-        # a service the release removed is no loss of yours: named, not in the summary
-        self.assertFalse([line for line in summary if "spiderfoot" in line], summary)
-        self.assertFalse([line for line in summary if "conpot_x" in line or "2222" in line], summary)
-
-    def test_v1_rebuild_failure_falls_back_to_own(self):
-        """--adopt ends with 3 (conflicts): the file counts as one of your own, it cannot be adapted either,
-        so the update stops before anything changed."""
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.V1)
-        for rc in ("3", "2"):
-            with self.subTest(rc=rc):
-                self.write(os.path.join(self.home, "adopt_rc_dry"), rc + "\n")
-                result = self.source_update('myRUNNING=1\nfuCHECK_EDITION\necho "went on"\n')
+    def test_an_own_compose_file_is_kept_with_a_warning(self):
+        """A docker-compose.yml that is no edition and no file of the customizer from v2 on (one of your own,
+        or one of the customizer before v2): the update keeps it byte for byte, warns once in the summary,
+        asks nothing and goes on."""
+        mine = "services:\n  mine:\n    image: busybox\n"
+        for compose in (mine, self.V1):
+            with self.subTest(compose=compose[:20]):
+                self.forget()
+                self.write(os.path.join(self.tpotce, "docker-compose.yml"), compose)
+                archive = self.archive(compose)
+                # the pull resets the tracked file to the edition of the release, the archive keeps yours
+                result = self.source_update(f'myRUNNING=1 myARCHIVE=""\nfuCHECK_EDITION\n'
+                                            'cp "$HOME/tpotce/compose/standard.yml" "$HOME/tpotce/docker-compose.yml"\n'
+                                            f'myARCHIVE="{archive}"\nfuRESTORE_EDITION\necho "went on"\n'
+                                            'printf "DONE %s\\n" "${myDONE[@]}"\nexit 0\n')
                 out = result.stdout + result.stderr
-                self.assertEqual(result.returncode, 1, out)
-                self.assertNotIn("went on", out)
-                self.assertIn(f"Your docker-compose.yml of the customizer before v2 is not rebuilt (compose/customizer.py "
-                              f"--adopt ended with {rc}), it counts as a compose file of your own.", out)
-                self.assertIn("is a compose file of your own", out)
-                self.assertIn(f"It cannot be adapted automatically: compose/customizer.py --adopt ended with {rc}",
-                              out)
-                self.assertEqual(self.compose(), self.V1)
-        # after the pull: the rebuild fails, the file counts as yours, without a terminal the update goes back
-        self.write(os.path.join(self.home, "adopt_rc_dry"), "0\n")
-        self.write(os.path.join(self.home, "adopt_rc"), "2\n")
-        archive = self.archive(self.V1)
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.STANDARD)
-        result = self.source_update(f'myRUNNING=1 mySTOPPED=1 myEDITION=UNKNOWN myARCHIVE="{archive}"\n'
-                                    'fuRESTORE_EDITION\necho "went on"\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, out)
-        self.assertIn("it counts as a compose file of your own", out)
-        self.assertIn(f"restore.sh -f {archive} -c", self.calls())
-
-    # --- a compose file of your own -----------------------------------------------------------------
+                self.assertEqual(result.returncode, 0, out)
+                self.assertIn("went on", out)
+                with open(os.path.join(self.tpotce, "docker-compose.yml"), "rb") as handle:
+                    self.assertEqual(handle.read(), compose.encode("utf-8"))
+                self.assertIn(KEEP_HINT, " ".join(out.split()))
+                self.assertIn(KEPT, out)
+                # one item of the summary, and the summary shows it as its warning
+                self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("DONE ")
+                                  and KEPT in line], [f"DONE warn:{KEPT}"])
+                self.assertIn(f"### [WARNING] - {KEPT}", self.summary(result.stdout))
+                self.assertNotIn("customizer", self.calls())
+                self.assertNotIn("systemctl stop", self.calls())
 
     def first_pass(self, *args, **extra):
         """update.sh -y of this checkout up to its edition check: the version of the release, the internet
@@ -1822,7 +1749,6 @@ class ComposeAdoptTest(Scripts):
                 self.assertIn(f"The branch gone does not exist (any longer) in {origin}.", out)
                 calls = self.calls()
                 self.assertNotIn("systemctl stop", calls)
-                self.assertNotIn("--dry-run", calls)                        # the edition check is not reached
                 self.assertFalse([c for c in calls.splitlines() if c.startswith("docker ")], calls)
                 backups = os.path.join(self.home, "tpot_backups")
                 self.assertEqual([n for n in os.listdir(backups) if n.endswith(".tar")]
@@ -1839,104 +1765,15 @@ class ComposeAdoptTest(Scripts):
                               "'./update.sh -y -b master' updates from the release.", summary)
                 self.assertIn("T-Pot was left running.",
                               result.stdout[result.stdout.index("### The update did not finish"):])
-        # An explicit valid branch gets past this check; the unconfirmed compose adaptation stops it.
+        # An explicit valid branch gets past this check and the edition check, which keeps the file of your
+        # own; the space check for the backup (df says 0) stops it before the stop.
+        self.stub("df", '#!/bin/sh\nprintf "Avail\\n0\\n"\n')
         result = self.first_pass("-b", "master")
+        out = result.stdout + result.stderr
         self.assertIn("Repository and branch are available.", result.stdout)
-        self.assertIn("--dry-run", self.calls())
+        self.assertIn(KEEP_HINT, " ".join(out.split()))
         self.assertNotIn("systemctl stop", self.calls())
-
-    def test_own_without_tty_cancels_before_stop_and_backup(self):
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        result = self.first_pass()
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, out[-1500:])
-        calls = self.calls()
-        self.assertIn("--dry-run", calls)
-        self.assertNotIn("systemctl stop", calls)
-        self.assertFalse([c for c in calls.splitlines() if c.startswith("docker ")], calls)   # no export, stop, pull
-        backups = os.path.join(self.home, "tpot_backups")
-        self.assertEqual([n for n in os.listdir(backups) if n.endswith(".tar")] if os.path.isdir(backups) else [], [])
         self.assertEqual(self.compose(), self.OWN)
-        self.assertIn("Not adapted: no terminal. ./update.sh -y --adapt-compose adapts it, -y does not.", out)
-        self.assertIn("not carried over: kibana: mem_limit 1g (the release has 2g)", out)
-        flat = " ".join(out.split())
-        self.assertIn("tpot edition set <edition>, or cp compose/<edition>.yml docker-compose.yml", flat)
-        self.assertIn("your selection of services: compose/customizer.py", flat)
-        self.assertIn("diff -u docker-compose.yml compose/standard.yml", flat)
-        self.assertIn("and keep: kibana: mem_limit 1g (the release has 2g)", flat)
-        tail = result.stdout[result.stdout.index("### The update did not finish"):]
-        self.assertIn("### [FAILED] - Not updated: your docker-compose.yml is a compose file of your own and was "
-                      "not adapted, nothing was changed.", tail)
-        self.assertIn("T-Pot was left running.", tail)
-        self.assertNotIn("Each run of the update.sh that started this run", out)   # no backup was written
-
-    def pty(self, script, answer):
-        """The script (update.sh sourced, gum off) in a pty, the answer typed at the choice."""
-        line = f'source {shlex.quote(UPDATE_SH)}\n{script}'
-        _code, out, _piped = ptyhelper.run(["bash", "-c", line], self.env(TPOT_GUM="off"), cwd=self.tpotce,
-                                           size=(120, 49), answers=(("Choice (1-2", answer),), timeout=30)
-        return out.decode("utf-8", "replace").replace("\r\n", "\n")
-
-    def test_own_at_tty_lists_kept_out_before_the_choice_and_cancel_is_default(self):
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        out = self.pty('myRUNNING=1\nfuCHECK_EDITION\necho "went on"\n', b"\r")
-        self.assertIn("Choice (1-2, enter = 2)", out)                       # Cancel is the default
-        self.assertIn("1) Back up and adapt automatically", out)
-        self.assertIn("2) Cancel and adapt it myself", out)
-        self.assertLess(out.index("is a compose file of your own"), out.index("Choice (1-2"))
-        self.assertLess(out.index("not carried over: kibana: mem_limit 1g"), out.index("Choice (1-2"))
-        self.assertNotIn("went on", out)
-        self.assertIn("Not updated: your docker-compose.yml is a compose file of your own and was not adapted", out)
-        self.assertEqual(self.compose(), self.OWN)
-        self.assertFalse(re.search(r"systemctl (stop|start)", self.calls()), self.calls())
-
-    def test_own_adapt_rebuilds_and_warns(self):
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        archive = self.archive(self.OWN)
-        out = self.pty('myRUNNING=1\nfuCHECK_EDITION\necho "adapt=${myADAPT_COMPOSE}"\n'
-                       f'myARCHIVE="{archive}"\nfuRESTORE_EDITION\nexit 0\n', b"1\r")
-        self.assertIn("adapt=1", out)                       # a restarted update.sh gets --adapt-compose
-        self.assertEqual(out.count("Choice (1-2"), 1, out)                  # asked once, before the stop
-        self.assertEqual(self.compose(), self.ADOPTED)
-        self.assertIn(f"tar xOf {archive} docker-compose.yml | diff - {self.tpotce}/docker-compose.yml", out)
-        self.assertIn("### [WARNING] - Not carried over from your docker-compose.yml: kibana: mem_limit 1g (the "
-                      "release has 2g)", out)
-        self.assertIn("### [OK] - Your docker-compose.yml is adapted to this release", out)
-        self.assertIn("### T-Pot is updated", out)
-
-    def test_adapt_compose_flag_without_tty_adapts(self):
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        archive = self.archive(self.OWN)
-        result = self.source_update(f'myRUNNING=1 myADAPT_COMPOSE=1\nfuCHECK_EDITION\nmyARCHIVE="{archive}"\n'
-                                    'fuRESTORE_EDITION\nexit 0\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertIn("--adapt-compose: back up your compose file and adapt it to this release; the kept-out list "
-                      "above is not carried over.", out)
-        self.assertLess(out.index("not carried over: kibana"), out.index("--adapt-compose: back up"))
-        self.assertEqual(self.compose(), self.ADOPTED)
-        self.assertIn("Not carried over from your docker-compose.yml: kibana: mem_limit 1g", result.stdout)
-        # the option: read before getopts, handed on to a restarted update.sh that knows it
-        text = base.read("update.sh")
-        main = text.split("################\n# Main section #\n################", 1)[1]
-        self.assertIn("--adapt-compose) myADAPT_COMPOSE=1 ;;", main)
-        self.assertIn('fuSELFUPDATE "$@" ${myLOSS_ARGS[@]+"${myLOSS_ARGS[@]}"} ${myADAPT_COMPOSE:+--adapt-compose}',
-                      main)
-        y = re.search(r"\n    y\)\n(.*?);;", main, re.S).group(1)
-        self.assertNotIn("myADAPT_COMPOSE", y)                               # -y does not choose
-        restart = self.source_update(f'fuRESTART_ARGS {shlex.quote(UPDATE_SH)} -F --adapt-compose -s\n')
-        self.assertEqual(restart.stdout.split(), ["-F", "--adapt-compose", "-s"], restart.stderr)
-        older = os.path.join(self.home, "older.sh")
-        self.write(older, 'while getopts ":yFsob:r:B:h" opt; do\n')
-        restart = self.source_update(f'fuRESTART_ARGS {shlex.quote(older)} -F --adapt-compose -s\n')
-        self.assertEqual(restart.stdout.split(), ["-F", "-s"], restart.stderr)
-        # the whole run: the option is taken, the question is not asked
-        self.write(os.path.join(self.home, "adopt_rc_dry"), "3\n")           # stops right after the check
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        result = self.first_pass("--adapt-compose")
-        out = result.stdout + result.stderr
-        self.assertNotIn("Unknown option", out)
-        self.assertIn("It cannot be adapted automatically", out)
 
     # --- after the handover of the update.sh of the release before ------------------------------------
 
@@ -1944,62 +1781,26 @@ class ComposeAdoptTest(Scripts):
         self.write(os.path.join(self.home, "tpot_inactive"), "")                 # the update.sh before stopped it
         return self.source_update(call, TPOT_UPDATE_PREPARED="1", TPOT_UPDATE_EDITION=edition, **extra)
 
-    def test_handover_own_cancel_rolls_back_and_starts_tpot(self):
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.STANDARD)     # reset by the pull
-        archive = self.archive(self.OWN)
-        result = self.handover(f'myRUNNING=1 myARCHIVE="{archive}"\nfuCHECK_EDITION\nfuRESTORE_EDITION\n'
-                               'echo "went on"\n', TPOT_UPDATE_ARCHIVE=archive)
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, out)
-        self.assertNotIn("went on", out)
-        calls = self.calls()
-        self.assertIn(f"restore.sh -f {archive} -c", calls)
-        self.assertIn("systemctl start tpot", calls)
-        self.assertLess(calls.index("restore.sh"), calls.index("systemctl start"))
-        self.assertIn("not carried over: kibana: mem_limit 1g", out)
-        self.assertIn("Not adapted: no terminal.", out)
-        tail = result.stdout[result.stdout.index("### The update did not finish"):]
-        self.assertIn("### [FAILED] - Not updated: your docker-compose.yml is a compose file of your own and was "
-                      "not adapted, the checkout and the configuration are back.", tail)
-        self.assertIn("T-Pot runs again, on the release from before this update.", tail)
-        # the update.sh before wrote its backup already, and does so on every run
-        self.assertIn("Each run of the update.sh that started this run writes a backup", tail)
-        self.assertNotIn("T-Pot is stopped", tail)
-        # without an earlier commit in the archive: your file back as it was, T-Pot stays stopped
-        self.forget()
-        archive = base.make_backup(self.home, {"MANIFEST": "x\n", "env": "TPOT_TYPE=HIVE\n",
-                                               "docker-compose.yml": self.OWN}, name="20261006101010_tpot_backup.tar")
-        result = self.handover(f'myRUNNING=1 mySTOPPED=1 myARCHIVE="{archive}"\nfuCHECK_EDITION\nfuRESTORE_EDITION\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, out)
-        self.assertNotIn("restore.sh", self.calls())
-        self.assertNotIn("systemctl start", self.calls())
-        self.assertEqual(self.compose(), self.OWN)
-        self.assertIn("T-Pot is stopped, 'sudo systemctl start tpot' brings it back.", result.stdout)
-
     def forget(self):
         if os.path.exists(os.path.join(self.home, "calls")):
             os.remove(os.path.join(self.home, "calls"))
 
     def test_handover_reads_the_archive_compose_not_the_reset_one(self):
-        """The checkout is reset already: the compose file of the archive is the one adapted, as the type of
-        the env of the archive says (the .env here may be the one of the release)."""
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.STANDARD)
+        """The checkout is reset already: the compose file of the archive is the one put back, as it was,
+        whatever edition the update.sh before handed over."""
         archive = self.archive(self.OWN, env="TPOT_TYPE=SENSOR\n")
         for edition in ("UNKNOWN", ""):
             with self.subTest(edition=edition):
                 self.forget()
                 self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.STANDARD)
-                result = self.handover(f'myRUNNING=1 myADAPT_COMPOSE=1 myARCHIVE="{archive}"\nfuCHECK_EDITION\n'
+                result = self.handover(f'myRUNNING=1 myARCHIVE="{archive}"\nfuCHECK_EDITION\n'
                                        'fuRESTORE_EDITION\nexit 0\n', edition=edition)
                 out = result.stdout + result.stderr
                 self.assertEqual(result.returncode, 0, out)
-                self.assertEqual(self.read(os.path.join(self.home, "adopted_input")), self.OWN)
-                self.assertEqual(self.compose(), self.ADOPTED)
-                calls = [line for line in self.calls().splitlines() if line.startswith("customizer ")]
-                self.assertTrue(calls and all("--tpot-type SENSOR" in line for line in calls), calls)
-                self.assertTrue(all("--old-catalog" in line for line in calls), calls)
+                self.assertEqual(self.compose(), self.OWN)
+                self.assertIn(KEPT, out)
                 self.assertNotIn("Edition STANDARD", out)
+                self.assertNotIn("Edition SENSOR", out)
 
     def test_handover_with_another_compose_file_leaves_it(self):
         """No edition handed over because TPOT_DOCKER_COMPOSE names another file: the tracked one stays as
@@ -2033,158 +1834,10 @@ class ComposeAdoptTest(Scripts):
                 self.assertEqual(self.compose(), template)
                 self.assertNotIn("customizer", self.calls())
 
-    # --- fix round 1 ----------------------------------------------------------------------------------
-
-    def adapt_lines(self, out):
-        return [line for line in out.splitlines() if "adapt-compose" in line and "--adapt-compose:" not in line]
-
-    def test_the_way_on_names_the_command_of_each_path(self):
-        """After a handover the next run starts with the update.sh before, which takes the option only
-        after --; in the first pass it is the option itself."""
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        result = self.source_update('myRUNNING=1\nfuCHECK_EDITION\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, out)
-        lines = self.adapt_lines(out)
-        self.assertGreaterEqual(len(lines), 3, out)                    # no terminal, the ways, the summary
-        for line in lines:
-            self.assertIn("./update.sh -y --adapt-compose", line)
-            self.assertNotIn("-- --adapt-compose", line)
-        archive = self.archive(self.OWN)
-        result = self.handover(f'myRUNNING=1 myARCHIVE="{archive}"\nfuCHECK_EDITION\nfuRESTORE_EDITION\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, out)
-        lines = self.adapt_lines(out)
-        self.assertGreaterEqual(len(lines), 5, out)                    # and the cron text, hint and summary
-        for line in lines:
-            self.assertIn("./update.sh -y -- --adapt-compose", line)
-
-    def test_a_service_of_your_own_is_a_loss(self):
-        """A service the catalogue does not know is dropped: that is a loss of yours, named as one before
-        the choice, in the finding of --check-data-loss, in the ways to adapt it yourself and in the summary.
-        One the release removed is not."""
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        self.write(os.path.join(self.home, "adopt_report"), "dropped: spiderfoot (removed in this release)\n"
-                                                              "dropped: myapp (not a T-Pot service)\n")
-        result = self.source_update('myRUNNING=1\nfuCHECK_EDITION\n')
-        out = result.stdout + result.stderr
-        self.assertIn("not carried over: the service myapp (not a T-Pot service)", out)
-        self.assertNotIn("nothing, every setting of your file is carried over", out)
-        self.assertNotIn("not carried over: the service spiderfoot", out)
-        self.assertIn("dropped: spiderfoot (removed in this release)", out)
-        self.assertIn("and keep: the service myapp (not a T-Pot service)", out)
-        self.assertNotIn("and keep: the service spiderfoot", out)
-        result = self.source_update('fuCOMPOSE_LOSS\n')
-        line = [l for l in result.stdout.splitlines() if l.startswith("@@tpot loss compose ")]
-        self.assertEqual(len(line), 1, result.stdout)
-        self.assertIn("Not carried over: the service myapp (not a T-Pot service).", line[0])
-        self.assertNotIn("Every setting", line[0])
-        self.assertNotIn("spiderfoot", line[0])
-        archive = self.archive(self.OWN)
-        result = self.source_update(f'myRUNNING=1 myADAPT_COMPOSE=1\nfuCHECK_EDITION\nmyARCHIVE="{archive}"\n'
-                                    'fuRESTORE_EDITION\nexit 0\n')
-        summary = self.summary(result.stdout)
-        self.assertIn("### [WARNING] - Not carried over from your docker-compose.yml: the service myapp (not a T-Pot "
-                      "service)", summary)
-        self.assertFalse([l for l in summary if "spiderfoot" in l], summary)
-
-    GREW = "kept-out: kibana: mem_limit 1g (the release has 2g)\nkept-out: kibana: volumes /mine:/data\n"
-
-    def test_a_longer_list_after_the_pull_asks_again_at_a_terminal(self):
-        self.write(os.path.join(self.home, "adopt_report_real"), self.GREW)
-        # T-Pot ran when the run started, the stop of the run comes between the check and the restore
-        script = ('myRUNNING=1 myWAS_ACTIVE=active\nfuCHECK_EDITION\nsystemctl stop tpot; mySTOPPED=1\n'
-                  'myARCHIVE="{archive}"\nfuRESTORE_EDITION\necho "went on"\nexit 0\n')
-        for answer, adapted in ((b"\r", False), (b"1\r", True)):
-            with self.subTest(adapted=adapted):
-                self.forget()
-                self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-                archive = self.archive(self.OWN)
-                line = f'source {shlex.quote(UPDATE_SH)}\n{script.format(archive=archive)}'
-                _code, raw, _piped = ptyhelper.run(["bash", "-c", line], self.env(TPOT_GUM="off"), cwd=self.tpotce,
-                                                   size=(120, 49), timeout=30,
-                                                   answers=(("Choice (1-2", b"1\r"), ("Choice (1-2", answer)))
-                out = raw.decode("utf-8", "replace").replace("\r\n", "\n")
-                self.assertEqual(out.count("Choice (1-2, enter = 2)"), 2, out)      # asked again, cancel default
-                self.assertIn("leaves out more than the list shown before the choice", out)
-                self.assertIn("not carried over: kibana: volumes /mine:/data", out)
-                self.assertLess(out.index("kibana: volumes /mine:/data"), out.rindex("Choice (1-2"))
-                if adapted:
-                    self.assertIn("went on", out)
-                    self.assertEqual(self.compose(), self.ADOPTED)
-                    self.assertIn("Not carried over from your docker-compose.yml (not in the list shown before): "
-                                  "kibana: volumes /mine:/data", out)
-                else:
-                    self.assertNotIn("went on", out)
-                    self.assertEqual(self.compose(), self.OWN)                  # never written
-                    calls = self.calls()
-                    self.assertIn(f"restore.sh -f {archive} -c", calls)
-                    self.assertIn("systemctl start tpot", calls)
-
-    def test_a_longer_list_without_a_terminal_goes_on_with_the_flag(self):
-        self.write(os.path.join(self.home, "adopt_report_real"), self.GREW)
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        archive = self.archive(self.OWN)
-        result = self.source_update(f'myRUNNING=1 myADAPT_COMPOSE=1\nfuCHECK_EDITION\nmyARCHIVE="{archive}"\n'
-                                    'fuRESTORE_EDITION\nexit 0\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertEqual(self.compose(), self.ADOPTED)
-        summary = self.summary(result.stdout)
-        self.assertIn("### [WARNING] - Not carried over from your docker-compose.yml (not in the list shown before): "
-                      "kibana: volumes /mine:/data", summary)
-        self.assertIn("### [WARNING] - Not carried over from your docker-compose.yml: kibana: mem_limit 1g (the "
-                      "release has 2g)", summary)
-
-    def test_a_restarted_update_compares_with_the_list_of_the_first_pass(self):
-        """The list shown before the choice reaches a restarted update.sh (TPOT_UPDATE_ADOPT_SHOWN): its own
-        dry run already has the new item, the one of the first pass did not."""
-        self.write(os.path.join(self.home, "adopt_report"), self.GREW)
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.STANDARD)
-        archive = self.archive(self.OWN)
-        result = self.handover(f'myRUNNING=1 myADAPT_COMPOSE=1 myARCHIVE="{archive}"\nfuCHECK_EDITION\n'
-                               'fuRESTORE_EDITION\nexit 0\n',
-                               TPOT_UPDATE_ADOPT_SHOWN="kibana: mem_limit 1g (the release has 2g)")
-        self.assertIn("### [WARNING] - Not carried over from your docker-compose.yml (not in the list shown before): "
-                      "kibana: volumes /mine:/data", self.summary(result.stdout))
-        # without one, the list this run showed counts
-        self.forget()
-        result = self.handover(f'myRUNNING=1 myADAPT_COMPOSE=1 myARCHIVE="{archive}"\nfuCHECK_EDITION\n'
-                               'fuRESTORE_EDITION\nexit 0\n', TPOT_UPDATE_ADOPT_SHOWN=None)
-        self.assertNotIn("not in the list shown before", result.stdout)
-        # the restart hands it over
-        text = base.read("update.sh")
-        restart = text[text.index('export TPOT_UPDATE_COMPOSE_CUSTOMIZED'):text.index('exec bash "$0" -y')]
-        self.assertIn('TPOT_UPDATE_ADOPT_SHOWN="$(cat "${myTMPDIR}/adopt_shown")"', restart)
-        self.assertIn("export TPOT_UPDATE_ADOPT_SHOWN", restart)
-
-    def test_the_old_catalog_is_the_one_of_the_commit_that_ran(self):
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        result = self.source_update('myRUNNING=1 myADAPT_COMPOSE=1\nfuCHECK_EDITION\nexit 0\n')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        # before the backup: HEAD, the checkout that runs
-        self.assertEqual(self.read(os.path.join(self.home, "old_catalog_input")), "services: {release: {}}\n")
-        archive = self.archive(self.OWN)
-        result = self.handover(f'myRUNNING=1 myADAPT_COMPOSE=1 myARCHIVE="{archive}"\nfuCHECK_EDITION\n'
-                               'fuRESTORE_EDITION\nexit 0\n')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        # after the pull: the commit of rollback.txt
-        self.assertEqual(self.read(os.path.join(self.home, "old_catalog_input")), "services: {}\n")
-
-    def test_without_pyyaml_the_hint_names_it(self):
-        self.venv_python(yaml=False)
-        self.stub("python3", f"#!/bin/sh\ncase \"$*\" in *\"import yaml\"*) exit 1 ;; esac\n"
-                             f"exec {shlex.quote(sys.executable)} \"$@\"\n")
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        result = self.source_update('myRUNNING=1\nfuCHECK_EDITION\n')
-        out = " ".join((result.stdout + result.stderr).split())
-        self.assertEqual(result.returncode, 1, out)
-        self.assertIn("It cannot be adapted automatically: compose/customizer.py needs PyYAML, which is missing here",
-                      out)
-        self.assertNotIn("customizer --adopt", self.calls())              # no run, no venv built on the way
+    # --- the rebuild, a restart after a refusal, a backup only ----------------------------------------
 
     def test_the_rebuild_of_a_custom_file_runs_with_the_python_of_the_venv(self):
-        """fuRESTORE_CUSTOM takes the Python of fuCUSTOMIZER_PYTHON, as --adopt does: the python3 of the
+        """fuRESTORE_CUSTOM takes the Python of fuCUSTOMIZER_PYTHON: the python3 of the
         system may have no PyYAML."""
         custom = "# T-Pot: CUSTOM\n# customizer: version=2 base=STANDARD\nservices: {}\n"
         self.write(os.path.join(self.tpotce, "compose", "customizer.py"),
@@ -2203,56 +1856,6 @@ class ComposeAdoptTest(Scripts):
         self.assertIn("customizer.py --rebuild", self.calls())
         self.assertNotIn("system ", self.calls())
         self.assertNotIn("The rebuild failed", out)
-
-    # --- a cancel after an updater without a handover ---------------------------------------------------
-
-    def test_a_cancel_after_an_updater_without_a_handover_says_so_and_starts_tpot(self):
-        """The update.sh of the tag 24.04.1 (or of master of 2026-08-24) stopped T-Pot, wrote its backup,
-        pulled and restarted into this one without a handover: fuOLD_UPDATER_CONFIG puts your configuration
-        back from its archive, the cancel of the compose file of your own then starts T-Pot again and says
-        what happened, never that nothing changed."""
-        self.write(os.path.join(self.tpotce, "version"), "24.04.2\n")
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.STANDARD)          # reset by it
-        self.write(os.path.join(self.home, "tpot_inactive"), "")
-        tgz = os.path.join(self.home, "20261014090000_tpot_backup.tgz")
-        stage = os.path.join(self.home, "stage")
-        for name, text in ((".env", "TPOT_VERSION=24.04.1\nTPOT_TYPE=HIVE\n"), ("docker-compose.yml", self.OWN)):
-            self.write(os.path.join(stage, name), text)
-        with tarfile.open(tgz, "w") as archive:
-            for name in (".env", "docker-compose.yml"):
-                archive.add(os.path.join(stage, name), arcname=name)
-        result = self.source_update('myRUNNING=1\nfuOLD_UPDATER_CONFIG\nfuCHECK_EDITION\necho "went on"\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, out)
-        self.assertNotIn("went on", out)
-        self.assertEqual(self.compose(), self.OWN)                       # yours, back from that archive
-        self.assertIn(f"has pulled the new release already, your configuration and your docker-compose.yml are back "
-                      f"from its backup {tgz}", out)
-        self.assertNotIn("nothing was changed", out)
-        self.assertNotIn("T-Pot was left running", out)
-        self.assertIn("systemctl start tpot", self.calls())
-        tail = result.stdout[result.stdout.index("### The update did not finish"):]
-        self.assertIn("The update finishes once you adapt the file: ./update.sh -y --adapt-compose", " ".join(tail.split()))
-        # the checkout is the new release: what runs are your files and their images
-        self.assertIn("T-Pot runs again, with your .env and docker-compose.yml from the backup of the update.sh "
-                      "before, on their images.", tail)
-        self.assertNotIn("release from before this update", tail)
-
-    def test_a_cancel_while_tpot_does_not_run_leaves_it_stopped(self):
-        """T-Pot did not run when this run started (stopped by hand, or by an earlier update.sh): the cancel
-        says so, never that it was left running, and does not start it."""
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        self.write(os.path.join(self.home, "tpot_inactive"), "")
-        result = self.source_update('myRUNNING=1 myWAS_ACTIVE=inactive\nfuCHECK_EDITION\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, out)
-        self.assertNotIn("T-Pot was left running", out)
-        self.assertIn("T-Pot does not run at the moment", out)
-        self.assertIn("T-Pot did not run when this update started, it stays stopped.", out)
-        self.assertNotIn("systemctl start", self.calls())
-        tail = result.stdout[result.stdout.index("### The update did not finish"):]
-        self.assertIn("T-Pot does not run, nothing of this run was changed.", tail)
-        self.assertIn("T-Pot is stopped, 'sudo systemctl start tpot' brings it back.", tail)
 
     RESTART = 'myRUNNING=1 mySTOPPED=1\nfuRESTART_AFTER_REFUSAL; echo "rc=$?"\nexit 0\n'
 
@@ -2286,62 +1889,6 @@ class ComposeAdoptTest(Scripts):
                       "before, on their images.", result.stdout)
         self.assertNotIn("release from before this update", result.stdout)
 
-    def test_after_a_rollback_the_summary_names_the_release_the_host_is_on(self):
-        """The rollback puts the commit and the .env of the archive back: the items of the pull go, one item
-        names the commit, the version and the TPOT_VERSION read anew."""
-        restore = os.path.join(self.tpotce, "restore.sh")
-        self.write(restore, '#!/bin/sh\necho "restore.sh $*" >> "$HOME/calls"\n'
-                            f'git -C "$HOME/tpotce" reset -q --hard {self.before}\n'
-                            'echo 24.04.1 > "$HOME/tpotce/version"\n'
-                            'printf "TPOT_TYPE=HIVE\\nTPOT_VERSION=24.04.1\\n" > "$HOME/tpotce/.env"\n')
-        os.chmod(restore, 0o755)
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.STANDARD)
-        archive = self.archive(self.OWN)
-        new = subprocess.run(["git", "-C", self.tpotce, "rev-parse", "--short", "HEAD"], capture_output=True,
-                             universal_newlines=True).stdout.strip()
-        done = (f'myDONE=("ok:The checkout is on master at {new}, version 24.04.2." '
-                '"ok:Your configuration (.env) is back, TPOT_VERSION=24.04.2.")\n')
-        result = self.handover(done + f'myRUNNING=1 myARCHIVE="{archive}"\nfuCHECK_EDITION\nfuRESTORE_EDITION\n')
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        tail = result.stdout[result.stdout.index("### The update did not finish"):]
-        self.assertNotIn(f"at {new}", tail)
-        self.assertNotIn("24.04.2", tail)
-        short = self.before[:len(new)]
-        self.assertIn(f"Back on master at {short}, version 24.04.1, TPOT_VERSION=24.04.1.", tail)
-
-    # --- --check-data-loss ----------------------------------------------------------------------------
-
-    def test_check_data_loss_reports_own_compose(self):
-        cases = ((self.OWN, "", True), (self.V1, "", False), (self.STANDARD, "", False),
-                 (self.OWN, "TPOT_DOCKER_COMPOSE=./mine.yml\n", False))
-        for compose, env, found in cases:
-            with self.subTest(compose=compose[:20], env=env):
-                self.write(os.path.join(self.tpotce, ".env"), "TPOT_TYPE=HIVE\n" + env)
-                self.write(os.path.join(self.tpotce, "docker-compose.yml"), compose)
-                result = self.source_update('myCHECK_LOSS=1 myLOSSES=0\nfuCOMPOSE_LOSS\necho "losses=${myLOSSES}"\n')
-                out = result.stdout + result.stderr
-                lines = [line for line in result.stdout.splitlines() if line.startswith("@@tpot loss ")]
-                self.assertEqual(len(lines), 1 if found else 0, out)
-                self.assertIn(f"losses={1 if found else 0}", out)
-        self.write(os.path.join(self.tpotce, ".env"), "TPOT_TYPE=HIVE\n")
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
-        self.write(os.path.join(self.home, "adopt_report"),
-                   "kept-out: kibana: mem_limit 1g (the release has 2g)\nkept-out: volumes: mine\n")
-        result = self.source_update('fuCOMPOSE_LOSS\n')
-        self.assertIn("@@tpot loss compose Your docker-compose.yml is a compose file of your own: the update adapts "
-                      "it to the release only after a yes (--adapt-compose), the backup keeps your file. Not carried "
-                      "over: kibana: mem_limit 1g (the release has 2g); volumes: mine.\n", result.stdout)
-        self.assertEqual(self.compose(), self.OWN)                             # a dry --adopt, nothing written
-        self.assertIn("--dry-run", self.calls())
-        self.write(os.path.join(self.home, "adopt_rc_dry"), "3\n")
-        result = self.source_update('fuCOMPOSE_LOSS\n')
-        self.assertIn("@@tpot loss compose Your docker-compose.yml is a compose file of your own and cannot be adapted "
-                      "to the release automatically (compose/customizer.py --adopt ended with 3)", result.stdout)
-        # the check runs it for an update, not for --backup-only
-        check = re.search(r"function fuCHECK_DATA_LOSS \(\) \{.*?\n\}", base.read("update.sh"), re.S).group(0)
-        block = check[check.index('if [ -z "${myBACKUP_ONLY}" ];'):check.index('if [ "${myLOSSES}" -gt 0 ];')]
-        self.assertIn("fuCOMPOSE_LOSS", block)
-
     def test_backup_only_does_not_ask(self):
         self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
         result = self.source_update('myRUNNING=1 myBACKUP_ONLY=1\nfuCHECK_EDITION\necho "went on"\nexit 0\n')
@@ -2350,33 +1897,6 @@ class ComposeAdoptTest(Scripts):
         self.assertIn("went on", out)
         self.assertNotIn("customizer", self.calls())
         self.assertIn("Unable to determine the edition, the backup keeps docker-compose.yml as it is.", out)
-
-    def test_with_the_real_customizer(self):
-        """The plumbing against compose/customizer.py of this checkout and the venv of the T-Pot Manager:
-        a v1 file of the MINI services is rebuilt into a file of the customizer v2."""
-        venv = os.path.join(os.path.expanduser("~"), ".local", "share", "tpotce", "venv")
-        if not os.path.exists(os.path.join(venv, "bin", "python3")):
-            self.skipTest("no venv of the T-Pot Manager")
-        shutil.rmtree(os.path.join(self.tpotce, "compose"))
-        shutil.copytree(os.path.join(REPO, "compose"), os.path.join(self.tpotce, "compose"))
-        os.symlink(os.path.join(REPO, "tpotctl"), os.path.join(self.tpotce, "tpotctl"))
-        shutil.rmtree(os.path.join(self.home, "data", "tpotce", "venv"))
-        os.symlink(venv, os.path.join(self.home, "data", "tpotce", "venv"))
-        v1 = self.read(os.path.join(REPO, "compose", "mini.yml")).replace("# T-Pot: MINI\n",
-                                                                         "# T-Pot: CUSTOM EDITION\n", 1)
-        self.write(os.path.join(self.tpotce, "docker-compose.yml"), v1)
-        archive = self.archive(v1)
-        result = self.source_update(f'myRUNNING=1 myARCHIVE=""\nfuCHECK_EDITION\nmyARCHIVE="{archive}"\n'
-                                    'fuRESTORE_EDITION\nexit 0\n')
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out[-2000:])
-        self.assertTrue(self.compose().startswith("# T-Pot: CUSTOM\n# customizer: version=2 base=STANDARD\n"),
-                        self.compose()[:200])
-        self.assertIn("rebuilt for this release", out)
-
-    def test_info_lines_of_the_report_are_no_loss(self):
-        result = self.source_update('myADOPT_LINES=("info: a note" "kept-out: x: y" "dropped: z")\nfuADOPT_LOSSES\n')
-        self.assertEqual(result.stdout.splitlines(), ["x: y", "the service z"], result.stderr)
 
 
 class BackupReportTest(Scripts):

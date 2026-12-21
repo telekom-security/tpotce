@@ -91,7 +91,7 @@
 
     - name: Warn about a compose file that still names logstash
       ansible.builtin.debug:
-        msg: "This SENSOR still runs Logstash: the HIVE refuses its events until {{ tpot_compose_file | regex_replace('^[.]/', '') }} uses fluentbit (tpot customize or update.sh --adapt-compose)."
+        msg: "This SENSOR still runs Logstash: the HIVE refuses its events until {{ tpot_compose_file | regex_replace('^[.]/', '') }} uses fluentbit (tpot customize)."
       when:
         - "'logstash' in tpot_services"
         - not tpot_legacy_sensor | bool

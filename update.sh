@@ -71,18 +71,6 @@ myACCEPT_LOSS=""
 myACCEPT_FILE=""
 myLOSSES=0
 
-# --adapt-compose: a docker-compose.yml of your own (no edition, not built by compose/customizer.py) is
-# backed up and adapted to the release without a question (fuADOPT_COMPOSE); at a terminal the run asks,
-# the choice "adapt" sets it as well, so a restarted update.sh gets it (fuRESTART_ARGS). -y never does.
-myADAPT_COMPOSE=""
-# the report lines of the last compose/customizer.py --adopt (fuADOPT_RUN), set once the question was
-# answered in this run (fuADOPT_COMPOSE), and a Ctrl+C at that question (a no)
-myADOPT_LINES=()
-myADOPT_DECIDED=""
-myADOPT_INT=""
-# what the adaptation after the pull loses beyond the list shown before the choice (fuADOPT_GREW)
-myADOPT_NEW=()
-
 # Both are published on the loopback interface by every edition that ships them,
 # so neither needs a detour through a container.
 myKIBANA="http://127.0.0.1:64296"
@@ -100,7 +88,7 @@ myTMPDIR=""
 myOLD_READ=""
 myOLD_DIR=""
 # The archive of that updater when fuOLD_UPDATER_CONFIG found your configuration back from it in this run:
-# that updater has stopped T-Pot and pulled the new release already (fuADOPT_CANCEL)
+# that updater has stopped T-Pot and pulled the new release already (fuRESTART_AFTER_REFUSAL)
 myOLD_UPDATER_RAN=""
 # The sudo password from -B, empty: sudo asks itself (or needs none)
 myBECOME_FILE=""
@@ -152,45 +140,6 @@ if ! source "${myHERE}/installer/lib/ui.sh" 2>/dev/null;
         myANSWER="${myANSWER%"${myANSWER##*[![:space:]]}"}"
         [ -n "${myANSWER}" ] || myANSWER="${myDEFAULT}"
         case "${myANSWER}" in [yY]|[yY][eE][sS]) return 0 ;; [nN]|[nN][oO]) return 1 ;; esac
-      done
-    }
-    fuUI_CHOOSE () {
-      local myI=1 myITEM myPICK myDEFAULT="" myVALUE=""
-      if [ "${1:-}" = "--selected" ]; then
-        myVALUE="${2-}" myDEFAULT=0
-        shift $(( $# < 2 ? $# : 2 ))
-      fi
-      local myHEADER="${1:-}"
-      [ "$#" -eq 0 ] || shift
-      if [ -n "${myDEFAULT}" ]; then
-        myDEFAULT=""
-        for myITEM in "$@"; do
-          if [ "${myITEM##*:}" = "${myVALUE}" ]; then myDEFAULT="${myI}"; break; fi
-          myI=$((myI + 1))
-        done
-        myI=1
-      fi
-      echo "### ${myHEADER}" >&2
-      for myITEM in "$@"; do
-        echo "###   ${myI}) ${myITEM%:*}" >&2
-        myI=$((myI + 1))
-      done
-      while true; do
-        if [ -n "${myDEFAULT}" ];
-          then read -rp "### Choice (1-$#, enter = ${myDEFAULT}): " myPICK || return 1
-          else read -rp "### Choice (1-$#): " myPICK || return 1
-        fi
-        # the spaces around it go, ones in it make it no number (1 2 is not 12)
-        myPICK="${myPICK#"${myPICK%%[![:space:]]*}"}"
-        myPICK="${myPICK%"${myPICK##*[![:space:]]}"}"
-        [ -n "${myPICK}" ] || myPICK="${myDEFAULT}"
-        [[ "${myPICK}" =~ ^[0-9]{1,9}$ ]] && myPICK=$((10#${myPICK})) || myPICK=0
-        if [ "${myPICK}" -ge 1 ] && [ "${myPICK}" -le "$#" ];
-          then
-            myITEM="${!myPICK}"
-            echo "${myITEM##*:}"
-            return 0
-        fi
       done
     }
     fuUI_MARKS_ON () { [ -n "${myMARKS:-}" ] || [ "${TPOT_MARKS:-}" = "1" ]; }
@@ -358,7 +307,7 @@ myDROPPED_SERVICES="spiderfoot fatt tanner_redis tanner_phpox tanner_api tanner 
 
 function fuPRINT_HELP () {
 	# the help only, without the T-Pot logo (that is for a run)
-	fuUI_HELP "Updater" "update.sh -y [-s] [--full] [--backup-only] [-b <branch>] [-r <url>]"$'\n'"          [-B <file>] [--accept-data-loss]"$'\n'"          [--accept-data-loss-file <file>] [--adapt-compose]"$'\n'"update.sh --check-data-loss [--full] [--backup-only] [-b <branch>]"$'\n'"          [-r <url>] [-B <file>]" \
+	fuUI_HELP "Updater" "update.sh -y [-s] [--full] [--backup-only] [-b <branch>] [-r <url>]"$'\n'"          [-B <file>] [--accept-data-loss]"$'\n'"          [--accept-data-loss-file <file>]"$'\n'"update.sh --check-data-loss [--full] [--backup-only] [-b <branch>]"$'\n'"          [-r <url>] [-B <file>]" \
 	  --about "Updates T-Pot to the latest version of its branch: a backup to ~/tpot_backups first, then the
 checkout, your configuration and edition put back, the images of the release pulled." \
 	  --opt "-y" "Confirm the update, required. It does not confirm a loss of data, see --accept-data-loss" \
@@ -391,11 +340,6 @@ of --check-data-loss that were confirmed (the T-Pot Manager
 hands one over), keys backups, images.
 A loss it does not name, or older backups it does not all
 name, is not confirmed." \
-	  --opt "--adapt-compose" "For a docker-compose.yml of your own (no edition, not built by
-compose/customizer.py): back up your compose file and adapt it to
-this release without a question; what the run lists as kept-out
-is not carried over. At a terminal the run asks (default: cancel),
--y does not choose." \
 	  --opt "-h" "Show this help message" \
 	  --example "./update.sh -y" "Update from the branch of ~/tpotce, T-Pot stays stopped afterwards" \
 	  --example "./update.sh -y -s --full" "Update with all of data/ in the backup and start T-Pot again" \
@@ -407,12 +351,7 @@ is not carried over. At a terminal the run asks (default: cancel),
 	  --note "A loss of data is what the backup of the run cannot bring back: older backups deleted to
 make room, images built here or not confirmed as pullable again. Each one asks at a terminal (default no); without one only
 --accept-data-loss (every loss) or --accept-data-loss-file (the losses it names) confirms it.
-Not confirmed, the run keeps the images and goes on, or stops with exit 5 (T-Pot keeps running)." \
-	  --note "A docker-compose.yml of your own does not get the changes of a release. The run adapts it
-(compose/customizer.py --adopt, the backup keeps your file) only after a yes at a terminal or with
---adapt-compose; otherwise it stops with exit 1 before it changes anything (after a handover the
-checkout goes back and T-Pot starts again where tpot.service is enabled). A file of the customizer
-before v2 (# T-Pot: CUSTOM EDITION) is rebuilt without a question."
+Not confirmed, the run keeps the images and goes on, or stops with exit 5 (T-Pot keeps running)."
 	exit 0
 }
 
@@ -589,12 +528,10 @@ function fuDONE_IMPORT () {
 fuDONE_IMPORT
 
 # A loss of data is what the backup of this run cannot bring back: older backups deleted to
-# make room, images that cannot be pulled again; and a compose file of your own (compose): adapted to the release it may lose changes of
-# yours (the backup keeps the file), only --adapt-compose or the choice at a terminal adapts it, never
-# --accept-data-loss[-file] (fuADOPT_CHOICE).
+# make room, images that cannot be pulled again.
 # --check-data-loss only lists them, one line each for the T-Pot Manager, which asks before it
 # starts the update with --accept-data-loss-file and the lines that were confirmed.
-function fuLOSS_ADD () {   # $1 = backups | compose | images, $2 = text
+function fuLOSS_ADD () {   # $1 = backups | images, $2 = text
 	myLOSSES=$((myLOSSES + 1))
 	echo "@@tpot loss $1 $2"
 }
@@ -1223,9 +1160,8 @@ function fuCHECK_EDITION () {
 	    fuDID warn "The edition of docker-compose.yml could not be determined."
 	elif [ "${myEDITION}" == "UNKNOWN" ];
 	  then
-	    # a file of the customizer before v2 is rebuilt after the pull, a compose file of your own only
-	    # after a yes: the question comes here, before anything is stopped, backed up or pulled
-	    fuADOPT_COMPOSE "$HOME/tpotce/docker-compose.yml" check
+	    # a compose file of your own: the backup keeps it, fuRESTORE_EDITION puts it back after the pull
+	    fuUI_HINT "Your docker-compose.yml is no edition of T-Pot and no file of the customizer, the update keeps it as it is."
 	  else
 	    # A compose file that differs from its own template was edited by the user.
 	    # The update cannot merge that, so it has to be handed back manually.
@@ -1344,12 +1280,6 @@ function fuSELFUPDATE () {
 	    export TPOT_UPDATE_EDITION="${myEDITION}"
 	    export TPOT_UPDATE_COMPOSE_CUSTOMIZED="${myCOMPOSE_CUSTOMIZED}"
 	    fuDONE_EXPORT
-	    # the list of a compose file of your own shown before the choice: what the yes covered (fuADOPT_GREW)
-	    if [ -n "${myTMPDIR}" ] && [ -f "${myTMPDIR}/adopt_shown" ];
-	      then
-	        TPOT_UPDATE_ADOPT_SHOWN="$(cat "${myTMPDIR}/adopt_shown")"
-	        export TPOT_UPDATE_ADOPT_SHOWN
-	    fi
 	    # an `exec` does not fire the EXIT trap, so clean up here
 	    [ -n "${myTMPDIR}" ] && rm -rf "${myTMPDIR}"
 	    # `-y` is repeated on purpose: after a switch to an older branch the
@@ -1386,10 +1316,6 @@ function fuRESTART_ARGS () {   # $1 = the script that restarts, then the options
 	        continue
 	    fi
 	    if [ "${myARG}" = "--accept-data-loss" ] && ! grep -q -- '--accept-data-loss' "${myTARGET}";
-	      then
-	        continue
-	    fi
-	    if [ "${myARG}" = "--adapt-compose" ] && ! grep -q -- '--adapt-compose' "${myTARGET}";
 	      then
 	        continue
 	    fi
@@ -2361,7 +2287,7 @@ function fuOLD_UPDATER_CONFIG () {
 	    fuOLD_UPDATER_FILE "${myFILE}" >/dev/null || fuOLD_UPDATER_UNREADABLE "${myOLD}" "${myFILE}" "${myMEMBER}"
 	    myTAKE+=("${myFILE}")
 	  done
-	# that updater has stopped T-Pot and pulled already: a cancel later in this run says so (fuADOPT_CANCEL)
+	# that updater has stopped T-Pot and pulled already: a refusal later in this run says so (fuRESTART_AFTER_REFUSAL)
 	myOLD_UPDATER_RAN="${myOLD}"
 	if [ "${#myTAKE[@]}" -eq 0 ];
 	  then
@@ -2981,20 +2907,14 @@ function fuCOMPOSE_FROM_ARCHIVE () {
 	  && [ -s "${myTMPDIR}/docker-compose.yml" ]
 }
 
-# What kind of compose file is it? An edition of myEDITIONS (its name), CUSTOM (built by
-# compose/customizer.py from v2 on, fuCUSTOM_FILE), V1 (written by the customizer before v2: its edition
-# line is '# T-Pot: CUSTOM EDITION') or OWN: none of these, a compose file of your own.
-function fuCOMPOSE_KIND () {   # $1 = compose file
+# The edition of a compose file: a name of myEDITIONS, CUSTOM for a file of compose/customizer.py from
+# v2 on (fuCUSTOM_FILE), nothing for any other file.
+function fuCOMPOSE_EDITION () {   # $1 = compose file
 	local myNAME="" i=""
 	myNAME=$(fuEDITION_LINE "$1" | cut -d " " -f2-)
 	if [ "${myNAME}" == "CUSTOM" ] && fuCUSTOM_FILE "$1";
 	  then
 	    echo "CUSTOM"
-	    return
-	fi
-	if [ "${myNAME}" == "CUSTOM EDITION" ];
-	  then
-	    echo "V1"
 	    return
 	fi
 	for i in ${myEDITIONS};
@@ -3005,7 +2925,6 @@ function fuCOMPOSE_KIND () {   # $1 = compose file
 	        return
 	    fi
 	  done
-	echo "OWN"
 }
 
 # The Python for compose/customizer.py: the one of the venv of the T-Pot Manager (PyYAML is in it),
@@ -3020,407 +2939,12 @@ function fuCUSTOMIZER_PYTHON () {
 	fi
 }
 
-# The customizer that adopts: after the pull (restore) the one of the checkout, with the catalogue of
-# the release; before it (check) that one too, unless it cannot adopt yet, then the one next to this
-# update.sh.
-function fuADOPT_CUSTOMIZER () {   # $1 = check | restore
-	local myCUSTOMIZER="$HOME/tpotce/compose/customizer.py"
-	if [ "$1" == "check" ] && ! grep -q -- "--adopt" "${myCUSTOMIZER}" 2>/dev/null;
-	  then
-	    myCUSTOMIZER="${myHERE}/compose/customizer.py"
-	fi
-	echo "${myCUSTOMIZER}"
-}
-
-# compose/customizer.py --adopt: the compose file as a selection of the release, with the report of what
-# it does not carry over (stdout of --report, one item per line) in myADOPT_LINES. The type is the one of
-# the .env in effect (after a handover the env of the archive, the .env here may be the reset one), the
-# host ports are judged against the catalogue of the commit that ran: rollback.txt of the archive, before
-# the backup HEAD; without one none. rc of the customizer: 0 adopted (with --dry-run only rendered), 2 not
-# readable or not written, 3 conflicts, any other one as well: not adopted; 2 for a customizer that
-# cannot adopt.
-function fuADOPT_RUN () {   # $1 = compose file, $2 = output, $3 = customizer, $4 = --dry-run (optional)
-	local myTYPE="" myCOMMIT="" myCATALOG="" myREPORT="" myLINE="" myRC=0
-	local myARGS=()
-	myADOPT_LINES=()
-	grep -q -- "--adopt" "$3" 2>/dev/null || return 2
-	# without PyYAML the customizer would build the venv of the T-Pot Manager first (pypi.org)
-	"$(fuCUSTOMIZER_PYTHON)" -c "import yaml" > /dev/null 2>&1 || return 2
-	fuTMPDIR
-	if [ -n "${myPREPARED}" ] && [ -n "${myARCHIVE}" ];
-	  then
-	    myTYPE=$(fuARCHIVE_ENV "${myARCHIVE}" TPOT_TYPE)
-	  else
-	    myTYPE=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_TYPE)
-	fi
-	case "${myTYPE}" in
-	  HIVE|SENSOR) myARGS+=(--tpot-type "${myTYPE}") ;;
-	esac
-	if [ -n "${myARCHIVE}" ];
-	  then
-	    myCOMMIT=$(tar xOf "${myARCHIVE}" rollback.txt 2>/dev/null | tr -d "[:space:]")
-	  else
-	    myCOMMIT=$(git -C "$HOME/tpotce" rev-parse HEAD 2>/dev/null)
-	fi
-	myCATALOG="${myTMPDIR}/old_tpot_services.yml"
-	if [ -n "${myCOMMIT}" ] \
-	   && git -C "$HOME/tpotce" show "${myCOMMIT}:compose/tpot_services.yml" > "${myCATALOG}" 2>/dev/null \
-	   && [ -s "${myCATALOG}" ];
-	  then
-	    myARGS+=(--old-catalog "${myCATALOG}")
-	fi
-	myREPORT="${myTMPDIR}/adopt_report"
-	"$(fuCUSTOMIZER_PYTHON)" "$3" --adopt "$1" -o "$2" --report ${4:+"$4"} ${myARGS[@]+"${myARGS[@]}"} \
-	  < /dev/null > "${myREPORT}" || myRC=$?
-	while IFS= read -r myLINE || [ -n "${myLINE}" ];
-	  do
-	    [ -z "${myLINE}" ] || myADOPT_LINES+=("${myLINE}")
-	  done < "${myREPORT}"
-	return "${myRC}"
-}
-
-# What the adaptation loses (myADOPT_LINES), one item per line: every kept-out item, and every service it
-# drops for another reason than its removal in the release (a service of your own that is no T-Pot
-# service, one a SENSOR has not). A service the release removed is no loss of yours, only named.
-function fuADOPT_LOSSES () {
-	local myLINE=""
-	for myLINE in ${myADOPT_LINES[@]+"${myADOPT_LINES[@]}"};
-	  do
-	    case "${myLINE}" in
-	      "kept-out: "*) echo "${myLINE#kept-out: }" ;;
-	      *" (removed in this release)") ;;
-	      "dropped: "*) echo "the service ${myLINE#dropped: }" ;;
-	    esac
-	  done
-}
-
-# The command that adapts without a question, for the hints: after a handover the next run starts with
-# the update.sh that started this one, which takes the option only after `--` (it stops with its usage on
-# the option alone, after `--` every one hands it on). After a restart of this script into a newer one
-# myPREPARED is set as well: `--` works there too, the option reaches this script either way.
-function fuADAPT_COMMAND () {
-	if [ -n "${myPREPARED}" ];
-	  then
-	    echo "./update.sh -y -- --adapt-compose"
-	  else
-	    echo "./update.sh -y --adapt-compose"
-	fi
-}
-
-# Why compose/customizer.py did not adopt: PyYAML missing (no venv of the T-Pot Manager, none of the
-# distribution), else its exit code.
-function fuADOPT_WHY () {   # $1 = exit code
-	if ! "$(fuCUSTOMIZER_PYTHON)" -c "import yaml" > /dev/null 2>&1;
-	  then
-	    echo "compose/customizer.py needs PyYAML, which is missing here (tpot setup builds the venv of the T-Pot Manager with it, or install the PyYAML package of the distribution)"
-	  else
-	    echo "compose/customizer.py --adopt ended with $1"
-	fi
-}
-
-# The report lines of the adaptation, one hint each: a note of the customizer (info, e.g. the swap of
-# logstash for fluentbit on a SENSOR; never a loss), what the release removed (dropped), what it keeps of
-# yours (port), what the release changes (moved), what is new in it (new), and last what it does not carry
-# over (fuADOPT_LOSSES). $1 = before (the question: says so where nothing is lost) | after (the adaptation)
-function fuADOPT_REPORT () {
-	local myLINE="" myFOUND=""
-	for myLINE in ${myADOPT_LINES[@]+"${myADOPT_LINES[@]}"};
-	  do
-	    case "${myLINE}" in
-	      "info: "*) fuUI_HINT "  ${myLINE#info: }" ;;
-	      "dropped: "*" (removed in this release)") fuUI_HINT "  dropped: ${myLINE#dropped: }" ;;
-	      "port: "*) fuUI_HINT "  your host port, kept: ${myLINE#port: }" ;;
-	      "moved: "*) fuUI_HINT "  changed by the release: ${myLINE#moved: }" ;;
-	      "new: "*) fuUI_HINT "  new in this release: ${myLINE#new: }" ;;
-	    esac
-	  done
-	while IFS= read -r myLINE;
-	  do
-	    [ -n "${myLINE}" ] || continue
-	    fuUI_HINT "  not carried over: ${myLINE}"
-	    myFOUND="1"
-	  done < <(fuADOPT_LOSSES)
-	if [ -z "${myFOUND}" ] && [ "$1" == "before" ];
-	  then
-	    fuUI_HINT "  nothing, every setting of your file is carried over."
-	fi
-}
-
-# The TPOT_TYPE in effect: after a handover the one of the env of the archive, else the one of the .env.
-function fuADOPT_TYPE () {
-	if [ -n "${myPREPARED}" ] && [ -n "${myARCHIVE}" ];
-	  then
-	    fuARCHIVE_ENV "${myARCHIVE}" TPOT_TYPE
-	  else
-	    fuENV_VALUE "$HOME/tpotce/.env" TPOT_TYPE
-	fi
-}
-
-# The ways to adapt a compose file of your own yourself, for the cancel: an edition, the customizer, or
-# your file edited along the diff and the points the adaptation leaves out.
-function fuADOPT_WAYS () {
-	local myLINE="" myBASE="standard"
-	[ "$(fuADOPT_TYPE)" != "SENSOR" ] || myBASE="sensor"
-	fuUI_HINT "Adapt it yourself, then run the update again:"
-	fuUI_HINT "  an edition of the release: tpot edition set <edition>, or cp compose/<edition>.yml docker-compose.yml"
-	fuUI_HINT "  your selection of services: compose/customizer.py"
-	fuUI_HINT "  your own file, edited: diff -u docker-compose.yml compose/${myBASE}.yml"
-	while IFS= read -r myLINE;
-	  do
-	    [ -z "${myLINE}" ] || fuUI_HINT "    and keep: ${myLINE}"
-	  done < <(fuADOPT_LOSSES)
-	fuUI_HINT "Or answer at a terminal, or run $(fuADAPT_COMMAND) (also without one)."
-	fuDID next "Adapt your docker-compose.yml yourself (tpot edition set <edition>, compose/customizer.py, or by hand along diff -u docker-compose.yml compose/${myBASE}.yml), then update again; or run $(fuADAPT_COMMAND)."
-}
-
-# Not adapted: the update stops. Before the stop (check) nothing was changed; after the pull (restore)
-# the checkout and the configuration go back (fuROLLBACK_CHECKOUT) and T-Pot starts again where
-# tpot.service is enabled; where the archive names no earlier commit your file is put back as it was
-# and T-Pot stays stopped. Exit 1.
-function fuADOPT_CANCEL () {   # $1 = check | restore
-	local myRC=0
-	trap - INT
-	echo
-	if [ "$1" == "check" ];
-	  then
-	    # an updater without a handover has stopped T-Pot and pulled already (fuOLD_UPDATER_CONFIG put your
-	    # configuration back from its backup), or T-Pot does not run for another reason: it starts again
-	    if [ -n "${myOLD_UPDATER_RAN}" ];
-	      then
-	        mySTOPPED="1"
-	        fuUI_HINT "The update.sh that started this run has pulled the new release already, your configuration and your docker-compose.yml are back from its backup ${myOLD_UPDATER_RAN}."
-	        fuDID fail "Not updated: your docker-compose.yml is a compose file of your own and was not adapted. The update.sh that started this run has pulled the new release already, your configuration and your docker-compose.yml are back from its backup ${myOLD_UPDATER_RAN}; T-Pot runs again with your file where tpot.service is enabled. The update finishes once you adapt the file: $(fuADAPT_COMMAND), or adapt it yourself."
-	        fuADOPT_WAYS
-	        fuRESTART_AFTER_REFUSAL
-	        echo
-	        exit 1
-	    fi
-	    if [ "$(systemctl is-active tpot 2>/dev/null)" != "active" ];
-	      then
-	        mySTOPPED="1"
-	        fuUI_HINT "Not updated. T-Pot does not run at the moment (an earlier update.sh may have stopped it), nothing of this run was changed."
-	        fuDID fail "Not updated: your docker-compose.yml is a compose file of your own and was not adapted. T-Pot does not run, nothing of this run was changed."
-	        fuADOPT_WAYS
-	        fuRESTART_AFTER_REFUSAL
-	        echo
-	        exit 1
-	    fi
-	    fuUI_HINT "Not updated, nothing was changed."
-	    fuADOPT_WAYS
-	    echo
-	    fuDID fail "Not updated: your docker-compose.yml is a compose file of your own and was not adapted, nothing was changed."
-	    exit 1
-	fi
-	fuUI_HINT "Nothing was pulled and no image was removed."
-	if fuCAN_ROLLBACK;
-	  then
-	    # a Ctrl+C now would leave the checkout half way back: the rollback finishes
-	    trap '' INT
-	    fuROLLBACK_CHECKOUT || myRC=$?
-	    trap - INT
-	    if [ "${myRC}" -eq 0 ];
-	      then
-	        fuDID fail "Not updated: your docker-compose.yml is a compose file of your own and was not adapted, the checkout and the configuration are back."
-	        fuRESTART_AFTER_REFUSAL
-	      else
-	        fuDID fail "Not updated: your docker-compose.yml was not adapted, and the checkout could not be put back: T-Pot stays stopped. restore.sh -f ${myARCHIVE} -c puts it back."
-	    fi
-	  else
-	    fuUI_WARN "The archive holds no earlier commit to go back to, the checkout stays on this release."
-	    if fuCOMPOSE_FROM_ARCHIVE && cp "${myTMPDIR}/docker-compose.yml" "$HOME/tpotce/docker-compose.yml";
-	      then
-	        fuDID fail "Not updated: your docker-compose.yml was not adapted. It is back as it was, on the checkout of this release: T-Pot stays stopped."
-	      else
-	        fuDID fail "Not updated: your docker-compose.yml was not adapted and could not be put back (tar xf ${myARCHIVE} -C $HOME/tpotce docker-compose.yml): T-Pot stays stopped."
-	    fi
-	fi
-	fuADOPT_WAYS
-	if [ -n "${myPREPARED}" ];
-	  then
-	    fuUI_HINT "Each run of the update.sh that started this run writes a backup to ${myBACKUPDIR} before it gets here, a cron job as well: adapt the file, answer at a terminal or run $(fuADAPT_COMMAND)."
-	    fuDID info "Each run of the update.sh that started this run writes a backup to ${myBACKUPDIR} before it gets here, a cron job as well: adapt the file, answer at a terminal or run $(fuADAPT_COMMAND)."
-	fi
-	fuUI_HINT "Exiting."
-	echo
-	exit 1
-}
-
-# One question with the default cancel, a Ctrl+C there is a no (the trap it found comes back). rc 0 for
-# the first answer.
-function fuADOPT_ASK () {   # $1 = question, $2 = the answer that goes on, $3 = the one that cancels
-	local myPICK="" myTRAP=""
-	myTRAP=$(trap -p INT)
-	myADOPT_INT=""
-	trap 'myADOPT_INT="1"' INT
-	myPICK=$(fuUI_CHOOSE --selected cancel "$1" "$2:adapt" "$3:cancel") || myPICK=""
-	eval "${myTRAP:-trap - INT}"
-	[ "${myPICK}" == "adapt" ] && [ -z "${myADOPT_INT}" ]
-}
-
-# Adapt the compose file of your own? --adapt-compose says yes, at a terminal the choice (default:
-# cancel), a Ctrl+C there is a no; without a terminal no. -y never chooses. rc 0 for adapt.
-function fuADOPT_CHOICE () {
-	if [ -n "${myADAPT_COMPOSE}" ];
-	  then
-	    fuUI_HINT "--adapt-compose: back up your compose file and adapt it to this release; the kept-out list above is not carried over."
-	    return 0
-	fi
-	if [ ! -t 0 ];
-	  then
-	    fuUI_HINT "Not adapted: no terminal. $(fuADAPT_COMMAND) adapts it, -y does not."
-	    return 1
-	fi
-	fuADOPT_ASK "What should the update do with your compose file?" "Back up and adapt automatically" \
-	  "Cancel and adapt it myself" || return 1
-	myADAPT_COMPOSE="1"
-	fuUI_HINT "Adapting: the backup of the update keeps your file."
-}
-
-# The list shown before the choice (fuADOPT_LOSSES), in myTMPDIR: what the yes covered. Kept as it is once
-# it is there; a restarted update.sh takes the one of the first pass (TPOT_UPDATE_ADOPT_SHOWN, fuSELFUPDATE).
-function fuADOPT_SHOWN_SAVE () {
-	[ ! -f "${myTMPDIR}/adopt_shown" ] || return 0
-	if [ -n "${myPREPARED}" ] && [ -n "${TPOT_UPDATE_ADOPT_SHOWN+set}" ];
-	  then
-	    printf '%s\n' "${TPOT_UPDATE_ADOPT_SHOWN}" > "${myTMPDIR}/adopt_shown"
-	  else
-	    fuADOPT_LOSSES > "${myTMPDIR}/adopt_shown"
-	fi
-}
-
-# Does the adaptation of the release lose more than the list shown before the choice (the dry run before
-# the pull knows only the catalogue that ran)? The new items in myADOPT_NEW. At a terminal they are shown
-# and asked about again (default cancel); without one --adapt-compose goes on, the summary names them
-# (the backup keeps your file). rc 1 for cancel.
-function fuADOPT_GREW () {
-	local myLINE=""
-	myADOPT_NEW=()
-	[ -f "${myTMPDIR}/adopt_shown" ] || return 0
-	while IFS= read -r myLINE;
-	  do
-	    [ -n "${myLINE}" ] || continue
-	    grep -qxF -e "${myLINE}" "${myTMPDIR}/adopt_shown" || myADOPT_NEW+=("${myLINE}")
-	  done < <(fuADOPT_LOSSES)
-	[ "${#myADOPT_NEW[@]}" -gt 0 ] || return 0
-	fuUI_WARN "The adaptation to this release leaves out more than the list shown before the choice:"
-	for myLINE in "${myADOPT_NEW[@]}";
-	  do
-	    fuUI_HINT "  not carried over: ${myLINE}"
-	  done
-	if [ ! -t 0 ];
-	  then
-	    fuUI_HINT "No terminal: --adapt-compose goes on, the backup keeps your file."
-	    return 0
-	fi
-	fuADOPT_ASK "Adapt your compose file all the same?" "Adapt it, the backup keeps my file" \
-	  "Cancel and put the release before back"
-}
-
-# The adopted file in place of ~/tpotce/docker-compose.yml, with what it did: the report, the diff against
-# your file in the archive, each item it did not carry over in the summary (the ones not in the list shown
-# before the choice say so). rc 1 when it could not be copied.
-function fuADOPT_WRITE () {   # $1 = v1 | own
-	local myLINE="" myITEM="" myNOTE="" myWHAT="Your docker-compose.yml is adapted to this release"
-	[ "$1" != "v1" ] || myWHAT="Your docker-compose.yml of the customizer before v2 is rebuilt for this release"
-	if ! cp "${myTMPDIR}/adopted.yml" "$HOME/tpotce/docker-compose.yml";
-	  then
-	    fuUI_ERROR "The adapted docker-compose.yml could not be put in place."
-	    return 1
-	fi
-	fuUI_WARN "${myWHAT} (compose/customizer.py --adopt), the backup keeps your file. What changed:"
-	fuADOPT_REPORT after
-	fuUI_HINT "Compare it with: tar xOf ${myARCHIVE} docker-compose.yml | diff - $HOME/tpotce/docker-compose.yml"
-	fuDID ok "${myWHAT} (compose/customizer.py --adopt), the backup ${myARCHIVE} keeps your file."
-	# in the summary as well
-	fuDID info "Compare it with: tar xOf ${myARCHIVE} docker-compose.yml | diff - $HOME/tpotce/docker-compose.yml"
-	for myLINE in ${myADOPT_LINES[@]+"${myADOPT_LINES[@]}"};
-	  do
-	    [ "${myLINE#info: }" == "${myLINE}" ] || fuDID info "${myLINE#info: }"
-	  done
-	while IFS= read -r myLINE;
-	  do
-	    [ -n "${myLINE}" ] || continue
-	    myNOTE=""
-	    for myITEM in ${myADOPT_NEW[@]+"${myADOPT_NEW[@]}"};
-	      do
-	        [ "${myITEM}" != "${myLINE}" ] || myNOTE=" (not in the list shown before)"
-	      done
-	    fuDID warn "Not carried over from your docker-compose.yml${myNOTE}: ${myLINE}"
-	  done < <(fuADOPT_LOSSES)
-}
-
-# A compose file that is no edition and not built by compose/customizer.py from v2 on (fuCOMPOSE_KIND):
-# - V1, a file of the customizer before v2, is rebuilt for the release (compose/customizer.py --adopt)
-#   without a question; one it cannot adopt (exit 2, 3 or another) counts as one of your own;
-# - OWN, a compose file of your own, gets none of the changes of a release: it is adapted only after a
-#   yes (fuADOPT_CHOICE), with the list of what the adaptation does not carry over before the choice;
-#   a longer list after the pull asks again (fuADOPT_GREW). A no or a failed adaptation stops the update
-#   (fuADOPT_CANCEL).
-# check: fuCHECK_EDITION before the stop, the backup and the pull, on ~/tpotce/docker-compose.yml: it only
-# decides. restore: fuRESTORE_EDITION after the pull, on the file of the archive: it writes
-# ~/tpotce/docker-compose.yml; the question comes here when it was not asked before the pull (a handover).
-function fuADOPT_COMPOSE () {   # $1 = the compose file before the update, $2 = check | restore
-	local myKIND="" myCUSTOMIZER="" myRC=0
-	fuTMPDIR
-	myADOPT_NEW=()
-	myKIND=$(fuCOMPOSE_KIND "$1")
-	myCUSTOMIZER=$(fuADOPT_CUSTOMIZER "$2")
-	if [ "${myKIND}" == "V1" ];
-	  then
-	    if [ "$2" == "check" ];
-	      then
-	        fuADOPT_RUN "$1" "${myTMPDIR}/adopted.yml" "${myCUSTOMIZER}" --dry-run || myRC=$?
-	        if [ "${myRC}" -eq 0 ];
-	          then
-	            fuUI_OK "docker-compose.yml was written by the customizer before v2 (# T-Pot: CUSTOM EDITION), the update rebuilds it for this release."
-	            return 0
-	        fi
-	      else
-	        fuUI_HINT "Now rebuilding your docker-compose.yml of the customizer before v2 for this release."
-	        fuADOPT_RUN "$1" "${myTMPDIR}/adopted.yml" "${myCUSTOMIZER}" || myRC=$?
-	        if [ "${myRC}" -eq 0 ] && fuADOPT_WRITE v1;
-	          then
-	            return 0
-	        fi
-	    fi
-	    fuUI_WARN "Your docker-compose.yml of the customizer before v2 is not rebuilt ($(fuADOPT_WHY "${myRC}")), it counts as a compose file of your own."
-	fi
-	# a compose file of your own: the question, unless it was answered before the pull
-	if [ "$2" == "check" ] || [ -z "${myADOPT_DECIDED}" ];
-	  then
-	    myRC=0
-	    fuADOPT_RUN "$1" "${myTMPDIR}/adopted.yml" "${myCUSTOMIZER}" --dry-run || myRC=$?
-	    fuUI_WARN "Your docker-compose.yml is a compose file of your own: the changes of this release do not reach it (mem_limit, volumes, new and removed services), T-Pot may not run properly with it."
-	    if [ "${myRC}" -ne 0 ];
-	      then
-	        fuUI_HINT "It cannot be adapted automatically: $(fuADOPT_WHY "${myRC}"), see above."
-	        fuADOPT_CANCEL "$2"
-	    fi
-	    fuUI_HINT "Back up and adapt automatically: your file goes into the backup of the update, compose/customizer.py builds it anew from your services for this release. This may lose changes of yours, the list below is not carried over."
-	    fuADOPT_REPORT before
-	    fuADOPT_SHOWN_SAVE
-	    fuADOPT_CHOICE || fuADOPT_CANCEL "$2"
-	    myADOPT_DECIDED="1"
-	    [ "$2" != "check" ] || return 0
-	fi
-	myRC=0
-	fuUI_HINT "Now adapting your docker-compose.yml to this release."
-	fuADOPT_RUN "$1" "${myTMPDIR}/adopted.yml" "${myCUSTOMIZER}" || myRC=$?
-	if [ "${myRC}" -ne 0 ];
-	  then
-	    fuUI_ERROR "Your docker-compose.yml could not be adapted ($(fuADOPT_WHY "${myRC}")), see above."
-	    fuADOPT_CANCEL restore
-	fi
-	fuADOPT_GREW || fuADOPT_CANCEL restore
-	fuADOPT_WRITE own || fuADOPT_CANCEL restore
-	return 0
-}
-
 # myEDITION is UNKNOWN in fuRESTORE_EDITION: the compose file of the archive decides. After a handover
 # without an edition (TPOT_UPDATE_EDITION empty) the env of the archive tells first: a TPOT_DOCKER_COMPOSE
 # of another file leaves the one here as it is, an archive without a docker-compose.yml gets the edition
-# of its TPOT_TYPE. rc 0 when it is done (adapted, rebuilt, left, or not readable), rc 1 when it found
-# the edition (myEDITION) and fuRESTORE_EDITION goes on with it.
+# of its TPOT_TYPE. rc 0 when it is done (left, or not readable), rc 1 when fuRESTORE_EDITION goes on:
+# with the edition it found (myEDITION), or with UNKNOWN for a file that is no edition and no file of the
+# customizer, which fuRESTORE_EDITION puts back as it is.
 function fuRESTORE_UNKNOWN () {
 	local myCOMPOSE="" myTYPE="" myKIND="" myCOMMIT="" myTEMPLATE=""
 	fuTMPDIR
@@ -3451,11 +2975,11 @@ function fuRESTORE_UNKNOWN () {
 	    myEDITION_MISSING="1"
 	    return 0
 	fi
-	myKIND=$(fuCOMPOSE_KIND "${myTMPDIR}/docker-compose.yml")
+	myKIND=$(fuCOMPOSE_EDITION "${myTMPDIR}/docker-compose.yml")
 	case "${myKIND}" in
-	  V1|OWN)
-	    fuADOPT_COMPOSE "${myTMPDIR}/docker-compose.yml" restore
-	    return 0 ;;
+	  "")
+	    myEDITION="UNKNOWN"
+	    return 1 ;;
 	  CUSTOM)
 	    myEDITION="CUSTOM"
 	    fuCUSTOM_CHECKSUM "${myTMPDIR}/docker-compose.yml" || myCOMPOSE_CUSTOMIZED="1"
@@ -3476,45 +3000,6 @@ function fuRESTORE_UNKNOWN () {
 	esac
 	fuUI_OK "Edition ${myEDITION}${myCOMPOSE_CUSTOMIZED:+ (customized)}, from the docker-compose.yml of the backup."
 	return 1
-}
-
-# A compose file of your own, for --check-data-loss: the update adapts it only after a yes
-# (--adapt-compose without a terminal), and the adaptation may lose what fuADOPT_LOSSES names (a dry
-# --adopt, as the run will show it before the choice). A file of the customizer before v2 is rebuilt
-# without a question, it is no finding.
-function fuCOMPOSE_LOSS () {
-	local myCOMPOSE="" myKIND="" myLINE="" myITEMS="" myRC=0
-	local myFILE="$HOME/tpotce/docker-compose.yml"
-	myCOMPOSE=$(grep -E "^TPOT_DOCKER_COMPOSE=" "$HOME/tpotce/.env" 2>/dev/null | tail -1 | cut -d "=" -f2-)
-	[ "$(basename "${myCOMPOSE:-./docker-compose.yml}")" == "docker-compose.yml" ] && [ -f "${myFILE}" ] || return 0
-	myKIND=$(fuCOMPOSE_KIND "${myFILE}")
-	fuTMPDIR
-	if [ "${myKIND}" == "V1" ];
-	  then
-	    if fuADOPT_RUN "${myFILE}" "${myTMPDIR}/adopted.yml" "$(fuADOPT_CUSTOMIZER check)" --dry-run;
-	      then
-	        fuUI_OK "docker-compose.yml was written by the customizer before v2, the update rebuilds it for this release."
-	        return 0
-	    fi
-	    myKIND="OWN"
-	fi
-	[ "${myKIND}" == "OWN" ] || return 0
-	fuADOPT_RUN "${myFILE}" "${myTMPDIR}/adopted.yml" "$(fuADOPT_CUSTOMIZER check)" --dry-run || myRC=$?
-	if [ "${myRC}" -ne 0 ];
-	  then
-	    fuLOSS_ADD compose "Your docker-compose.yml is a compose file of your own and cannot be adapted to the release automatically ($(fuADOPT_WHY "${myRC}")): the update stops before it changes anything."
-	    return 0
-	fi
-	while IFS= read -r myLINE;
-	  do
-	    [ -z "${myLINE}" ] || myITEMS="${myITEMS:+${myITEMS}; }${myLINE}"
-	  done < <(fuADOPT_LOSSES)
-	if [ -n "${myITEMS}" ];
-	  then
-	    fuLOSS_ADD compose "Your docker-compose.yml is a compose file of your own: the update adapts it to the release only after a yes (--adapt-compose), the backup keeps your file. Not carried over: ${myITEMS}."
-	  else
-	    fuLOSS_ADD compose "Your docker-compose.yml is a compose file of your own: the update adapts it to the release only after a yes (--adapt-compose), the backup keeps your file. Every setting of it is carried over."
-	fi
 }
 
 # Put the edition back that fuCHECK_EDITION found, using this release's template so
@@ -3596,8 +3081,8 @@ function fuRESTORE_EDITION () {
 	        return
 	    fi
 	    fuUI_OK "Your own docker-compose.yml is restored from the backup."
-	    fuUI_WARN "Your docker-compose.yml does not match any edition in compose/, so the changes of this release were not applied to it."
-	    fuDID warn "Your docker-compose.yml matches no edition, the changes of this release are not in it."
+	    fuUI_WARN "docker-compose.yml is not a T-Pot or customizer file; it was kept as it is."
+	    fuDID warn "docker-compose.yml is not a T-Pot or customizer file; it was kept as it is."
 	fi
 	echo
 }
@@ -3763,7 +3248,7 @@ function fuSTAMP_RUNTIME_COMPOSE () {
 	    fuDID warn "The compose file was not rebuilt; its previous source fingerprint is kept."
 	    return 0
 	fi
-	local myFILE="$HOME/tpotce/docker-compose.yml" myCONFIG="" myKIND=""
+	local myFILE="$HOME/tpotce/docker-compose.yml" myCONFIG=""
 	myCONFIG=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_DOCKER_COMPOSE)
 	if [ -n "${myCONFIG}" ] && [ "$(basename "${myCONFIG}")" != "docker-compose.yml" ];
 	  then
@@ -3771,17 +3256,8 @@ function fuSTAMP_RUNTIME_COMPOSE () {
 	    return 0
 	fi
 	[ -f "${myFILE}" ] || return 0
-	myKIND=$(fuCOMPOSE_KIND "${myFILE}")
-	case "${myKIND}" in
-	  OWN)
-	    fuUI_WARN "docker-compose.yml is self-managed; release compatibility is not checked."
-	    fuDID warn "docker-compose.yml is self-managed; release compatibility is not checked."
-	    return 0 ;;
-	  V1)
-	    fuUI_WARN "Your docker-compose.yml needs to be rebuilt by the current customizer before its sources can be stamped."
-	    fuDID warn "The old customizer file has no current source fingerprint; regenerate it with the customizer."
-	    return 0 ;;
-	esac
+	# a file that is no edition and no file of the customizer is kept as it is (fuRESTORE_EDITION says so)
+	[ -n "$(fuCOMPOSE_EDITION "${myFILE}")" ] || return 0
 	if ! python3 "$HOME/tpotce/tpotctl/generated.py" stamp-compose --file "${myFILE}" --root "$HOME/tpotce";
 	  then
 	    fuUI_ERROR "docker-compose.yml could not be stamped for this release."
@@ -3995,8 +3471,6 @@ function fuCHECK_DATA_LOSS () {
 	    fuUI_INFO "Checking what the update brings ..."
 	    myREF=$(fuLOSS_TARGET) || return 1
 	    fuUI_HINT "The update goes to $("${myGIT[@]}" rev-parse --short "${myREF}" 2>/dev/null) (${myREF})."
-	    # a compose file of your own, as fuCHECK_EDITION will see it before the stop
-	    fuCOMPOSE_LOSS
 	    myCURRENT=$(grep -E "^TPOT_VERSION=" "$HOME/tpotce/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
 	    # The images of every other tag go after the pull, as fuREMOVEOLDIMAGES will see them: the
 	    # tag of env.example, unless .env pins one that is no release (as fuRESTORE)
@@ -4057,7 +3531,6 @@ for myARG in "$@";
       --check-data-loss) myCHECK_LOSS=1 ;;
       --accept-data-loss) myACCEPT_LOSS=1 ;;
       --accept-data-loss-file) myACCEPT_FILE_NEXT=1 ;;
-      --adapt-compose) myADAPT_COMPOSE=1 ;;
       --help)  myARGV+=("-h") ;;
       --?*)    fuUI_USAGE_ERROR "Unknown option ${myARG}." update.sh; exit 1 ;;
       *)      myARGV+=("${myARG}") ;;
@@ -4248,17 +3721,15 @@ fuEXPORT_ELASTIC
 fuSTOP_TPOT
 fuBACKUP
 fuMARK phase selfupdate Updating the checkout
-# --adapt-compose also when the answer at the terminal was "adapt" (fuADOPT_CHOICE): the restarted script does not ask again
-fuSELFUPDATE "$@" ${myLOSS_ARGS[@]+"${myLOSS_ARGS[@]}"} ${myADAPT_COMPOSE:+--adapt-compose}
+fuSELFUPDATE "$@" ${myLOSS_ARGS[@]+"${myLOSS_ARGS[@]}"}
 fuINSTALL_GIT_HOOKS || true
 # The config and the edition have to be back in place before the images are
 # pulled, `docker compose pull` reads both.
 fuMARK phase restore Putting your configuration back
 fuRESTORE
 fuSTAMP_RUNTIME_ENV || exit 1
-# PyYAML and the venv module before the compose file is adapted (fuRESTORE_EDITION): installed also when
-# the run is refused later on (a cancel of the compose file), the release needs
-# them either way
+# PyYAML and the venv module before a file of the customizer is rebuilt (fuRESTORE_EDITION): installed
+# also when the run is refused later on, the release needs them either way
 fuCUSTOMIZER_DEPS
 fuRESTORE_EDITION
 fuREMOVE_DROPPED_SERVICES

@@ -1455,19 +1455,11 @@ The update script will ...
  - remove docker images of earlier versions, keeping the tag your `.env` now names
  - detect the installed T-Pot edition (i.e. `SENSOR`, `MINI`, `LLM`, `TARPIT`, `MOBILE`) and restore it, using this release's `~/tpotce/compose/<edition>.yml` so that new honeypots and changes of the release are included.
  - rebuild a `docker-compose.yml` made with `~/tpotce/compose/customizer.py` from this release,
-   with the edition and the changes the customizer noted in its header. A file of the customizer
-   before v2 (`# T-Pot: CUSTOM EDITION`) is rebuilt from its services with
-   `compose/customizer.py --adopt`, without a question; the run lists what it did not carry over.
- - ask about a `docker-compose.yml` of your own (no edition, not from the customizer): the changes of
-   a release do not reach it. Before anything is stopped the run lists what an automatic adaptation
-   (`compose/customizer.py --adopt`, your file stays in the backup) would not carry over, then asks:
-   back up and adapt, or cancel (the default) and adapt it yourself (`tpot edition set <edition>`,
-   the customizer, or by hand along `diff -u docker-compose.yml compose/standard.yml`). Without a
-   terminal only `--adapt-compose` adapts it, `-y` does not; otherwise the run stops with exit code 1
-   and nothing changed. After the update.sh of an earlier release restarted into this one the
-   question comes after its pull: a cancel puts the checkout back and starts T-Pot again where
-   `tpot.service` is enabled. `--check-data-loss` reports it as `@@tpot loss compose`, the T-Pot
-   Manager offers *Adapt* or *Back*.
+   with the edition and the changes the customizer noted in its header.
+ - keep a `docker-compose.yml` of your own (no edition, not from the customizer) as it is, and warn
+   in its summary: the changes of a release do not reach it. Adapt it yourself with
+   `tpot edition set <edition>`, the customizer, or by hand along
+   `diff -u docker-compose.yml compose/standard.yml`.
  - keep your previous `docker-compose.yml` in the backup archive. If you made changes to it by hand
    (i.e. removing the `ewsposter` section) you need to add them again - the run tells you how to
    compare the two.
@@ -1499,7 +1491,7 @@ code 5, leaving T-Pot up and running rather than filling the disk. That includes
 never quietly swapped for the regular backup.
 
 ### Loss of Data
-`update.sh` never deletes data for good without your confirmation. Data counts as lost when the backup of the same run cannot bring it back: older backups that are deleted to make room for the new one, and images that cannot be pulled again or that the registry does not confirm in time. Before each of these the script asks (default no) and names what goes. Regular rotation of the backups, the rollback of your checkout, the rewrite of `.env` and of an edition or a file of the customizer are no loss of data, they are only mentioned. A compose file of your own is rewritten only after a yes (key `compose`, `--adapt-compose` without a terminal, never `--accept-data-loss`), the old one stays in the archive.
+`update.sh` never deletes data for good without your confirmation. Data counts as lost when the backup of the same run cannot bring it back: older backups that are deleted to make room for the new one, and images that cannot be pulled again or that the registry does not confirm in time. Before each of these the script asks (default no) and names what goes. Regular rotation of the backups, the rollback of your checkout, the rewrite of `.env` and of an edition or a file of the customizer are no loss of data, they are only mentioned. A compose file of your own is kept as it is.
 
 `-y` confirms the update, it does not confirm a loss of data. Without a terminal `--accept-data-loss` confirms every loss (for the command line and cron, where you typed it), `--accept-data-loss-file <file>` only the losses its lines name:
 ```
@@ -1511,7 +1503,6 @@ The file holds the `@@tpot loss <key> <text>` lines of `--check-data-loss` that 
 
 If you decline (or cannot answer):
  - older backups stay where they are, the update stops before it touches anything with exit code 5 and T-Pot keeps running. Free some space, or confirm.
- - a compose file of your own is not adapted and the update stops with exit code 1: before the stop nothing changed, T-Pot keeps running. After the update.sh of an earlier release already pulled (it restarted into this one), the checkout and your configuration go back, or, without a handover, your configuration and your file are back from its backup; T-Pot starts again where `tpot.service` is enabled. In that run the packages the customizer needs (PyYAML, the venv module of Python) are installed before the question and stay installed, the release needs them either way.
  - images that cannot be pulled again are kept, and the update goes on. An image the registry can supply again (it has an image with the same digest) is removed without a question. One built here (no digest, or another one) and one the registry does not confirm within 90 seconds for all images together (not reachable, too slow) are kept unless you confirm their removal.
 
 `update.sh --check-data-loss` lists what the run would lose and changes nothing (a `git fetch` at most); exit code 0 means nothing found, 3 found, 1 it cannot tell. The T-Pot Manager runs this check before an update from its menu and asks first; a yes there confirms the findings it showed and nothing else (`--accept-data-loss-file`), if the check cannot tell it says why.

@@ -46,7 +46,7 @@
       "kind": "function",
       "pattern": "fuCOMPOSE_KIND|fuCOMPOSE_LOSS|fuADOPT_\\w+|adopt_type|adoption_lines|_adopt_ports|_ADOPT_KEYS|V1_EDITION_LINE",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so no compose file of 24.04.x is left to adopt into the customizer",
       "except": []
     },
@@ -55,7 +55,7 @@
       "kind": "term",
       "pattern": "--adapt-compose|customizer(\\.py)? --adopt",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so update.sh needs no option to adapt a compose file of 24.04.x",
       "except": []
     },

@@ -4,7 +4,6 @@
 Interactive:   python3 customizer.py
 Headless:      python3 customizer.py --base standard --add glutton --remove honeytrap
 Rebuild:       python3 customizer.py --rebuild ~/tpotce/docker-compose.yml
-Adopt:         python3 customizer.py --adopt ~/tpotce/docker-compose.yml -o new.yml --report
 """
 
 import argparse
@@ -21,8 +20,8 @@ sys.path.insert(0, os.path.dirname(COMPOSE_DIR))
 # which needs Textual from the venv of tpot (tpotctl/bootstrap.py).
 from tpotctl import bootstrap, prefs, say  # noqa: E402
 
-HEADLESS = ("--base", "--add", "--remove", "--port", "--rebuild", "--adopt", "--dry-run", "--report",
-            "--tpot-type", "--old-catalog", "--setup", "-h", "--help", "--text")
+HEADLESS = ("--base", "--add", "--remove", "--port", "--rebuild", "--tpot-type", "--setup", "-h", "--help",
+            "--text")
 
 
 def wants_ui(argv):
@@ -83,20 +82,9 @@ def parse_args(argv):
                              "comma separated, e.g. wordpot:80=8080")
     parser.add_argument("--rebuild", metavar="FILE",
                         help="build a customizer file again from this release's catalog and editions")
-    parser.add_argument("--adopt", metavar="FILE",
-                        help="turn any compose file (an earlier customizer's, one of your own) into a selection "
-                             "of this release and write it; names what it drops and what it leaves out")
     parser.add_argument("--check-install", metavar="FILE", help="validate a custom file for --tpot-type without writing")
     parser.add_argument("--tpot-type", choices=["HIVE", "SENSOR", "MOBILE"], type=str.upper,
-                        help="role for custom installation or adoption (STANDARD is the HIVE base)")
-    parser.add_argument("--old-catalog", metavar="FILE",
-                        help="with --adopt: the tpot_services.yml the file was built from; a host port that "
-                             "differs from it is yours and carried, without it no host port is carried")
-    parser.add_argument("--report", action="store_true",
-                        help="with --adopt: the report as plain lines on stdout "
-                             "(info:, dropped:, port:, moved:, new:, kept-out:)")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="with --adopt: print the report only, write nothing")
+                        help="role for custom installation (STANDARD is the HIVE base)")
     parser.add_argument("-o", "--output", metavar="FILE",
                         help="where to write (default: ~/tpotce/docker-compose-custom.yml, "
                              "with --rebuild the file itself)")
@@ -129,74 +117,6 @@ def write(catalog, result, path):
     core.write_output(text, path)
 
 
-def adoption_lines(adoption):
-    """The report of --adopt, one item per line, made for update.sh to read."""
-    return ([f"info: {finding.text}" for finding in adoption.findings]
-            + [f"dropped: {item}" for item in adoption.dropped]
-            + [f"port: {item}" for item in core.override_items(adoption.selection.ports)]
-            + [f"moved: {item}" for item in adoption.moved]
-            + [f"new: {item}" for item in adoption.new]
-            + [f"kept-out: {item}" for item in adoption.not_carried])
-
-
-def adopt(catalog, args):
-    """--adopt: 0 written (or, with --dry-run, would be), 2 not a compose file, 3 conflicts."""
-    plain = args.report or args.dry_run
-    try:
-        with open(args.adopt, encoding="utf-8") as handle:
-            text = handle.read()
-    except UnicodeDecodeError as err:
-        say.error(f"{args.adopt} is no text: {err}")
-        return 2
-    tpot_type = args.tpot_type or core.adopt_type(text, core.env_value("TPOT_TYPE"))
-    old_ports = None
-    if args.old_catalog:
-        try:
-            with open(args.old_catalog, encoding="utf-8") as handle:
-                old_ports = core.old_catalog_ports(handle.read())
-        except (OSError, UnicodeDecodeError):
-            old_ports = None
-        if old_ports is None:
-            say.warn(f"{args.old_catalog} cannot be read as a catalogue, no host port is carried.", sys.stderr)
-    try:
-        adoption = core.adopt(catalog, text, tpot_type, old_ports)
-    except core.CustomizerError as err:
-        say.error(f"{args.adopt}: {err}")
-        return 2
-    result = core.resolve(catalog, adoption.selection, args.max_networks, strict=True)
-    if plain:
-        for line in adoption_lines(adoption):
-            print(line, flush=True)
-    else:
-        for finding in adoption.findings:
-            say.info(finding.text)
-        for item in adoption.dropped:
-            say.warn(f"Dropped: {item}")
-        for item in core.override_items(adoption.selection.ports):
-            say.info(f"Host port: {item}")
-        for item in adoption.moved:
-            say.info(f"Moved by the release: {item}")
-        for item in adoption.new:
-            say.info(f"New: {item}")
-        for item in adoption.not_carried:
-            say.warn(f"Left out: {item}")
-    report(result.findings)
-    if result.errors:
-        say.error(f"The selection of {args.adopt} has conflicts, nothing written.")
-        return 3
-    text = core.render(catalog, result)
-    if args.dry_run:
-        return 0
-    output = args.output or os.path.join(core.REPO_DIR, "docker-compose-custom.yml")
-    try:
-        core.write_output(text, output)  # a temp file and os.replace
-    except (OSError, core.CustomizerError) as err:
-        say.error(f"{output} is not written: {' '.join(str(err).split())}")
-        return 2
-    say.ok(f"{output} is written from the {result.selection.base} edition.", sys.stderr if plain else None)
-    return 0
-
-
 def next_steps(path, role):
     name = os.path.basename(path)
     say.ok(f"{path} is written.")
@@ -223,14 +143,14 @@ def main(argv=None):
         if args.check_install:
             with open(args.check_install, encoding="utf-8") as handle:
                 text = handle.read()
-            if core.adopt_type(text) == "MOBILE" and args.tpot_type != "MOBILE":
+            selection = core.parse_header(text)
+            base = selection.base if selection else core.edition_of(text.split("\n"))
+            if base == "MOBILE" and args.tpot_type != "MOBILE":
                 raise core.CustomizerError("a MOBILE base needs install.sh -t m")
             if args.tpot_type == "MOBILE":
                 core.mobile_services(text, installing=True)
             return 0
         catalog = core.Catalog()
-        if args.adopt:
-            return adopt(catalog, args)
         if args.rebuild:
             with open(args.rebuild, encoding="utf-8") as handle:
                 text = handle.read()

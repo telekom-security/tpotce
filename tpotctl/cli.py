@@ -80,8 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     sudo = sub.add_parser("sudo", help="check or change this user's sudo mode (default: status)")
     sudo_arguments(sudo)
     sub.add_parser("update", help="update T-Pot, runs update.sh with your options (it asks before a loss of "
-                                  "data, without a terminal --accept-data-loss confirms one; a compose file of "
-                                  "your own it adapts after a yes, without a terminal with --adapt-compose)")
+                                  "data, without a terminal --accept-data-loss confirms one)")
     sub.add_parser("restore", help="restore a backup, runs restore.sh with your options")
     sub.add_parser("customize", help="choose edition, services and ports, runs compose/customizer.py")
     install = sub.add_parser("install", help="install T-Pot on this host with the assistant (install.sh -s does it "
@@ -1999,10 +1998,10 @@ def run_sensor_hive_address(args, registry, console) -> int:
                          f"next start (sudo systemctl restart tpot)", console.file)
             elif kind == "logstash":
                 say.warn(f"{name} has TPOT_HIVE_IP={address}, but its compose file still names logstash, which sends "
-                         f"nothing in this release: on the sensor run ~/tpotce/update.sh --adapt-compose", console.file)
+                         f"nothing in this release: on the sensor run tpot customize", console.file)
             elif kind == "none":
                 say.warn(f"{name} has TPOT_HIVE_IP={address}, but runs nothing that sends to this HIVE: on the sensor "
-                         f"run ~/tpotce/update.sh --adapt-compose or tpot customize", console.file)
+                         f"run tpot customize", console.file)
             elif name in done:
                 sent.add(name)
                 if kind == "heartbeat":

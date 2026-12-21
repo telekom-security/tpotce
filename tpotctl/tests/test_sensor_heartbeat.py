@@ -135,7 +135,7 @@ class EntrypointTest(unittest.TestCase):
         done = self.run_entrypoint()
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertEqual(done.stderr, "Logstash does not run on a SENSOR: Fluent Bit sends its logs, adapt "
-                                      "docker-compose.yml (tpot customize or update.sh --adapt-compose).\n")
+                                      "docker-compose.yml (tpot customize).\n")
         self.assertFalse(self.captured.exists(), "Logstash started")
         self.assertFalse(tracked.exists(), "no Listbot, no Elasticsearch")
         self.assertEqual(sorted((self.root / "etc/listbot").iterdir()), [])
