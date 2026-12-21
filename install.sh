@@ -1489,7 +1489,7 @@ sudo_rs_become_exe() {
   # ansible-core devel only, so point Ansible at the traditional sudo, which
   # Ubuntu still ships next to sudo-rs. Only needed where a become password is
   # entered, passwordless sudo never shows a prompt.
-  if [ -n "${myANSIBLE_BECOME_EXE}" ];
+  if [ "${#myANSIBLE_BECOME_EXE[@]}" -gt 0 ];
     then
       return
   fi
@@ -1497,7 +1497,7 @@ sudo_rs_become_exe() {
   for myEXE in /usr/bin/sudo.ws $(update-alternatives --list sudo 2>/dev/null | grep -v -- '-rs$'); do
     if [ -x "${myEXE}" ];
       then
-        myANSIBLE_BECOME_EXE="-e ansible_become_exe=${myEXE}"
+        myANSIBLE_BECOME_EXE=(-e "ansible_become_exe=${myEXE}")
         fuUI_INFO "‘sudo‘ is sudo-rs, whose password prompt Ansible cannot read."
         fuUI_INFO "Setting the Ansible become executable to ${myEXE}."
         echo
@@ -2567,14 +2567,14 @@ root_cleanup() {
 }
 
 root_handover() {
-  local myENTRY myNAME myX myUID myGID myGECOS myHOME mySHELL myMIN mySTATE myGROUP myRC myTRACE=""
+  local myENTRY myNAME myX myUID myGID myHOME mySHELL myMIN mySTATE myGROUP myRC myTRACE=""
   local -a myCHILD_ARGS=() myROOT_PACKAGES=()
   [ "${BASH_SOURCE[0]}" != environment ] && [ -f "${BASH_SOURCE[0]}" ] && [ -r "${BASH_SOURCE[0]}" ] \
     || usage_error "Save install.sh to a file before using --user; the same script must run as the selected user."
   [[ "${myROOT_USER}" =~ ^[A-Za-z_][A-Za-z0-9_.-]*[$]?$ ]] \
     || usage_error "--user must name an existing normal user."
   myENTRY=$(getent passwd "${myROOT_USER}") || usage_error "--user must name an existing normal user."
-  IFS=: read -r myNAME myX myUID myGID myGECOS myHOME mySHELL <<< "${myENTRY}"
+  IFS=: read -r myNAME myX myUID myGID _ myHOME mySHELL <<< "${myENTRY}"
   myMIN=$(awk '$1 == "UID_MIN" {print $2}' /etc/login.defs)
   [[ "${myMIN}" =~ ^[1-9][0-9]*$ && "${myUID}" =~ ^[1-9][0-9]*$ ]] \
     && [ "${myUID}" -ge "${myMIN}" ] && [ "${myNAME}" = "${myROOT_USER}" ] \
@@ -2761,8 +2761,9 @@ install_pull_images() {
 install_sudo_mode() {
   local myPLAY="${HOME}/tpotce/installer/install/sudo_mode.yml" myVARS myCLEANUP=false
   [ "$1" != false ] || myCLEANUP=true
+  # shellcheck disable=SC2054 # the comma makes 127.0.0.1 an inventory list for Ansible
   local -a myCOMMAND=(ansible-playbook "${myPLAY}" -i 127.0.0.1, -c local
-                      "${myANSIBLE_BECOME_OPTION[@]}" ${myANSIBLE_BECOME_EXE}
+                      "${myANSIBLE_BECOME_OPTION[@]}" "${myANSIBLE_BECOME_EXE[@]}"
                       -e "tpot_sudo_action=${mySUDO_MODE}" -e "tpot_sudo_prepare=$1"
                       -e "tpot_cleanup_install=${myCLEANUP}")
   [ -f "${myPLAY}" ] || {
@@ -2874,7 +2875,7 @@ myNO_AUTO_UPDATES=""
 myPHASE="checks"
 # Ansible become executable, empty means the Ansible default. See
 # sudo_rs_become_exe.
-myANSIBLE_BECOME_EXE=""
+myANSIBLE_BECOME_EXE=()
 # Where to install T-Pot from. Empty means: work it out in resolve_tpot_source.
 myTPOT_BRANCH="${TPOT_BRANCH}"
 myTPOT_REPO_URL="${TPOT_REPO_URL}"
@@ -2954,6 +2955,7 @@ while getopts ":sb:r:t:u:p:P:B:c:UnMh-:" opt; do
   esac
 done
 
+# shellcheck disable=SC2154 # myEXIT is set at the start of the trap string itself
 trap 'myEXIT=$?; cleanup_password_files || myEXIT=1; exit "${myEXIT}"' EXIT
 trap 'exit 130' INT TERM HUP
 
@@ -3017,6 +3019,7 @@ myPACKAGES_DEBIAN="ansible apache2-utils cracklib-runtime git python3-venv wget"
 # 0.0.0.0, so a loopback listener counts as well.
 myCONFLICT_PORTS="tcp/25 tcp/53 udp/53"
 
+# shellcheck disable=SC2120 # the file is an optional argument, the tests pass another one
 fuIS_RPI_OS() {
   local myFILE="${1:-/etc/rpi-issue}"
   [ -e "${myFILE}" ] || return 1
@@ -3086,10 +3089,12 @@ if [[ "$(uname -r 2>/dev/null)" =~ [Mm]icrosoft ]];
 fi
 
 # Debian and Raspberry Pi OS (identified by /etc/rpi-issue) are the only supported host platforms.
+# shellcheck disable=SC2034 # the table tests compare with installer.SUPPORTED
 mySUPPORTED_DISTRIBUTIONS=("Debian GNU/Linux")
 myCURRENT_DISTRIBUTION=$(awk -F= '/^NAME/{print $2}' /etc/os-release 2>/dev/null | tr -d '"')
 myCURRENT_OS_ID=$(awk -F= '/^ID=/{print $2}' /etc/os-release 2>/dev/null | tr -d '"')
 myVERSION_ID=$(awk -F= '/^VERSION_ID/{print $2}' /etc/os-release 2>/dev/null | tr -d '"')
+# shellcheck disable=SC2034 # mySUPPORTED_VERSION: the table tests compare with installer.SUPPORTED
 case ${myCURRENT_DISTRIBUTION} in
   "Debian GNU/Linux")
     mySUPPORTED_VERSION="13"
@@ -3369,9 +3374,7 @@ if ! install_sudo_mode true; then
 fi
 fuUI_INFO "Now running T-Pot Ansible Installation Playbook ..."
 echo
-# neither a repository URL nor a git reference contains a space, so the
-# unquoted expansion below splits into exactly four arguments
-myANSIBLE_EXTRA_VARS="-e tpot_repo=${myTPOT_REPO_URL} -e tpot_branch=${myTPOT_BRANCH} -e tpot_install_type=${myTPOT_TYPE}"
+myANSIBLE_EXTRA_VARS=(-e "tpot_repo=${myTPOT_REPO_URL}" -e "tpot_branch=${myTPOT_BRANCH}" -e "tpot_install_type=${myTPOT_TYPE}")
 if [ -n "${myMARKS}" ];
   then
     myTASKS=$(ANSIBLE_INJECT_FACT_VARS=False ansible-playbook ${myANSIBLE_TPOT_PLAYBOOK} -i 127.0.0.1, -c local \
@@ -3385,8 +3388,9 @@ mark_phase playbook
 # silently working until then, and it keeps the deprecation warnings out of the
 # log. PYTHON_INTERPRETER=auto_silent keeps the interpreter discovery hint out,
 # the discovery itself is unchanged.
+# shellcheck disable=SC2054 # the comma makes 127.0.0.1 an inventory list for Ansible
 myANSIBLE_COMMAND=(ansible-playbook "${myANSIBLE_TPOT_PLAYBOOK}" -i 127.0.0.1, -c local --tags "${myANSIBLE_TAG}"
-                   "${myANSIBLE_BECOME_OPTION[@]}" ${myANSIBLE_BECOME_EXE} ${myANSIBLE_EXTRA_VARS})
+                   "${myANSIBLE_BECOME_OPTION[@]}" "${myANSIBLE_BECOME_EXE[@]}" "${myANSIBLE_EXTRA_VARS[@]}")
 run_ansible "${myANSIBLE_COMMAND[@]}"
 
 # Something went wrong
