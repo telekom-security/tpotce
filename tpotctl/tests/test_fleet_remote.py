@@ -23,6 +23,16 @@ VERSION = "fleet-target"
 REMOTE = Path(base.REPO, "tpotctl", "fleet_remote.py")
 
 
+def debian_13() -> bool:
+    """The host is Debian 13 by its os-release, which update.sh reads by its fixed path."""
+    try:
+        fields = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+    except OSError:
+        return False
+    return (fields.get("ID", "").strip("\"'") == "debian"
+            and fields.get("VERSION_ID", "").strip("\"'").split(".")[0] == "13")
+
+
 class SensorHome(base.Harness):
 
     def setUp(self):
@@ -108,7 +118,8 @@ class SensorHome(base.Harness):
 
 class PrepareTest(SensorHome):
 
-    @unittest.skipUnless(sys.platform == "linux", "the real updater needs GNU host tools")
+    @unittest.skipUnless(sys.platform == "linux" and debian_13(),
+                         "the real updater checks this host: Debian 13 only (/etc/os-release cannot be stubbed)")
     def test_real_target_data_loss_check_runs_outside_the_installed_checkout(self):
         source = Path(base.REPO)
         current_version = (source / "version").read_text().strip()
@@ -124,8 +135,10 @@ class PrepareTest(SensorHome):
             stream.write("TPOT_VERSION=24.04.0\nTPOT_REPO=ghcr.io/telekom-security\nTPOT_DATA_PATH=./data\n")
         self.stub("sudo", '#!/bin/sh\n[ "$1" != -n ] || shift\n'
                   '[ "$1" != -v ] || exit 0\nexec "$@"\n')
-        # the updater's platform check asks for the machine (uname -m), not only the system
+        # the updater's platform check asks for the machine (uname -m) and the userland (getconf), not
+        # only the system
         self.stub("uname", '#!/bin/sh\n[ "$1" != -m ] || { echo x86_64; exit 0; }\necho Linux\n')
+        self.stub("getconf", '#!/bin/sh\n[ "$1" != LONG_BIT ] || { echo 64; exit 0; }\nexit 1\n')
         self.stub("docker", '#!/bin/sh\n[ "$1" != info ] || echo "$HOME"\nexit 0\n')
         self.stub("curl", "#!/bin/sh\nexit 7\n")
         self.stub("wget", "#!/bin/sh\nexit 7\n")
