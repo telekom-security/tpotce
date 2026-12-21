@@ -666,9 +666,12 @@ main() {
   MAPPED_HTTP_PORT="$(test_get_mapped_port "${TEST_NAME}" "8000")" || test_die "Could not resolve mapped host port for 8000/tcp"
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_HTTP_PORT} maps to container port 8000/tcp"
 
-  local pjl_token="miniprint-pjl-$(date +%s)-$$"
-  local ps_token="miniprint-ps-$(date +%s)-$$"
-  local http_token="miniprint-http-$(date +%s)-$$"
+  local pjl_token
+  pjl_token="miniprint-pjl-$(date +%s)-$$"
+  local ps_token
+  ps_token="miniprint-ps-$(date +%s)-$$"
+  local http_token
+  http_token="miniprint-http-$(date +%s)-$$"
 
   test_info "Running Miniprint PJL probe with token: ${pjl_token}"
   run_pjl_probe_with_retries "${pjl_token}" || test_die "Miniprint PJL probe failed on ${TEST_BIND_IP}:${MAPPED_RAW_PORT}"

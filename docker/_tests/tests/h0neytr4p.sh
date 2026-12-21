@@ -388,8 +388,10 @@ main() {
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_HTTP_PORT} maps to container port 80/tcp"
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_HTTPS_PORT} maps to container port 443/tcp"
 
-  local http_token="h0neytr4p-http-test-$(date +%s)-$$"
-  local https_token="h0neytr4p-https-test-$(date +%s)-$$"
+  local http_token
+  http_token="h0neytr4p-http-test-$(date +%s)-$$"
+  local https_token
+  https_token="h0neytr4p-https-test-$(date +%s)-$$"
 
   test_info "Running H0neytr4p HTTP env_config_file probe with token: ${http_token}"
   run_trap_probe_with_retries "http" "${MAPPED_HTTP_PORT}" "${http_token}" || test_die "H0neytr4p HTTP probe failed on ${TEST_BIND_IP}:${MAPPED_HTTP_PORT}"

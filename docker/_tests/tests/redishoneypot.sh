@@ -445,10 +445,10 @@ assert_stdout_lifecycle_only() {
   local output=""
 
   output="$(test_compose logs --no-color --no-log-prefix 2>/dev/null || true)"
-  if ! grep -F '"event":"start"' <<< "${output}" | grep -F "\"profile\":\"${PROFILE}\"" | grep -q -F '"log_stdout":false'; then
+  if ! grep -q -F '"log_stdout":false' <<< "$(grep -F '"event":"start"' <<< "${output}" | grep -F "\"profile\":\"${PROFILE}\"")"; then
     test_die "RedisHoneyPot start event with profile ${PROFILE} and log_stdout false missing in Docker logs"
   fi
-  if ! grep -F '"event":"start"' <<< "${output}" | grep -F '"max_clients_per_ip":16' | grep -F '"max_data_bytes":67108864' | grep -q -F '"max_reply_bytes":33554432'; then
+  if ! grep -q -F '"max_reply_bytes":33554432' <<< "$(grep -F '"event":"start"' <<< "${output}" | grep -F '"max_clients_per_ip":16' | grep -F '"max_data_bytes":67108864')"; then
     test_die "RedisHoneyPot start event lacks the limits of the image (16 clients per address, 64 MiB data and 32 MiB reply budget)"
   fi
   if grep -q -E '"event":"(connect|command|close|protocol_error)"' <<< "${output}"; then
@@ -499,7 +499,8 @@ main() {
   MAPPED_REDIS_PORT="$(test_get_mapped_port "${TEST_NAME}" "6379")" || test_die "Could not resolve mapped host port for 6379/tcp"
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_REDIS_PORT} maps to container port 6379/tcp"
 
-  local token="redishoneypot-test-$(date +%s)-$$"
+  local token
+  token="redishoneypot-test-$(date +%s)-$$"
 
   test_info "Running RedisHoneyPot Redis probe with token: ${token}"
   run_redis_probe_with_retries "${token}" || test_die "RedisHoneyPot probe failed on ${TEST_BIND_IP}:${MAPPED_REDIS_PORT}"

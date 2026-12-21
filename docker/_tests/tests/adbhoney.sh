@@ -359,7 +359,8 @@ main() {
   MAPPED_PORT="$(test_get_mapped_port "${TEST_NAME}" "5555")" || test_die "Could not resolve mapped host port for 5555/tcp"
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_PORT} maps to container port 5555/tcp"
 
-  local token="adbhoney-test-$(date +%s)-$$"
+  local token
+  token="adbhoney-test-$(date +%s)-$$"
   test_info "Running ADB protocol probe with token: ${token}"
   run_adb_probe_with_retries "${token}" || test_die "ADB protocol probe failed on ${TEST_BIND_IP}:${MAPPED_PORT}"
   test_ok "ADB protocol probe succeeded"

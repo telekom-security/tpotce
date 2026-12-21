@@ -2090,7 +2090,7 @@ assert_rotation_keeps_identity() {
   COWRIE_PERSONA_ROTATION="${ROTATION_DAYS}" test_compose up -d --no-build >/dev/null || return 1
   test_wait_for_container || return 1
 
-  until test_compose logs --no-color 2>/dev/null | grep -F -q "Keeping Cowrie persona ${persona} drawn"; do
+  until grep -F -q "Keeping Cowrie persona ${persona} drawn" <<< "$(test_compose logs --no-color 2>/dev/null)"; do
     (( SECONDS < deadline )) || { printf 'No "Keeping Cowrie persona %s" line with COWRIE_PERSONA_ROTATION=%s\n' "${persona}" "${ROTATION_DAYS}" >&2; return 1; }
     sleep 1
   done

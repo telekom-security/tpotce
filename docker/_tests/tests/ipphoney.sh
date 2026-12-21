@@ -292,7 +292,8 @@ main() {
   wait_for_named_container "${PROBE_CONTAINER_NAME}" || test_die "IPPHoney probe helper did not stay running"
   test_ok "Containers are running"
 
-  local token="ipphoney-test-$(date +%s)-$$"
+  local token
+  token="ipphoney-test-$(date +%s)-$$"
 
   test_info "Running IPPHoney HTTP probe with token: ${token}"
   run_ipphoney_probe "${token}" || test_die "IPPHoney probe failed on ipphoney:631"

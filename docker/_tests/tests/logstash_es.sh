@@ -156,7 +156,7 @@ logs_of() {
 wait_for_log() {
   local deadline=$(( SECONDS + WAIT_SECONDS ))
   while (( SECONDS < deadline )); do
-    logs_of "$1" | grep -q -F -- "$2" && return 0
+    grep -q -F -- "$2" <<< "$(logs_of "$1")" && return 0
     sleep 2
   done
   test_die "No '$2' in the log of $1 after ${WAIT_SECONDS} s"
@@ -196,7 +196,7 @@ check_waiting() {
     sleep 1
   done
   [[ -n "${first}" ]] && (( SECONDS - first > 15 )) || test_die "(a) Logstash is not healthy while it waits: ${state:-no health}"
-  ! logs_of logstash | grep -q -F "Index templates in place" || test_die "(a) Logstash did not wait"
+  ! grep -q -F "Index templates in place" <<< "$(logs_of logstash)" || test_die "(a) Logstash did not wait"
   test_ok "(a) Logstash waits and stays healthy for $(( SECONDS - first )) s: ${line}"
 }
 
@@ -248,7 +248,7 @@ assert m["tpot_version"] == sys.argv[1], m' "${VERSION}" <<<"$(es GET /_index_te
       -H 'Content-Type: application/json' -H 'X-TPot-Ingest: 2' -H 'X-TPot-Sensor: logstash-es' \
       --data-binary "${event}" || true
     es POST /logstash-*/_refresh >/dev/null || true
-    if es GET '/logstash-*/_search?q=message:logstash_es&size=0' | grep -q '"value":[1-9]'; then
+    if grep -q '"value":[1-9]' <<< "$(es GET '/logstash-*/_search?q=message:logstash_es&size=0')"; then
       found=1
       break
     fi

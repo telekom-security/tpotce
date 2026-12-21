@@ -381,7 +381,8 @@ main() {
   MAPPED_PORT="$(test_get_mapped_port "${TEST_NAME}" "2575")" || test_die "Could not resolve mapped host port for 2575/tcp"
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_PORT} maps to container port 2575/tcp"
 
-  local token="medpot-test-$(date +%s)-$$"
+  local token
+  token="medpot-test-$(date +%s)-$$"
 
   test_info "Running Medpot HL7 probe with token: ${token}"
   run_hl7_probe_with_retries "${token}" || test_die "Medpot HL7 probe failed on ${TEST_BIND_IP}:${MAPPED_PORT}"

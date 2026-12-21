@@ -488,7 +488,8 @@ main() {
   [[ "${identity}" =~ ^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*){1,3}$ ]] || test_die "Stored server name is no host name: ${identity}"
   test_ok "Server name of this install: ${identity}"
 
-  local token="mailoney-test-$(date +%s)-$$"
+  local token
+  token="mailoney-test-$(date +%s)-$$"
   local attachment_sha256
 
   test_info "Running Mailoney SMTP, STARTTLS and SMTPS probes with token: ${token}"

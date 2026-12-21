@@ -370,7 +370,8 @@ main() {
   MAPPED_HTTP_PORT="$(test_get_mapped_port "${TEST_NAME}" "8080")" || test_die "Could not resolve mapped host port for 8080/tcp"
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_HTTP_PORT} maps to container port 8080/tcp"
 
-  local token="go-pot-test-$(date +%s)-$$"
+  local token
+  token="go-pot-test-$(date +%s)-$$"
 
   test_info "Running Go-Pot HTTP probe with token: ${token}"
   run_http_probe_with_retries "${token}" || test_die "Go-Pot HTTP probe failed on ${TEST_BIND_IP}:${MAPPED_HTTP_PORT}"

@@ -191,7 +191,7 @@ check_identity_fallback() {
   while (( SECONDS < deadline )); do
     if grep -E -q ' BannerFile /dev/shm/endlessh/banner.txt lines=[0-9]+$' "${FALLBACK_LOG_DIR}/endlessh.log" 2>/dev/null \
       && docker exec "${container}" test -s /dev/shm/endlessh/banner.txt; then
-      docker logs "${container}" 2>&1 | grep -q 'is not writable, the values of this install are not kept' \
+      grep -q 'is not writable, the values of this install are not kept' <<< "$(docker logs "${container}" 2>&1)" \
         || test_die "No warning about the missing identity folder in the Docker logs"
       [[ "$(docker inspect -f '{{.State.Status}}' "${container}")" == "running" ]] \
         || test_die "Endlessh without an identity folder did not stay running"
