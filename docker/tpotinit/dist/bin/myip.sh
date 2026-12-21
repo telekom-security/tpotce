@@ -41,12 +41,10 @@ function valid_ip()
   local  stat=1
 
   if [[ $ip =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
-    OIFS=$IFS
-    IFS='.'
-    ip=($ip)
-    IFS=$OIFS
-    [[ ${ip[0]} -le 255 && ${ip[1]} -le 255 \
-        && ${ip[2]} -le 255 && ${ip[3]} -le 255 ]]
+    local -a octets
+    IFS='.' read -r -a octets <<< "$ip"
+    [[ ${octets[0]} -le 255 && ${octets[1]} -le 255 \
+        && ${octets[2]} -le 255 && ${octets[3]} -le 255 ]]
     stat=$?
   fi
   return $stat
@@ -65,7 +63,7 @@ shuffle() {
 }
 # if we have dig and a list of dns methods, try that first
 if hash dig 2>/dev/null && [ ${#dnslist[*]} -gt 0 ]; then
-  eval array=( \"\${dnslist[@]}\" )
+  array=( "${dnslist[@]}" )
   shuffle
   for cmd in "${array[@]}"; do
     [ "$verbose" == 1 ] && echo Trying: $cmd 1>&2
@@ -89,7 +87,7 @@ if [ -z "$curl_or_wget" ]; then
   echo "Neither curl nor wget found. Cannot use http method." >&2
   exit 1
 fi
-eval array=( \"\${httplist[@]}\" )
+array=( "${httplist[@]}" )
 shuffle
 for url in "${array[@]}"; do
   [ "$verbose" == 1 ] && echo Trying: $curl_or_wget "$url" 1>&2

@@ -3,8 +3,7 @@
 # Backup all Kibana objects
 # Make sure Kibana is available
 myKIBANA="http://127.0.0.1:64296"
-myKIBANASTATUS=$(curl -s -f -o /dev/null "${myKIBANA}/api/status")
-if ! [ "$?" = "0" ]
+if ! curl -s -f -o /dev/null "${myKIBANA}/api/status"
   then
     echo "### Kibana is not available."
     exit
@@ -14,7 +13,6 @@ if ! [ "$?" = "0" ]
 fi
 
 # Export Kibana config
-myDATE=$(date +%Y%m%d%H%M)
 echo "### Exporting Kibana config."
 curl -X POST "${myKIBANA}/api/saved_objects/_export" \
   -H "kbn-xsrf: true" \

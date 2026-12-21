@@ -1,8 +1,9 @@
 #!/bin/ash
+# shellcheck shell=busybox
 set -eo pipefail
 
 # Let's ensure normal operation on exit or if interrupted ...
-function fuCLEANUP {
+fuCLEANUP () {
   exit 0
 }
 trap fuCLEANUP EXIT
@@ -19,21 +20,21 @@ myIMAGERULES="/var/lib/suricata/image/suricata.rules"
 myFILTER="/tmp/capture.bpf"
 
 # Check internet availability
-function fuCHECKINET () {
+fuCHECKINET () {
 mySITES=$1
 error=0
 for i in $mySITES;
   do
     if ! curl --connect-timeout 5 -Is "$i" > /dev/null 2>&1;
       then
-        let error+=1
+        error=$((error + 1))
     fi;
   done;
   echo $error
 }
 
 # True if the file is missing, empty or 24h and older (same as the Listbot cache of Logstash)
-function fuNEEDSUPDATE () {
+fuNEEDSUPDATE () {
   local myFILE=$1
   if [ ! -s "$myFILE" ] || [ -n "$(find "$myFILE" -mmin +1439)" ];
     then
@@ -43,12 +44,12 @@ function fuNEEDSUPDATE () {
 }
 
 # Age of a file in hours
-function fuAGE () {
+fuAGE () {
   echo $(( ( $(date +%s) - $(date -r "$1" +%s) ) / 3600 ))
 }
 
 # What a merged ruleset depends on, a change triggers a rebuild
-function fuRULESID () {
+fuRULESID () {
   { echo "${myOINKCODE}|${FROMURL}"
     suricata -V 2>/dev/null
     cat /etc/suricata/enable.conf /etc/suricata/disable.conf /etc/suricata/modify.conf /etc/suricata/update.yaml 2>/dev/null
@@ -56,7 +57,7 @@ function fuRULESID () {
 }
 
 # Enable or disable the ET Pro ruleset, a local change of the sources only
-function fuSOURCES () {
+fuSOURCES () {
   if [ "${myOINKCODE}" != "" ] && [ "${myOINKCODE}" != "OPEN" ];
     then
       suricata-update -q enable-source et/pro secret-code="${myOINKCODE}"
@@ -68,7 +69,7 @@ function fuSOURCES () {
 
 # Download the rulesets from FROMURL (tar.gz with a rules/ folder), replaces the
 # previous ones only if all downloads succeed
-function fuFROMURL () {
+fuFROMURL () {
   [ -z "$FROMURL" ] && return 0
   local myNEW="${myCACHE}/fromurl.new"
   rm -rf "${myNEW}" && mkdir -p "${myNEW}"
@@ -85,7 +86,7 @@ function fuFROMURL () {
 }
 
 # Build the merged ruleset into the cache, $1 = online | offline
-function fuBUILDRULES () {
+fuBUILDRULES () {
   local myARGS="-q --no-test --no-reload -o /tmp/rules-new"
   [ "$1" == "offline" ] && myARGS="${myARGS} --offline"
   [ -d "${myCACHE}/fromurl/rules" ] && myARGS="${myARGS} --local ${myCACHE}/fromurl/rules"

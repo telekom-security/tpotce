@@ -24,6 +24,8 @@ while getopts ":LS:djlf:i:m:o:pr:s:t:u:" myOPT;
     case "${myOPT}" in
       j) myJSON="" ;;
       o) myOUT="" ;;
+      # every other option (and a wrong one) goes to p0f unchanged
+      *) ;;
     esac
 done
 OPTIND=1

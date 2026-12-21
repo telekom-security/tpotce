@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2089,SC2090,SC2166,SC2010,SC2336 # the build script of p0f 3.09b as upstream wrote it; -DVERSION=\"$VERSION\" needs the quotes inside the word (a C string)
 #
 # p0f - build script
 # ------------------

@@ -44,7 +44,7 @@ mySITES=$1
 error=0
 for i in $mySITES;
   do
-    curl "${myCURLOPTS[@]}" --connect-timeout 5 -Is $i 2>&1 > /dev/null
+    curl "${myCURLOPTS[@]}" --connect-timeout 5 -Is $i > /dev/null 2>&1
       if [ $? -ne 0 ];
         then
           let error+=1

@@ -1,4 +1,5 @@
 #!/bin/ash
+# shellcheck shell=busybox
 #
 # ewsposter runs one ews.py pass (-l 0) after the other, with a pause of 10 to 60 s between them,
 # drawn once per start.
