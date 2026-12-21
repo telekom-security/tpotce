@@ -45,6 +45,10 @@ Post-build container tests; they require the image to already exist locally and 
 - `python3 -m unittest discover tpotctl/tests` runs the non-UI tests; the Textual UI tests are skipped there and run with the venv: `~/.local/share/tpotce/venv/bin/python -m unittest discover tpotctl/tests`.
 - After changing `tpotctl/requirements.in`: `uv pip compile tpotctl/requirements.in --universal --generate-hashes --python-version 3.9 --only-binary :all: --no-header -o tpotctl/requirements.txt`, then put the header comment back.
 
+### Whole suite and the retired list (`release/`)
+- `release/ci.sh [--strict]` prepares its tools (the venv of `tpot setup`, gum and yq on Linux, a venv of its own with ruff and the libraries of the Cowrie tests, Python ≥ 3.10) and runs `compose/tests`, `tpotctl/tests`, `docker/cowrie/tests` and `docker/dionaea/tests` through `release/ci_run.py`; `--strict` (Linux) fails on a skip reason not in `release/ci-skips.json`. Never as root; exit 0 green, 1 red, 3 environment, 130 cancelled. About an hour; the reference run is `debian:13` as a regular user.
+- A retired thing never comes back: `release/retired.json` lists what T-Pot removed, `tpotctl/tests/test_retired.py` fails when one of them shows up again in a tracked file and `test_dead_code.py` on a `fu…` function nobody calls. `python3 -m tpotctl.retired` lists the finds, `--open [--tp N]` the entries still open (of one subproject).
+
 ### Shared sudo-mode backend
 
 - `uninstall.sh` uses `sudo_mode.stage_uninstall` to copy the shared play, `sudo_reconnect.yml`, module and private credential to0700 staging under `/tmp`. Its last privileged shell deletion precedes `safe_remove` with `tpot_cleanup_install=true`; the system Ansible/Python stay installed. The optional backup gets the same private credential. `--keep-sudo-rule` works in the shell, CLI and uninstall screen; unknown/unsafe alternatives retain the grant with a warning. The remove play exposes the operation only via `[never, tpot_sudo]`. EXIT/cancellation clean staging and transferred password files, cleanup failures are visible and nonzero, and failed Manager exec removes its collected password. Real integration replaces only package/service removal, not sudo, checkout deletion or the final staged play.
@@ -169,4 +173,4 @@ object changes (the manifest's source is committed history, not the working tree
   - Python dependencies only through `tpotctl/requirements.in` / `requirements.txt` (hashes, wheels only), nothing installed outside the venv besides the distro PyYAML.
   - A new admin task becomes a `tpot` sub-command and/or menu entry, not another standalone script. Every menu pane needs a sub-command (`tpotctl/tests/test_app.py` checks it).
   - Run both `compose/tests` and `tpotctl/tests` (the latter also with the venv for the UI tests).
-- CI (`.github/workflows/`) only runs a README link checker and issue housekeeping — there is no automated build or test in CI, so run the relevant smoke test locally.
+- CI (`.github/workflows/`) only runs a README link checker and issue housekeeping; there are no tests in CI yet. `release/ci.sh --strict` runs the whole suite: run it when a change reaches beyond the tests of its own area. Smoke tests stay local: run the relevant one.
