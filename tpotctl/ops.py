@@ -570,8 +570,8 @@ def _os_release(path: str) -> Dict[str, str]:
 
 
 def installation() -> str:
-    """The checkout of the installed T-Pot as the scripts name it ($HOME/tpotce). It is REPO_DIR, unless the
-    T-Pot Manager runs from another checkout."""
+    """The checkout of the installed T-Pot as the scripts name it: always $HOME/tpotce, wherever the T-Pot
+    Manager runs from."""
     return os.path.join(os.path.expanduser("~"), "tpotce")
 
 
