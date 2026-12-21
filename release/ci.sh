@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The CI of T-Pot: prepares its tools (the venv of the T-Pot Manager, gum and yq on Linux, ruff
-# in a venv of its own) and runs the test suites through release/ci_run.py. The one command for a
+# and the libraries of the cowrie tests in a venv of its own, Cowrie's fs.pickle) and runs the test suites through release/ci_run.py. The one command for a
 # maintainer and the GitHub workflow. Never as root.
 
 # an exported CDPATH turns a cd into a search that prints the folder it found ($(cd ... && pwd)
@@ -122,13 +122,18 @@ mySTRICT=()
 myCI_YQ_VERSION="4.53.3"   # mikefarah/yq, the yq-go of tpotinit's alpine:3.24
 myCI_YQ_SHA256_amd64="fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4"
 myCI_YQ_SHA256_arm64="578648e463a11c1b6db6010cbf41eafed6bee79466fcffa1bb446672cf7945ea"
+# the fs.pickle of the Cowrie commit of docker/cowrie/Dockerfile (tests.test_upstream_tree)
+myCI_COWRIE_COMMIT="085ed091a84ae1cee7f15b6e8aa549d11826a0f7"
+myCI_COWRIE_FS_SHA256="c54b9d6d550db961fb003cd94760918e2dce36d87632b3cfcb1205665731f941"
+myCI_COWRIE_FS="${myCACHE}/cowrie-fs-${myCI_COWRIE_COMMIT}.pickle"
 
 fuHELP () {
   fuUI_HELP "CI" "release/ci.sh [options]" \
     --about "Prepares the tools of the CI and runs the tests of compose/tests, tpotctl/tests,
 docker/cowrie/tests and docker/dionaea/tests through release/ci_run.py: the venv of the T-Pot
-Manager (tpot setup), gum and yq ${myCI_YQ_VERSION} (mikefarah) on Linux (${myGUM_DIR}) and
-ruff in a venv of its own (${myCI_VENV}).
+Manager (tpot setup), gum and yq ${myCI_YQ_VERSION} (mikefarah) on Linux (${myGUM_DIR}), ruff
+and the libraries of the cowrie tests in a venv of its own (${myCI_VENV}), which also runs
+docker/cowrie/tests, and the fs.pickle of Cowrie ${myCI_COWRIE_COMMIT:0:12} (${myCACHE}).
 Never as root. The log of the preparation is ${myLOG}." \
     --opt "--strict" "Fail on a skip reason not in release/ci-skips.json (Linux)" \
     --opt "-h, --help" "This help" \
@@ -208,14 +213,50 @@ fuCI_YQ () {
   return "${myRC}"
 }
 
+fuSHA256_OK () {
+  # fuSHA256_OK <sha256> <file>: the file has that sha256 (sha256sum, else shasum of macOS)
+  local mySUM
+  if command -v sha256sum >/dev/null;
+    then mySUM=$(sha256sum "$2" 2>/dev/null) || return 1
+    else mySUM=$(shasum -a 256 "$2" 2>/dev/null) || return 1
+  fi
+  [ "${mySUM%% *}" = "$1" ]
+}
+
+fuCI_COWRIE_FS () {
+  # Cowrie's fs.pickle of myCI_COWRIE_COMMIT (by the commit, never a tag) into myCI_COWRIE_FS, its
+  # sha256 checked; the tests read it as data only; rc 1 with the reason on stderr
+  local myURL myTMP myRC=0
+  if [ -f "${myCI_COWRIE_FS}" ] && fuSHA256_OK "${myCI_COWRIE_FS_SHA256}" "${myCI_COWRIE_FS}";
+    then echo "The fs.pickle of Cowrie ${myCI_COWRIE_COMMIT} is there."; return 0
+  fi
+  myURL="https://raw.githubusercontent.com/cowrie/cowrie/${myCI_COWRIE_COMMIT}/src/cowrie/data/fs.pickle"
+  myTMP=$(mktemp "${myCACHE}/cowrie-fs.XXXXXX") \
+    || { echo "No temporary file for the fs.pickle in ${myCACHE}." >&2; return 1; }
+  if command -v curl >/dev/null;
+    then curl -fsSL --max-time 120 -o "${myTMP}" "${myURL}" || myRC=$?
+    else wget -q -T 120 -O "${myTMP}" "${myURL}" || myRC=$?
+  fi
+  if [ "${myRC}" -ne 0 ] || [ ! -s "${myTMP}" ];
+    then echo "The download of ${myURL} failed." >&2; myRC=1
+  elif ! fuSHA256_OK "${myCI_COWRIE_FS_SHA256}" "${myTMP}";
+    then echo "The sha256 of the fs.pickle is not the one of release/ci.sh." >&2; myRC=1
+  elif ! mv -f "${myTMP}" "${myCI_COWRIE_FS}";
+    then echo "The fs.pickle could not be put into ${myCACHE}." >&2; myRC=1
+  fi
+  rm -f "${myTMP}"
+  return "${myRC}"
+}
+
 fuCI_RUFF () {
-  # the venv of ruff (release/ci-requirements.txt, hashes and wheels only)
+  # the ci-venv: ruff and the libraries of the cowrie tests (release/ci-requirements.txt, hashes and
+  # wheels only)
   if [ ! -x "${myCI_VENV}/bin/python" ] && ! python3 -m venv "${myCI_VENV}";
     then echo "The venv ${myCI_VENV} could not be made (python3 -m venv)." >&2; return 1
   fi
   "${myCI_VENV}/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes \
     --only-binary :all: -r "${myREPO}/release/ci-requirements.txt" \
-    || { echo "ruff could not be installed into ${myCI_VENV}." >&2; return 1; }
+    || { echo "ruff and the libraries of the cowrie tests could not be installed into ${myCI_VENV}." >&2; return 1; }
 }
 
 fuSTEP () {
@@ -249,6 +290,8 @@ cd "${myREPO}" || exit 3
 fuSTEP "The venv of the T-Pot Manager ..." "${myREPO}/tpot" setup
 if [ "$(uname -s)" = "Linux" ]; then fuSTEP "gum ..." fuCI_GUM; fuSTEP "yq ..." fuCI_YQ; fi
 fuSTEP "ruff ..." fuCI_RUFF
+fuSTEP "Cowrie fs.pickle ..." fuCI_COWRIE_FS
+export TPOT_COWRIE_FS_PICKLE="${myCI_COWRIE_FS}"
 export PATH="${myCI_VENV}/bin:${myGUM_DIR}:${PATH}"
 
 myPYTHON="${myDATA}/venv/bin/python"
@@ -257,7 +300,8 @@ if [ ! -x "${myPYTHON}" ];
 fi
 fuUI_INFO "The tests ..."
 myRC=0
-"${myPYTHON}" release/ci_run.py "${mySTRICT[@]}" compose/tests tpotctl/tests docker/cowrie/tests=docker/cowrie \
+"${myPYTHON}" release/ci_run.py "${mySTRICT[@]}" --python docker/cowrie/tests="${myCI_VENV}/bin/python" \
+  compose/tests tpotctl/tests docker/cowrie/tests=docker/cowrie \
   docker/dionaea/tests \
   || myRC=$?
 [ "${myRC}" -eq 130 ] && exit 130

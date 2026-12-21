@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import re
@@ -57,6 +58,8 @@ class T(unittest.TestCase):
     def test_skip(self):
         pass
 """
+
+PICKLE = b"tpot-cowrie-fs-stub"
 
 LIST = '[{"pattern": "^listed reason$", "why": "a test of the list"}]'
 
@@ -166,6 +169,34 @@ class RunTest(TempMixin, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("ci_run: 2 tests, 0 failures, 0 errors,", result.stdout)
 
+    def test_a_start_with_python_runs_under_that_interpreter(self):
+        folder = self.tempdir()
+        marker = os.path.join(folder, "ran")
+        wrapper = os.path.join(folder, "python")
+        with open(wrapper, "w", encoding="utf-8") as handle:
+            handle.write(f'#!/bin/sh\necho "$*" >> "{marker}"\nexec "{sys.executable}" "$@"\n')
+        os.chmod(wrapper, 0o755)
+        own, other = self.suite(PASS), self.suite(PASS)
+        result = self.ci("--python", f"{own}={wrapper}", own, other)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ci_run: 2 tests, 0 failures, 0 errors,", result.stdout)
+        with open(marker, encoding="utf-8") as handle:
+            calls = handle.read().splitlines()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn(own, calls[0])
+        self.assertNotIn(other, calls[0])
+
+    def test_python_for_no_start_or_no_executable_is_a_usage_error(self):
+        start, ran = self.suite(PASS), os.path.join(self.tempdir(), "ran")
+        later = self.suite(f"open({ran!r}, 'w').close()\n" + PASS)
+        for option in (f"{self.empty_dir()}={sys.executable}", f"={sys.executable}", f"{start}=",
+                       f"{start}={os.path.join(self.tempdir(), 'no-python')}", f"{start}={self.file('')}"):
+            with self.subTest(option=option):
+                result = self.ci("--python", option, start, later)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertNotIn("ci_run:", result.stdout)
+                self.assertFalse(os.path.exists(ran))
+
     def test_a_start_without_a_result_is_an_error(self):
         dead = self.suite("import os\n" + PASS.replace("pass", "os._exit(3)"))
         result = self.ci(dead, self.suite(PASS))
@@ -215,6 +246,25 @@ class RunTest(TempMixin, unittest.TestCase):
         self.assertRegex(out, r"(?m)^ci_run: 3 tests, 1 failures, 0 errors, 1 skipped \(1 allowed, 0 unlisted\)$")
 
 
+class CowrieCommitTest(unittest.TestCase):
+    def test_one_cowrie_commit_for_the_image_the_fs_pickle_and_the_pins(self):
+        def value(path: str, pattern: str) -> str:
+            with open(os.path.join(REPO, path), encoding="utf-8") as handle:
+                found = re.findall(pattern, handle.read(), re.M)
+            self.assertEqual(len(found), 1, f"{path}: {pattern}")
+            return found[0]
+
+        commits = {
+            "docker/cowrie/Dockerfile": value("docker/cowrie/Dockerfile", r"^ARG COWRIE_COMMIT=([0-9a-f]{40})\s*$"),
+            "release/ci.sh": value("release/ci.sh", r'^myCI_COWRIE_COMMIT="([0-9a-f]{40})"$'),
+            "release/ci-requirements.in": value("release/ci-requirements.in", r"^# cowrie-commit: ([0-9a-f]{40})\b"),
+        }
+        self.assertEqual(len(set(commits.values())), 1,
+                         f"{commits}: a new Cowrie commit also needs myCI_COWRIE_COMMIT and the sha256 of its "
+                         "fs.pickle (myCI_COWRIE_FS_SHA256) in release/ci.sh, and the twisted / lark pins of its "
+                         "requirements.txt in release/ci-requirements.in (then release/ci-requirements.txt anew)")
+
+
 class CiShellTest(unittest.TestCase):
     """release/ci.sh: the one command of the CI; a stub folder first in PATH, as in test_scripts.py."""
 
@@ -253,8 +303,10 @@ class CiShellTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "tpotce", "venv")))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, ".local", "share", "tpotce", "venv")))
 
-    def ci_repo(self, data_rc: int) -> str:
-        """A copy of ci.sh + ui.sh in a temp repo with stub tpot and venv pythons; returns ci.sh."""
+    def ci_repo(self, data_rc: int, pickle: bool = True) -> str:
+        """A copy of ci.sh + ui.sh in a temp repo with stub tpot and venv pythons; returns ci.sh.
+
+        The copy pins the sha256 of PICKLE, with pickle=True already in the cache, so no run downloads."""
         repo = os.path.join(self.tmp, "repo")
         os.makedirs(os.path.join(repo, "release"))
         os.makedirs(os.path.join(repo, "installer", "lib"))
@@ -264,7 +316,22 @@ class CiShellTest(unittest.TestCase):
                          (os.path.join(self.tmp, "cache", "tpotce", "ci-venv", "bin", "python"), 0),
                          (os.path.join(self.tmp, "data", "tpotce", "venv", "bin", "python"), data_rc)):
             self.script(path, f"exit {rc}")
-        return os.path.join(repo, "release", "ci.sh")
+        script = os.path.join(repo, "release", "ci.sh")
+        with open(script, encoding="utf-8") as handle:
+            text = handle.read()
+        text, count = re.subn(r'^myCI_COWRIE_FS_SHA256="[0-9a-f]{64}"$',
+                              f'myCI_COWRIE_FS_SHA256="{hashlib.sha256(PICKLE).hexdigest()}"', text, flags=re.M)
+        self.assertEqual(count, 1)
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        if pickle:
+            with open(self.cowrie_fs(text), "wb") as handle:
+                handle.write(PICKLE)
+        return script
+
+    def cowrie_fs(self, text: str) -> str:
+        commit = re.search(r'^myCI_COWRIE_COMMIT="([0-9a-f]{40})"$', text, re.M).group(1)
+        return os.path.join(self.tmp, "cache", "tpotce", f"cowrie-fs-{commit}.pickle")
 
     def script(self, path: str, text: str) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -302,6 +369,49 @@ class CiShellTest(unittest.TestCase):
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("sha256 of yq_linux_amd64", r.stdout + r.stderr)
         self.assertFalse(os.path.exists(os.path.join(data_bin, "yq")))
+
+    def test_a_cowrie_fs_with_a_wrong_checksum_exits_3(self):
+        script = self.ci_repo(0, pickle=False)
+        self.stub("uname", "echo Darwin")
+        self.stub("curl", 'while [ "$#" -gt 0 ]; do [ "$1" = "-o" ] && echo "not the pickle" > "$2"; shift; done')
+        r = self.ci(script)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("sha256 of the fs.pickle", r.stdout + r.stderr)
+        cache = os.path.dirname(self.cowrie_fs(open(script, encoding="utf-8").read()))
+        self.assertEqual([n for n in os.listdir(cache) if "cowrie-fs" in n], [])
+
+    def test_a_cowrie_fs_is_downloaded_by_its_commit_and_exported(self):
+        script = self.ci_repo(0, pickle=False)
+        self.stub("uname", "echo Darwin")
+        seen = os.path.join(self.tmp, "seen")
+        self.stub("curl", f'echo "$*" > "{seen}"\nwhile [ "$#" -gt 0 ]; do [ "$1" = "-o" ] && '
+                          f'printf %s {PICKLE.decode()} > "$2"; shift; done')
+        self.script(os.path.join(self.tmp, "data", "tpotce", "venv", "bin", "python"),
+                    f'echo "$TPOT_COWRIE_FS_PICKLE $*" > "{seen}.run"')
+        r = self.ci(script)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        fs = self.cowrie_fs(open(script, encoding="utf-8").read())
+        commit = os.path.basename(fs)[len("cowrie-fs-"):-len(".pickle")]
+        with open(seen, encoding="utf-8") as handle:
+            self.assertIn(f"https://raw.githubusercontent.com/cowrie/cowrie/{commit}/src/cowrie/data/fs.pickle",
+                          handle.read())
+        with open(fs, "rb") as handle:
+            self.assertEqual(handle.read(), PICKLE)
+        with open(seen + ".run", encoding="utf-8") as handle:
+            run = handle.read()
+        self.assertTrue(run.startswith(fs + " "), run)
+        venv = os.path.join(self.tmp, "cache", "tpotce", "ci-venv", "bin", "python")
+        self.assertIn(f"--python docker/cowrie/tests={venv} ", run)
+
+    def test_a_cached_cowrie_fs_is_not_downloaded_again(self):
+        script = self.ci_repo(0)
+        self.stub("uname", "echo Darwin")
+        self.stub("curl", "exit 22")
+        self.stub("wget", "exit 1")
+        r = self.ci(script)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(os.path.join(self.tmp, "cache", "tpotce", "ci.log"), encoding="utf-8") as log:
+            self.assertIn("The fs.pickle of Cowrie", log.read())
 
     def test_the_pinned_yq_is_not_downloaded_again(self):
         script = self.ci_repo(0)

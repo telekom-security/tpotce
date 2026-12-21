@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Runs unittest starts for the CI and checks every skip reason against a list.
 
-Usage: ci_run.py [--strict] [--skips FILE] START[=TOP] ...
+Usage: ci_run.py [--strict] [--skips FILE] [--python START=PYTHON] ... START[=TOP] ...
 
 Each START is discovered and run in a Python process of its own (TOP is its
 top level folder, START by default), so no state of one start reaches the next;
-the working folder comes first on sys.path like python -m unittest. A start
+the working folder comes first on sys.path like python -m unittest. The process
+of a START named by --python runs with that PYTHON (an executable file, Python
+3.10 or newer), the others with the Python of ci_run.py. A start
 that ends without its result counts as an error. Ctrl+C and SIGTERM end the
 run with 130: the running start gets the signal (SIGTERM passed on, SIGINT
 when it is not in the terminal's foreground), its cleanup ends first, and no
@@ -16,8 +18,9 @@ Strict mode (--strict or TPOT_CHECKS_STRICT=1) fails on a skip reason that no
 pattern of the list matches in full.
 
 Exit 0 green, 1 a failure, an error, an unexpected success, a start without
-tests or (strict) an unlisted skip, 2 a wrong call (an empty START too), a
-missing folder or a skip list that cannot be read or is invalid, 130 cancelled.
+tests or (strict) an unlisted skip, 2 a wrong call (an empty START, a --python
+for no START of the run too), a missing folder, a PYTHON that is no executable
+file or a skip list that cannot be read or is invalid, 130 cancelled.
 """
 
 from __future__ import annotations
@@ -153,13 +156,14 @@ class _Child:
             self.sent = True
             proc.send_signal(self.signum)
 
-    def run(self, start: str, top: str | None) -> tuple[int, dict | None]:
+    def run(self, start: str, top: str | None, python: str | None = None) -> tuple[int, dict | None]:
         """The exit code of the child of one start and its result (None: none it wrote in full)."""
         handle, path = tempfile.mkstemp(prefix="tpot-ci-run-", suffix=".json")
         os.close(handle)
         try:
             self.sent = False
-            self.proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), CHILD, path, start, top or ""])
+            self.proc = subprocess.Popen([python or sys.executable, os.path.abspath(__file__), CHILD, path, start,
+                                          top or ""])
             self.forward()    # a signal between the spawn and the line above was only noted
             code = self.proc.wait()
             return code, (_read_result(path) if code == 0 else None)
@@ -169,18 +173,18 @@ class _Child:
 
 
 def run(starts: list[tuple[str, str | None]], strict: bool,
-        allowed: list[tuple[re.Pattern[str], str]]) -> int:
+        allowed: list[tuple[re.Pattern[str], str]], pythons: dict[str, str] | None = None) -> int:
     child = _Child()
     before = {signum: signal.signal(signum, child.signal) for signum in (signal.SIGINT, signal.SIGTERM)}
     try:
-        return _run(starts, strict, allowed, child)
+        return _run(starts, strict, allowed, child, pythons or {})
     finally:
         for signum, handler in before.items():
             signal.signal(signum, handler)
 
 
 def _run(starts: list[tuple[str, str | None]], strict: bool,
-         allowed: list[tuple[re.Pattern[str], str]], child: _Child) -> int:
+         allowed: list[tuple[re.Pattern[str], str]], child: _Child, pythons: dict[str, str]) -> int:
     tests = failures = errors = unexpected = 0
     skips: Counter[str] = Counter()
     empty = []
@@ -188,7 +192,7 @@ def _run(starts: list[tuple[str, str | None]], strict: bool,
     for start, top in starts:
         if child.cancelled:
             return CANCELLED
-        code, result = child.run(start, top)
+        code, result = child.run(start, top, pythons.get(start))
         if child.cancelled or code in (CANCELLED, -signal.SIGINT):
             return CANCELLED
         if result is None:
@@ -227,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--strict", action="store_true",
                         help="fail on a skip reason not in the list (or TPOT_CHECKS_STRICT=1)")
     parser.add_argument("--skips", default=SKIPS, help="the list of allowed skip reasons")
+    parser.add_argument("--python", action="append", default=[], metavar="START=PYTHON",
+                        help="run START with PYTHON instead of the Python of ci_run.py (repeatable)")
     parser.add_argument("starts", nargs="+", metavar="START[=TOP]")
     args = parser.parse_args(argv)
     starts = []
@@ -240,13 +246,22 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"ci_run: no such folder: {folder}", file=sys.stderr)
                 return 2
         starts.append((os.path.abspath(start), os.path.abspath(top) if top else None))
+    pythons = {}
+    for item in args.python:
+        start, _, python = item.partition("=")
+        if not python or os.path.abspath(start) not in {path for path, _ in starts}:
+            parser.error(f"argument --python: {item!r} names no START of this run (START=PYTHON)")
+        if not (os.path.isfile(python) and os.access(python, os.X_OK)):
+            print(f"ci_run: no executable Python for {start}: {python}", file=sys.stderr)
+            return 2
+        pythons[os.path.abspath(start)] = python
     try:
         allowed = load_allowed(args.skips)
     except (OSError, ValueError) as error:
         print(f"ci_run: {error}", file=sys.stderr)
         return 2
     strict = args.strict or os.environ.get("TPOT_CHECKS_STRICT") == "1"
-    return run(starts, strict, allowed)
+    return run(starts, strict, allowed, pythons)
 
 
 if __name__ == "__main__":
