@@ -23,6 +23,8 @@ import sys
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Tuple
 
+from tpotctl.retired import tracked as _tracked
+
 ROOT = Path(__file__).resolve().parent.parent
 # the number a place carries: digits first, then word characters, dashes and inner dots
 # (a dot that ends a sentence is not part of it)
@@ -346,10 +348,10 @@ def stale_exclusions(root=ROOT, excluded=EXCLUDED) -> List[str]:
     """Exclusions that no longer exclude anything: `<paths>: no tracked file` when their globs
     meet no tracked file, `<path>: <pattern>` for each file where their pattern meets no line.
     Needs a git checkout (tracked files only)."""
-    done = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, timeout=60)
-    if done.returncode:
-        raise ReleaseError("git ls-files failed: " + done.stderr.decode("utf-8", "replace").strip())
-    tracked = set(filter(None, done.stdout.decode("utf-8", "surrogateescape").split("\0")))
+    try:
+        tracked = set(_tracked(str(root)))
+    except subprocess.CalledProcessError as error:
+        raise ReleaseError("git ls-files failed: " + error.stderr.decode("utf-8", "replace").strip()) from None
     out = []
     for ex in excluded:
         files = [rel for rel in files_of(ex, root) if rel in tracked]
@@ -359,8 +361,10 @@ def stale_exclusions(root=ROOT, excluded=EXCLUDED) -> List[str]:
         if ex.pattern is None:
             continue
         regex = re.compile(ex.pattern)
+        # read leniently: a binary file under an exclusion is searched, never an error
         out += [f"{rel}: {ex.pattern}" for rel in files
-                if not any(regex.search(line) for line in _lines(root, rel))]
+                if not any(regex.search(line) for line in
+                           Path(root, rel).read_bytes().decode("utf-8", "replace").split("\n"))]
     return out
 
 

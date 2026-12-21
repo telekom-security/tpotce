@@ -414,7 +414,7 @@ class HardCodedTest(unittest.TestCase):
         subprocess.run(["git", "-C", root, "add", *files], check=True, timeout=30)
         return root
 
-    @unittest.skipUnless(git_checkout(), "needs the git checkout (git grep)")
+    @unittest.skipUnless(git_checkout(), "needs the git checkout (git ls-files)")
     def test_no_exclusion_is_stale(self):
         # an exclusion whose files are gone or whose pattern no longer matches: remove it
         self.assertEqual(release.stale_exclusions(), [])
@@ -424,6 +424,13 @@ class HardCodedTest(unittest.TestCase):
         excluded = (release.Exclusion(("a.sh",), r"^nomatch", "why"),
                     release.Exclusion(("gone.sh",), None, "why"))
         self.assertEqual(release.stale_exclusions(root, excluded), ["a.sh: ^nomatch", "gone.sh: no tracked file"])
+
+    def test_a_binary_file_under_a_pattern_exclusion_is_searched_without_an_error(self):
+        root = self.git_repo({"a.bin": "", "b.bin": ""})
+        Path(root, "a.bin").write_bytes(b"\xff\x00match\n")
+        Path(root, "b.bin").write_bytes(b"\xff\x00other\n")
+        excluded = (release.Exclusion(("a.bin",), r"match", "why"), release.Exclusion(("b.bin",), r"match", "why"))
+        self.assertEqual(release.stale_exclusions(root, excluded), ["b.bin: match"])
 
     @unittest.skipUnless(git_checkout(), "needs the git checkout (git grep)")
     def test_no_unlisted_hardcoded_version(self):
