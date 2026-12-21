@@ -516,22 +516,14 @@ def check_data_loss(args: List[str], timeout: int = 180, run: Callable = subproc
 # what update.sh refuses before it changes anything (fuCHECK_PLATFORM), in its order and words ({os_id}: ID
 # of os-release); the tests keep them the same. The first one names an operation other than update or
 # backup, which the T-Pot Manager never asks for.
-# the one update Debian 12 (Raspberry Pi OS Bookworm) is qualified for: an installed release of these to this
-DEBIAN_12_RELEASES, DEBIAN_12_TARGET = ("24.04.1", "24.04.2"), "24.04.2"
 UPDATE_REFUSALS = (
     "This updater only checks a regular update or a backup.",
     "Regular T-Pot updates are supported only on Debian; this host reports {os_id}.",
     "T-Pot updates require a 64-bit Debian userland on amd64 or arm64.",
     "Raspberry Pi OS is supported for T-Pot Mobile only.",
-    "Debian 12 updates require an existing T-Pot {} or {} installation.".format(*DEBIAN_12_RELEASES),
-    f"Debian 12 is qualified only for the T-Pot {DEBIAN_12_TARGET} transition.",
-    f"T-Pot updates are supported on Debian 13; Debian 12 is allowed only for the qualified {DEBIAN_12_TARGET} "
-    "transition.",
+    "T-Pot updates are supported on Debian 13.",
 )
 UPDATE_BACKUP_HINT = "On an unsupported host, update.sh --backup-only remains available to prepare a move to Debian."
-DEBIAN_12_TRANSITION = (f"Debian 12 (Raspberry Pi OS Bookworm) is qualified only for the update to {DEBIAN_12_TARGET}; "
-                        "later releases need Debian 13: install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie "
-                        "for T-Pot Mobile) on a new host and install T-Pot there anew; no data is carried over.")
 # the way to a supported host, the same text as update.sh (fuPLATFORM_REFUSED)
 NEW_HOST = ("Install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile) on a new host and install "
             "T-Pot there anew; no data is carried over.")
@@ -541,15 +533,15 @@ _UPDATE_MACHINES = ("x86_64", "amd64", "aarch64", "arm64")
 @dataclass(frozen=True)
 class UpdatePlatform:
     """What update.sh would say of an update of this host: refusal one of UPDATE_REFUSALS ("" when it takes
-    it), transition DEBIAN_12_TRANSITION on a Debian 12 it takes ("" otherwise)."""
+    it)."""
     refusal: str
-    transition: str
 
 
 def update_refusal(os_id: str, os_major: str, machine: str, bits: str, raspberry_pi_os: bool, edition: str,
                    installed: str, target: str) -> str:
     """The refusal of update.sh (fuCHECK_PLATFORM) for an update, "" when it takes it: the same order and
-    the same plain comparisons of strings."""
+    the same plain comparisons of strings. installed (TPOT_VERSION of the installation) and target (the
+    release of the updater) are not read: Debian 13 is the one platform an update takes."""
     if os_id != "debian":
         return UPDATE_REFUSALS[1].format(os_id=os_id or "an unknown OS")
     if bits != "64" or machine not in _UPDATE_MACHINES:
@@ -558,11 +550,7 @@ def update_refusal(os_id: str, os_major: str, machine: str, bits: str, raspberry
         return UPDATE_REFUSALS[3]
     if os_major == "13":
         return ""
-    if os_major == "12":
-        if installed not in DEBIAN_12_RELEASES:
-            return UPDATE_REFUSALS[4]
-        return "" if target == DEBIAN_12_TARGET else UPDATE_REFUSALS[5]
-    return UPDATE_REFUSALS[6]
+    return UPDATE_REFUSALS[4]
 
 
 def _os_release(path: str) -> Dict[str, str]:
@@ -613,7 +601,7 @@ def update_platform(repo_dir: str = REPO_DIR, os_release: str = "/etc/os-release
         target = ""
     refusal = update_refusal(values.get("ID", ""), os_major, machine, str(bits), os.path.isfile(rpi_issue),
                              name, env.get("TPOT_VERSION", ""), target)
-    return UpdatePlatform(refusal, DEBIAN_12_TRANSITION if os_major == "12" and not refusal else "")
+    return UpdatePlatform(refusal)
 
 
 def backups(home: Optional[str] = None) -> List[str]:

@@ -334,7 +334,7 @@ class DistributionTextTest(unittest.TestCase):
         self.assertNotIn("#red-hat-enterprise-linux", readme)
         installation = readme[readme.index("\n# Installation"):readme.index("\n## Installation Types")]
         self.assertEqual([name for name in self.OTHERS if name in installation], [])
-        # the one transition a Debian 12 host gets, named where the hosts are
+        # a host on Debian 12 is told to move, named where the hosts are
         choose = installation[installation.index("## Choose your distro"):]
         choose = choose[:choose.index("\n## ", 5)]
         self.assertIn("Debian 12", choose)

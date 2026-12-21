@@ -82,7 +82,7 @@
       "kind": "key",
       "pattern": "DEBIAN_12_(RELEASES|TARGET)",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so the transition update from Debian 12 has no host left to move",
       "except": []
     },

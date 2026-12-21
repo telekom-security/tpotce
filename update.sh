@@ -1366,13 +1366,12 @@ function fuCHECK_VERSION () {
 	echo
 }
 
-# Decide whether this updater may run on the named host. Debian 12 and Raspberry Pi OS
-# Bookworm are transition-only platforms for the 24.04.2 update of an existing install.
+# Decide whether this updater may run on the named host: Debian 13 only (Raspberry Pi OS
+# Trixie for T-Pot Mobile).
 function fuCHECK_PLATFORM () {   # operation, OS id/major, machine, userland bits, Pi OS, edition, installed release
 	local myOP="$1" myOS_ID="$2" myOS_MAJOR="$3" myMACHINE="$4" myBITS="$5"
-	local myPI_OS="$6" myEDITION="$7" myINSTALLED="$8" myTARGET="" myWHY=""
+	local myPI_OS="$6" myEDITION="$7" myWHY=""
 	[ "${myOP}" == "backup" ] && return 0
-	myTARGET=$(tr -d "[:space:]" < "${myHERE}/version" 2>/dev/null)
 	if [ "${myOP}" != "update" ];
 	  then
 	    myWHY="This updater only checks a regular update or a backup."
@@ -1389,19 +1388,8 @@ function fuCHECK_PLATFORM () {   # operation, OS id/major, machine, userland bit
 	elif [ "${myOS_MAJOR}" == "13" ];
 	  then
 	    return 0
-	elif [ "${myOS_MAJOR}" == "12" ];
-	  then
-	    if [ "${myINSTALLED}" != "24.04.1" ] && [ "${myINSTALLED}" != "24.04.2" ];
-	      then
-	        myWHY="Debian 12 updates require an existing T-Pot 24.04.1 or 24.04.2 installation."
-	    elif [ "${myTARGET}" != "24.04.2" ];
-	      then
-	        myWHY="Debian 12 is qualified only for the T-Pot 24.04.2 transition."
-	    else
-	      return 0
-	    fi
 	else
-	  myWHY="T-Pot updates are supported on Debian 13; Debian 12 is allowed only for the qualified 24.04.2 transition."
+	  myWHY="T-Pot updates are supported on Debian 13."
 	fi
 	fuUI_ERROR "${myWHY}"
 	fuUI_HINT "On an unsupported host, update.sh --backup-only remains available to prepare a move to Debian."

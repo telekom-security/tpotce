@@ -527,6 +527,13 @@ class UpdatePlatformTest(Scripts):
                 if case["expected"] == "deny":
                     self.assertIn("### [ERROR]", result.stdout + result.stderr)
 
+    def test_debian_12_is_refused_with_one_text(self):
+        args = ["update", "debian", "12", "x86_64", "64", "0", "STANDARD", "24.04.1"]
+        result = self.source_update(f"fuCHECK_PLATFORM {shlex.join(args)}")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("T-Pot updates are supported on Debian 13.", result.stdout + result.stderr)
+        self.assertNotIn("transition", result.stdout + result.stderr)
+
     def test_unsupported_host_is_refused_before_update_side_effects(self):
         self.os_release.write_text('ID=ubuntu\nVERSION_ID="24.04"\n', encoding="utf-8")
         result = self.run_plain(UPDATE_SH, "-y")

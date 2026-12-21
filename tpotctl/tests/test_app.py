@@ -55,7 +55,7 @@ if textual:
         platform_value = None
 
         def update_platform(self):
-            return self.platform_value or ops.UpdatePlatform("", "")
+            return self.platform_value or ops.UpdatePlatform("")
 
         def tpot_type(self):
             return self.kind
@@ -333,7 +333,7 @@ class UpdatePlatformPageTest(AsyncTestCase):
 
     async def test_unsupported_platform_locks_the_update_and_names_the_way(self):
         backend = FakeBackend()
-        backend.platform_value = ops.UpdatePlatform(self.UBUNTU, "")
+        backend.platform_value = ops.UpdatePlatform(self.UBUNTU)
         app = await self.open(backend)
         async with app.run_test(size=(120, 40)) as pilot:
             await self.show(pilot, app)
@@ -354,18 +354,6 @@ class UpdatePlatformPageTest(AsyncTestCase):
         self.assertNotIn(("loss", []), backend.calls)                 # not even the check runs
         self.assertEqual(FakeEngine.seen, [])
 
-    async def test_debian_12_transition_is_named(self):
-        backend = FakeBackend()
-        backend.platform_value = ops.UpdatePlatform("", ops.DEBIAN_12_TRANSITION)
-        app = await self.open(backend)
-        async with app.run_test(size=(120, 40)) as pilot:
-            await self.show(pilot, app)
-            info = self.info(app)
-            self.assertIn(" ".join(ops.DEBIAN_12_TRANSITION.split()), info)
-            self.assertIn("24.04.2", info)
-            self.assertFalse(app.query_one("#run-update").disabled)     # the update to 24.04.2 itself is fine
-            self.assertEqual(app.update_block(), "")
-
     async def test_update_from_the_palette_is_refused_too(self):
         from tpotctl.commands import TpotCommands
         from tpotctl.screens.task import TaskScreen
@@ -374,7 +362,7 @@ class UpdatePlatformPageTest(AsyncTestCase):
         async with app.run_test(size=(120, 40)) as pilot:
             await self.show(pilot, app)
             # the page said nothing against it; the host changed since: the palette checks anew
-            backend.platform_value = ops.UpdatePlatform(self.UBUNTU, "")
+            backend.platform_value = ops.UpdatePlatform(self.UBUNTU)
             found = {name: callback for name, _help, callback in TpotCommands(app.screen).commands()}
             found["Update T-Pot"]()
             await pilot.pause(0.4)

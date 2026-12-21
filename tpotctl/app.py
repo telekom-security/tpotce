@@ -3346,8 +3346,6 @@ class UpdatePane(Vertical):
             info.append(f"\n\n{found.refusal}", style=theme.color("error"))
             info.append(f"\n{ops.UPDATE_BACKUP_HINT}", style=theme.color("mist"))
             info.append(f"\n{ops.NEW_HOST}", style=theme.color("glass"))
-        if found.transition:
-            info.append(f"\n\n{found.transition}", style=theme.color("warn"))
         self.query_one("#update-info", Static).update(info)
         self.app.update_buttons()
         table = self.query_one(DataTable)

@@ -545,11 +545,12 @@ class UpdatePlatformTest(unittest.TestCase):
         self.assertIn(f'local myNEW_HOST="{ops.NEW_HOST}"', script)
         self.assertEqual(ops.update_refusal("", "13", "x86_64", "64", False, "STANDARD", "24.04.1", "24.04.2"),
                          "Regular T-Pot updates are supported only on Debian; this host reports an unknown OS.")
-        # the other cases of the Debian 12 transition, which platform_cases.json cannot name
-        self.assertEqual(ops.update_refusal("debian", "12", "x86_64", "64", False, "STANDARD", "24.04.1", "27.04.0"),
-                         "Debian 12 is qualified only for the T-Pot 24.04.2 transition.")
         self.assertEqual(ops.update_refusal("debian", "14", "x86_64", "64", False, "STANDARD", "24.04.1", "24.04.2"),
                          ops.UPDATE_REFUSALS[-1])
+
+    def test_debian_12_is_refused_with_one_text(self):
+        self.assertEqual(ops.update_refusal("debian", "12", "x86_64", "64", False, "STANDARD", "24.04.1", "24.04.2"),
+                         "T-Pot updates are supported on Debian 13.")
 
     def write(self, name, text):
         path = os.path.join(self.root, name)
@@ -563,27 +564,25 @@ class UpdatePlatformTest(unittest.TestCase):
         self.write("tpotce/version", " 24.04.2\n")
         self.write("tpotce/.env", "TPOT_VERSION=24.04.1\nTPOT_DOCKER_COMPOSE=./compose/mine.yml\n")
         self.write("tpotce/compose/mine.yml", "# my own comment\n# T-Pot: MOBILE\nservices: {}\n")
-        bookworm = self.write("bookworm", "NAME=\"Debian GNU/Linux\"\nID=\"debian\"\nVERSION_ID='12'\n")
+        quoted = self.write("quoted", "NAME=\"Debian GNU/Linux\"\nID=\"debian\"\nVERSION_ID='13'\n")
         trixie = self.write("trixie", "ID=debian\nVERSION_ID=\"13\"\n")
+        bookworm = self.write("bookworm", "ID=debian\nVERSION_ID=12\n")
         ubuntu = self.write("ubuntu", "ID=ubuntu\nVERSION_ID=\"24.04\"\n")
         pi = os.path.join(self.root, "rpi-issue")
 
         def platform_of(release, machine="aarch64", bits=64):
             return ops.update_platform(repo, os_release=release, rpi_issue=pi, machine=machine, bits=bits)
 
-        # no marker: a Debian 12 with the MOBILE edition is fine, the transition is named
-        bookworm_mobile = platform_of(bookworm)
-        self.assertEqual(bookworm_mobile.refusal, "")
-        self.assertIn("24.04.2", bookworm_mobile.transition)
-        self.assertIn("Debian 13", bookworm_mobile.transition)
-        self.assertEqual(platform_of(trixie), ops.UpdatePlatform("", ""))
+        # no marker: a Debian 13 with the MOBILE edition is fine
+        self.assertEqual(platform_of(quoted), ops.UpdatePlatform(""))
+        self.assertEqual(platform_of(trixie), ops.UpdatePlatform(""))
+        self.assertEqual(platform_of(bookworm).refusal, "T-Pot updates are supported on Debian 13.")
         # as update.sh: the marker counts when it is there, empty or not (installer.is_raspberry_pi_os says
         # None for an empty one, that must not mean "no Pi")
         self.write("rpi-issue", "")
-        self.assertEqual(platform_of(bookworm).refusal, "")
+        self.assertEqual(platform_of(quoted).refusal, "")
         self.write("tpotce/compose/mine.yml", "# T-Pot: STANDARD\nservices: {}\n")
-        self.assertEqual(platform_of(bookworm).refusal, "Raspberry Pi OS is supported for T-Pot Mobile only.")
-        self.assertEqual(platform_of(bookworm).transition, "")
+        self.assertEqual(platform_of(quoted).refusal, "Raspberry Pi OS is supported for T-Pot Mobile only.")
         os.unlink(pi)
         self.assertEqual(platform_of(ubuntu).refusal,
                          "Regular T-Pot updates are supported only on Debian; this host reports ubuntu.")
@@ -593,13 +592,6 @@ class UpdatePlatformTest(unittest.TestCase):
                          "T-Pot updates require a 64-bit Debian userland on amd64 or arm64.")
         self.assertEqual(platform_of(trixie, bits=32).refusal,
                          "T-Pot updates require a 64-bit Debian userland on amd64 or arm64.")
-        # the installed release comes from .env, the target from the file version
-        self.write("tpotce/.env", "TPOT_VERSION=24.04.0\nTPOT_DOCKER_COMPOSE=./compose/mine.yml\n")
-        self.assertEqual(platform_of(bookworm).refusal,
-                         "Debian 12 updates require an existing T-Pot 24.04.1 or 24.04.2 installation.")
-        self.write("tpotce/.env", "TPOT_VERSION=24.04.1\nTPOT_DOCKER_COMPOSE=./compose/mine.yml\n")
-        self.write("tpotce/version", "27.04.0\n")
-        self.assertEqual(platform_of(bookworm).refusal, "Debian 12 is qualified only for the T-Pot 24.04.2 transition.")
         # without machine and bits: this host's
         with mock.patch("platform.machine", return_value="armv7l"):
             self.assertEqual(ops.update_platform(repo, os_release=trixie, rpi_issue=pi).refusal,
@@ -607,25 +599,22 @@ class UpdatePlatformTest(unittest.TestCase):
 
     def test_update_platform_reads_the_installation_as_update_sh(self):
         # the T-Pot Manager of a 24.04.2 tools checkout on a 24.04.1 host (24.04.1 has none): update.sh takes
-        # .env and the compose file of $HOME/tpotce, the target from the file version of its own checkout
+        # .env and the compose file of $HOME/tpotce
         tools = os.path.join(self.root, "tools")
         installed = os.path.join(self.root, "tpotce")
         self.write("tools/version", "24.04.2\n")
         self.write("tpotce/version", "24.04.1\n")
         self.write("tpotce/.env", "TPOT_VERSION=24.04.1\n")
         self.write("tpotce/docker-compose.yml", "# T-Pot: MOBILE\nservices: {}\n")
-        bookworm = self.write("bookworm", "ID=debian\nVERSION_ID=12\n")
+        trixie = self.write("trixie", "ID=debian\nVERSION_ID=13\n")
         self.write("rpi-issue", "Raspberry Pi reference\n")
-        found = ops.update_platform(tools, os_release=bookworm, rpi_issue=os.path.join(self.root, "rpi-issue"),
+        found = ops.update_platform(tools, os_release=trixie, rpi_issue=os.path.join(self.root, "rpi-issue"),
                                     machine="aarch64", bits=64, installed_dir=installed)
-        self.assertEqual(found, ops.UpdatePlatform("", ops.DEBIAN_12_TRANSITION))
-        # the tools checkout alone has no installation: no edition (update.sh asks for Mobile first), no release
-        self.assertEqual(ops.update_platform(tools, os_release=bookworm, rpi_issue=os.path.join(self.root, "rpi-issue"),
+        self.assertEqual(found, ops.UpdatePlatform(""))
+        # the tools checkout alone has no installation: no edition (update.sh asks for Mobile first)
+        self.assertEqual(ops.update_platform(tools, os_release=trixie, rpi_issue=os.path.join(self.root, "rpi-issue"),
                                              machine="aarch64", bits=64).refusal,
                          "Raspberry Pi OS is supported for T-Pot Mobile only.")
-        self.assertEqual(ops.update_platform(tools, os_release=bookworm, rpi_issue=os.path.join(self.root, "none"),
-                                             machine="aarch64", bits=64).refusal,
-                         "Debian 12 updates require an existing T-Pot 24.04.1 or 24.04.2 installation.")
         with mock.patch.dict(os.environ, {"HOME": self.root}):
             self.assertEqual(ops.installation(), installed)
 
