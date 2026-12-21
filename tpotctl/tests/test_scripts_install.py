@@ -208,6 +208,9 @@ class InstallShTest(Scripts):
         fingerprint = generated.configuration_fingerprint(text, self.tpotce, "env")
         return generated.stamp_text(text, fingerprint)
 
+    def test_help(self):
+        self.assert_help("install.sh", self.run_script(self.script, "-h"))
+
     def classic(self, answers, **env):
         return subprocess.run(["bash", self.script, "-n", "-t", "s"], input=answers,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=self.home,
