@@ -1832,142 +1832,6 @@ class BuilderTest(Harness):
             self.assertTrue("no such file" in handle.read())
 
 
-class MigrateRetentionTest(unittest.TestCase):
-    """update.sh fuMIGRATE_RETENTION: the retention of the existing ILM policy goes into .env once."""
-
-    def run_migration(self, old_env, policy, read_only=False):
-        with tempfile.TemporaryDirectory() as tmp:
-            env, old, export = (os.path.join(tmp, n) for n in (".env", "old.env", "ilm_policy_tpot.json"))
-            with open(env, "w") as h:
-                h.write("TPOT_PERSISTENCE_CYCLES=30\nTPOT_ES_RETENTION=30\nTPOT_TYPE=HIVE\n")
-            if read_only:
-                os.chmod(env, 0o444)
-            if old_env is not None:                                    # None: the archive has no .env
-                with open(old, "w") as h:
-                    h.write(old_env)
-            if isinstance(policy, str):
-                with open(export, "w") as h:
-                    h.write(policy)
-            elif policy is not None:
-                with open(export, "w") as h:
-                    json.dump({"policy": policy}, h)
-            script = textwrap.dedent(f"""
-                fuUI_OK() {{ echo "OK: $*"; }}; fuUI_WARN() {{ echo "WARN: $*"; }}; fuUI_HINT() {{ echo "HINT: $*"; }}
-                eval "$(sed -n '/^function fuENV_VALUE ()/,/^}}/p; /^function fuMIGRATE_RETENTION ()/,/^}}/p' update.sh)"
-                fuMIGRATE_RETENTION '{env}' '{old}' '{export}'
-            """)
-            out = subprocess.run(["bash", "-c", script], cwd=REPO, capture_output=True, text=True).stdout
-            with open(env) as h:
-                return h.read(), out
-
-    def policy(self, min_age):
-        return {"phases": {"hot": {"min_age": "0ms", "actions": {}},
-                           "delete": {"min_age": min_age, "actions": {"delete": {}}}}}
-
-    def test_takes_the_days_of_the_policy(self):
-        env, out = self.run_migration("TPOT_PERSISTENCE_CYCLES=30\n", self.policy("365d"))
-        self.assertIn("TPOT_ES_RETENTION=365\n", env)
-        self.assertIn("365", out)
-
-    def test_no_delete_phase_is_off(self):
-        env, _ = self.run_migration("TPOT_TYPE=HIVE\n", {"phases": {"hot": {"min_age": "0ms", "actions": {}}}})
-        self.assertIn("TPOT_ES_RETENTION=off\n", env)
-
-    def test_keeps_a_value_the_old_env_already_had(self):
-        env, out = self.run_migration("TPOT_ES_RETENTION=30\n", self.policy("365d"))
-        self.assertIn("TPOT_ES_RETENTION=30\n", env)
-        self.assertEqual(out.strip(), "")
-
-    def test_without_export_it_is_left_empty_and_it_says_why(self):
-        # empty: T-Pot leaves the unknown policy alone, nothing can shorten it by one click
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", None)
-        self.assertIn("TPOT_ES_RETENTION=\n", env)
-        self.assertIn("WARN: TPOT_ES_RETENTION is left empty, T-Pot leaves the ILM policy tpot as it is; "
-                      "tpot elastic retention shows it, --adopt lets T-Pot manage it.", out)
-        self.assertNotIn("OK:", out)
-
-    def test_not_derivable_is_left_empty(self):
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", self.policy("36h"))
-        self.assertIn("TPOT_ES_RETENTION=\n", env)
-        self.assertIn("WARN: TPOT_ES_RETENTION is left empty", out)
-
-    def test_an_unreadable_export_is_left_empty(self):
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", "not json")
-        self.assertIn("TPOT_ES_RETENTION=\n", env)
-        self.assertIn("WARN: TPOT_ES_RETENTION is left empty", out)
-
-    def test_ok_only_when_the_value_was_written(self):
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", self.policy("365d"), read_only=True)
-        self.assertIn("TPOT_ES_RETENTION=30\n", env)
-        self.assertNotIn("OK:", out)
-        self.assertIn("WARN", out)
-
-    def test_without_the_old_env_nothing_is_written(self):
-        # whether the release before had the key is unknown, so the function leaves .env alone
-        env, out = self.run_migration(None, self.policy("365d"))
-        self.assertIn("TPOT_ES_RETENTION=30\n", env)
-        self.assertEqual(out.strip(), "")
-
-    def test_a_failed_write_of_the_same_value_is_no_ok_either(self):
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", self.policy("30d"), read_only=True)
-        self.assertIn("TPOT_ES_RETENTION=30\n", env)
-        self.assertNotIn("OK:", out)
-        self.assertIn("WARN: TPOT_ES_RETENTION could not be written", out)
-
-    def export_of(self, stage: bool, archive: bool):
-        """fuRETENTION_EXPORT with a stage file and/or an archive that has elastic/ilm_policy_tpot.json."""
-        with tempfile.TemporaryDirectory() as tmp:
-            work, src = os.path.join(tmp, "work"), os.path.join(tmp, "src")
-            os.makedirs(os.path.join(src, "elastic"))
-            os.makedirs(work)
-            with open(os.path.join(src, "elastic", "ilm_policy_tpot.json"), "w") as h:
-                json.dump({"policy": self.policy("365d")}, h)
-            with open(os.path.join(src, "env"), "w") as h:
-                h.write("TPOT_TYPE=HIVE\n")
-            tarball = os.path.join(tmp, "backup.tgz")
-            subprocess.run(["tar", "czf", tarball, "-C", src, "env"] + (["elastic"] if archive else []), check=True)
-            staged = os.path.join(work, "stage", "elastic", "ilm_policy_tpot.json")
-            if stage:
-                os.makedirs(os.path.dirname(staged))
-                with open(staged, "w") as h:
-                    json.dump({"policy": self.policy("90d")}, h)
-            script = textwrap.dedent(f"""
-                myTMPDIR='{work}'
-                eval "$(sed -n '/^function fuRETENTION_EXPORT ()/,/^}}/p' update.sh)"
-                fuRETENTION_EXPORT '{staged}' '{tarball}'
-            """)
-            result = subprocess.run(["bash", "-c", script], cwd=REPO, capture_output=True, text=True)
-            path = result.stdout.strip()
-            content = ""
-            if path:
-                with open(path) as h:
-                    content = json.load(h)["policy"]["phases"]["delete"]["min_age"]
-            return path, content, work
-
-    def test_export_from_the_stage(self):
-        path, content, work = self.export_of(stage=True, archive=True)
-        self.assertEqual(path, os.path.join(work, "stage", "elastic", "ilm_policy_tpot.json"))
-        self.assertEqual(content, "90d")
-
-    def test_export_from_the_archive_when_the_stage_has_none(self):
-        # a restarted run (fuSELFUPDATE) has a new myTMPDIR without the stage
-        path, content, work = self.export_of(stage=False, archive=True)
-        self.assertEqual(path, os.path.join(work, "elastic", "ilm_policy_tpot.json"))
-        self.assertEqual(content, "365d")
-
-    def test_no_export_anywhere(self):
-        path, _content, _work = self.export_of(stage=False, archive=False)
-        self.assertEqual(path, "")
-
-    def test_restore_uses_the_export_function(self):
-        with open(os.path.join(REPO, "update.sh")) as h:
-            text = h.read()
-        body = text[text.index("function fuRESTORE ()"):]
-        body = body[:body.index("\n}\n")]
-        self.assertIn("fuRETENTION_EXPORT", body)
-        self.assertNotIn('-C "${myTMPDIR}" elastic/', body)
-
-
 # A df of GNU coreutils (-B1 --output=size|avail|pcent): the sizes in the files df_size and df_avail
 # of HOME (plus what the archives of HOME/sizes that are gone took, unless HOME/df_frozen), the
 # use in df_pcent. macOS has no -B1, the T-Pot host runs GNU
@@ -2012,7 +1876,7 @@ class DataLossTest(Harness):
 
     @staticmethod
     def functions(*names):
-        """The functions of update.sh, as the tests of fuMIGRATE_RETENTION take them."""
+        """The functions of update.sh, taken from the file with sed."""
         selectors = " ".join(f"-e '/^function {n} ()/,/^}}/p'" for n in names)
         return f'eval "$(sed -n {selectors} update.sh)"\n'
 
@@ -3364,17 +3228,16 @@ class UpdateRepairTest(Harness):
 
     def test_env_side_files_are_not_overwritten(self):
         env = os.path.join(self.tpotce, ".env")
-        self.write(env, "TPOT_TYPE=HIVE\nBEELZEBUB_LLM_MODEL=ollama\nBEELZEBUB_OLLAMA_MODEL=m1\n")
+        self.write(env, "TPOT_TYPE=HIVE\n")
         self.write(os.path.join(self.tpotce, "env.example"), "TPOT_TYPE=HIVE\nNEW_KEY=1\n")
-        mine = {name: f"mine {name}\n" for name in (".env.user", ".env.system", ".env.merge", ".env.beelzebub")}
+        mine = {name: f"mine {name}\n" for name in (".env.user", ".env.system", ".env.merge")}
         for name, text in mine.items():
             self.write(os.path.join(self.tpotce, name), text)
-        script = (self.functions("fuENV_KEYS", "fuENV_VALUE", "fuMERGE_ENV_KEYS", "fuMIGRATE_BEELZEBUB_ENV")
-                  + f'fuMIGRATE_BEELZEBUB_ENV "{env}"; fuMERGE_ENV_KEYS "{env}" "{self.tpotce}/env.example"\n')
+        script = (self.functions("fuENV_KEYS", "fuENV_VALUE", "fuMERGE_ENV_KEYS")
+                  + f'fuMERGE_ENV_KEYS "{env}" "{self.tpotce}/env.example"\n')
         result = self.bash(script)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         text = self.read(env)
-        self.assertIn("BEELZEBUB_LLM_PROVIDER", text)                   # both functions did their work
         self.assertIn("NEW_KEY=1", text)
         for name, kept in mine.items():
             self.assertEqual(self.read(os.path.join(self.tpotce, name)), kept, name)
@@ -3382,22 +3245,21 @@ class UpdateRepairTest(Harness):
 
     def test_a_failed_mktemp_is_a_warning_naming_the_step(self):
         env = os.path.join(self.tpotce, ".env")
-        self.write(env, "TPOT_TYPE=HIVE\nBEELZEBUB_LLM_MODEL=ollama\nBEELZEBUB_OLLAMA_MODEL=m1\n")
+        self.write(env, "TPOT_TYPE=HIVE\n")
         self.write(os.path.join(self.tpotce, "env.example"), "TPOT_TYPE=HIVE\nNEW_KEY=1\n")
         self.stub("mktemp", "#!/bin/sh\nexit 1\n")
-        script = (self.functions("fuENV_KEYS", "fuENV_VALUE", "fuMERGE_ENV_KEYS", "fuMIGRATE_BEELZEBUB_ENV")
-                  + f'fuMIGRATE_BEELZEBUB_ENV "{env}"; fuMERGE_ENV_KEYS "{env}" "{self.tpotce}/env.example"\n')
+        script = (self.functions("fuENV_KEYS", "fuENV_VALUE", "fuMERGE_ENV_KEYS")
+                  + f'fuMERGE_ENV_KEYS "{env}" "{self.tpotce}/env.example"\n')
         result = self.bash(script)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         warns = [line for line in result.stdout.splitlines() if line.startswith("WARN:")]
-        self.assertEqual(len(warns), 2, warns)
-        self.assertTrue(any("Beelzebub" in line for line in warns), warns)
-        self.assertTrue(any("env.example" in line for line in warns), warns)
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn("env.example", warns[0])
         # the summary at the end names them too, with the same text
         summary = [line for line in result.stdout.splitlines() if line.startswith("DID: warn: ")]
         self.assertEqual([line[len("DID: warn: "):] for line in summary],
                          [line[len("WARN: "):] for line in warns], result.stdout)
-        self.assertEqual(self.read(env), "TPOT_TYPE=HIVE\nBEELZEBUB_LLM_MODEL=ollama\nBEELZEBUB_OLLAMA_MODEL=m1\n")
+        self.assertEqual(self.read(env), "TPOT_TYPE=HIVE\n")
 
     # --- the log, the edition ----------------------------------------------------------------------
 

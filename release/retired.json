@@ -37,7 +37,7 @@
       "kind": "function",
       "pattern": "fuMIGRATE_(BEELZEBUB_ENV|TOGGLES|RETENTION|KIBANA_OBJECTS)",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so the .env migrations of update.sh for 24.04.x have no host left to migrate",
       "except": []
     },

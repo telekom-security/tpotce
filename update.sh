@@ -2788,8 +2788,8 @@ function fuUPDATER () {
 	echo
 }
 
-# The end of a run: what the TPOT_KIBANA_OBJECTS of .env (after fuMIGRATE_KIBANA_OBJECTS) does with
-# the newer Kibana objects of a release. $1 = .env
+# The end of a run: what the TPOT_KIBANA_OBJECTS of .env does with the newer
+# Kibana objects of a release. $1 = .env
 function fuKIBANA_OBJECTS_HINT () {
 	local myMODE="" myWHAT="" myTYPE=""
 	myMODE=$(fuENV_VALUE "$1" TPOT_KIBANA_OBJECTS)
@@ -2857,26 +2857,11 @@ function fuRESTORE () {
 	  else
 	    fuUI_HINT "Keeping TPOT_VERSION=${myOLDVERSION}, it is not a release version."
 	fi
-	# dtagdevsec was the default before the images moved to ghcr, and Docker Hub rate
-	# limits are a known issue. An installation still on that old default is raised;
-	# a registry someone picked themselves is left alone.
-	myOLDREPO=$(grep -E "^TPOT_REPO=" "$HOME/tpotce/.env" | tail -1 | cut -d= -f2-)
-	myNEWREPO=$(grep -E "^TPOT_REPO=" "$HOME/tpotce/env.example" 2>/dev/null | tail -1 | cut -d= -f2-)
-	if [ "${myOLDREPO}" == "dtagdevsec" ] && [ -n "${myNEWREPO}" ] && [ "${myNEWREPO}" != "dtagdevsec" ];
-	  then
-	    sed -i "s|^TPOT_REPO=.*|TPOT_REPO=${myNEWREPO}|" "$HOME/tpotce/.env"
-	    fuUI_HINT "TPOT_REPO dtagdevsec -> ${myNEWREPO}, which avoids the Docker Hub rate limits."
-	fi
-	fuMIGRATE_BEELZEBUB_ENV "$HOME/tpotce/.env"
-	fuMIGRATE_TOGGLES "$HOME/tpotce/.env"
-	# After the migrations, which look for the settings of the previous release.
-	# A compose file of its own (the one of the archive) may use settings env.example
-	# does not know, those are kept.
+	# The settings new in env.example are added to the restored .env. A compose file of
+	# its own (the one of the archive) may use settings env.example does not know, those
+	# are kept.
 	fuCOMPOSE_FROM_ARCHIVE || true
 	fuMERGE_ENV_KEYS "$HOME/tpotce/.env" "$HOME/tpotce/env.example" "$HOME/tpotce/docker-compose.yml" "${myTMPDIR}/docker-compose.yml"
-	fuMIGRATE_RETENTION "$HOME/tpotce/.env" "${myTMPDIR}/env" \
-	  "$(fuRETENTION_EXPORT "${myTMPDIR}/stage/elastic/ilm_policy_tpot.json" "${myARCHIVE}")"
-	fuMIGRATE_KIBANA_OBJECTS "$HOME/tpotce/.env" "${myTMPDIR}/env"
 	fuDID ok "Your configuration (.env) is back, TPOT_VERSION=$(grep -E "^TPOT_VERSION=" "$HOME/tpotce/.env" | tail -1 | cut -d= -f2-)."
 }
 
@@ -2884,213 +2869,6 @@ function fuRESTORE () {
 function fuENV_VALUE () {
 	grep -E "^$2[[:space:]]*[:=]" "$1" 2>/dev/null | tail -1 \
 	  | sed -E "s/^[^:=]*[:=][[:space:]]*//; s/[[:space:]]*$//; s/^[\"']//; s/[\"']$//"
-}
-
-# 24.04.2 builds Beelzebub from upstream, which splits the LLM setting into a
-# provider and a model name. The old section (BEELZEBUB_LLM_MODEL "ollama" or
-# "gpt4-o" plus BEELZEBUB_OLLAMA_MODEL) is rewritten once, BEELZEBUB_LLM_HOST is
-# kept. Runs again without effect once BEELZEBUB_LLM_PROVIDER is there.
-function fuMIGRATE_BEELZEBUB_ENV () {
-	local myENVFILE="$1"
-	local myOLDMODEL myOLLAMAMODEL myHOST myAPIKEY myPROVIDER myMODEL myNEWFILE myNOTMP
-	if grep -qE "^BEELZEBUB_LLM_PROVIDER[[:space:]]*[:=]" "${myENVFILE}" \
-	   || ! grep -qE "^BEELZEBUB_LLM_MODEL[[:space:]]*[:=]" "${myENVFILE}";
-	  then
-	    return 0
-	fi
-	myOLDMODEL=$(fuENV_VALUE "${myENVFILE}" BEELZEBUB_LLM_MODEL)
-	myOLLAMAMODEL=$(fuENV_VALUE "${myENVFILE}" BEELZEBUB_OLLAMA_MODEL)
-	myHOST=$(fuENV_VALUE "${myENVFILE}" BEELZEBUB_LLM_HOST)
-	myAPIKEY=$(fuENV_VALUE "${myENVFILE}" BEELZEBUB_OPENAISECRETKEY)
-	case "${myOLDMODEL}" in
-	  ollama)
-	    myPROVIDER="ollama"
-	    myMODEL="${myOLLAMAMODEL:-llama3.1:8b}"
-	    ;;
-	  gpt4-o)
-	    myPROVIDER="openai"
-	    myMODEL="gpt-4o"
-	    # The Ollama default never worked with OpenAI, empty means the OpenAI endpoint
-	    [ "${myHOST}" == "http://ollama.local:11434/api/chat" ] && myHOST=""
-	    ;;
-	  *)
-	    fuUI_HINT "BEELZEBUB_LLM_MODEL=${myOLDMODEL} is neither \"ollama\" nor \"gpt4-o\", please set up the Beelzebub section of .env as in env.example."
-	    return 0
-	    ;;
-	esac
-	# The new text goes to a temporary file, not to a name next to .env: files of their own under
-	# such names stay untouched; without one the warning goes into the summary as well
-	if ! myNEWFILE=$(mktemp "${TMPDIR:-/tmp}/tpot-env-beelzebub.XXXXXX");
-	  then
-	    myNOTMP="No temporary file could be made, the Beelzebub settings of .env are not migrated, set them up as in env.example."
-	    fuUI_WARN "${myNOTMP}"
-	    fuDID warn "${myNOTMP}"
-	    return 0
-	fi
-	# The old comments describe the old settings, the new block replaces the old assignment
-	if ! awk -v provider="${myPROVIDER}" -v model="${myMODEL}" -v host="${myHOST}" -v apikey="${myAPIKEY}" '
-	  /^# BEELZEBUB_(LLM_MODEL|LLM_HOST|OLLAMA_MODEL|OPENAISECRETKEY):/ { next }
-	  /^BEELZEBUB_(LLM_HOST|OLLAMA_MODEL|OPENAISECRETKEY)[[:space:]]*[:=]/ { next }
-	  /^BEELZEBUB_LLM_MODEL[[:space:]]*[:=]/ {
-	    print "# BEELZEBUB_LLM_PROVIDER: Set to \"ollama\" or \"openai\"."
-	    print "# BEELZEBUB_LLM_MODEL: Set to the model served by the provider, i.e. \"llama3.1:8b\" (ollama) or \"gpt-4o-mini\" (openai)."
-	    print "# BEELZEBUB_LLM_HOST: Full URL of the chat endpoint, leave empty to use the provider default."
-	    print "# BEELZEBUB_LLM_API_KEY: Only required for \"openai\"."
-	    print "BEELZEBUB_LLM_PROVIDER: \"" provider "\""
-	    print "BEELZEBUB_LLM_MODEL: \"" model "\""
-	    print "BEELZEBUB_LLM_HOST: \"" host "\""
-	    print "BEELZEBUB_LLM_API_KEY: \"" apikey "\""
-	    next
-	  }
-	  { print }
-	' "${myENVFILE}" > "${myNEWFILE}";
-	  then
-	    rm -f "${myNEWFILE}"
-	    fuUI_ERROR "Could not migrate the Beelzebub settings in ${myENVFILE}, please set them up as in env.example."
-	    fuDID warn "The Beelzebub settings of .env could not be migrated, set them up as in env.example."
-	    return 0
-	fi
-	# cat keeps the owner and the mode of .env, it holds credentials
-	cat "${myNEWFILE}" > "${myENVFILE}"
-	rm -f "${myNEWFILE}"
-	fuUI_OK "Beelzebub settings moved to BEELZEBUB_LLM_PROVIDER=${myPROVIDER}, BEELZEBUB_LLM_MODEL=${myMODEL}."
-}
-
-# tpotinit accepts only the values the scripts act on. Synonyms that passed its
-# validation before are rewritten once, i.e. TPOT_PERSISTENCE=true did not keep the
-# logs, only "on" does. Unknown values are reported, tpotinit refuses them.
-function fuMIGRATE_TOGGLES () {
-	local myENVFILE="$1" myKEY myOLD myNEW
-	for myKEY in TPOT_PERSISTENCE TPOT_BLACKHOLE TPOT_ATTACKMAP_TEXT;
-	  do
-	    myOLD=$(fuENV_VALUE "${myENVFILE}" "${myKEY}")
-	    [ -z "${myOLD}" ] && continue
-	    case "${myKEY}:$(echo "${myOLD}" | tr '[:upper:]' '[:lower:]')" in
-	      TPOT_PERSISTENCE:on|TPOT_PERSISTENCE:true|TPOT_PERSISTENCE:enabled|TPOT_PERSISTENCE:yes)
-	        myNEW="on" ;;
-	      TPOT_PERSISTENCE:off|TPOT_PERSISTENCE:false|TPOT_PERSISTENCE:disabled|TPOT_PERSISTENCE:no)
-	        myNEW="off" ;;
-	      *:on|*:true|*:enabled|*:yes)
-	        myNEW="ENABLED" ;;
-	      *:off|*:false|*:disabled|*:no)
-	        myNEW="DISABLED" ;;
-	      *)
-	        fuUI_ERROR "${myKEY}=${myOLD} is not a valid value, T-Pot will not start until it is set as described in env.example."
-	        fuDID warn "${myKEY}=${myOLD} in .env is not a valid value, T-Pot will not start until it is set as described in env.example."
-	        continue ;;
-	    esac
-	    [ "${myOLD}" == "${myNEW}" ] && continue
-	    sed -i -E "s/^(${myKEY}[[:space:]]*[:=][[:space:]]*)[\"']?${myOLD}[\"']?[[:space:]]*$/\1${myNEW}/" "${myENVFILE}"
-	    if [ "$(fuENV_VALUE "${myENVFILE}" "${myKEY}")" != "${myNEW}" ];
-	      then
-	        fuUI_ERROR "Could not change ${myKEY}=${myOLD} to ${myNEW}, please set it in .env."
-	        fuDID warn "${myKEY}=${myOLD} could not be changed to ${myNEW}, please set it in .env."
-	        continue
-	    fi
-	    if [ "${myKEY}" == "TPOT_PERSISTENCE" ] && [ "${myNEW}" == "on" ];
-	      then
-	        fuUI_OK "TPOT_PERSISTENCE ${myOLD} -> on, with ${myOLD} the logs were deleted on every start, only \"on\" keeps them."
-	      else
-	        fuUI_OK "${myKEY} ${myOLD} -> ${myNEW}."
-	    fi
-	done
-}
-
-# The export of fuEXPORT_ELASTIC: in the same run it is still in the stage folder ($1,
-# ${myTMPDIR}/stage/elastic). A restarted run (myPREPARED, fuSELFUPDATE) has a new myTMPDIR -
-# the old one is removed before the exec and the export is skipped as "already saved" - so
-# the file comes from the archive ($2) then, where it is `elastic/`. Prints the path of a
-# usable export, nothing if there is none.
-function fuRETENTION_EXPORT () {
-	local mySTAGE="$1" myARCHIVE="$2"
-	if [ -s "${mySTAGE}" ];
-	  then
-	    echo "${mySTAGE}"
-	    return 0
-	fi
-	[ -n "${myARCHIVE}" ] && [ -f "${myARCHIVE}" ] && [ -n "${myTMPDIR}" ] || return 0
-	tar xf "${myARCHIVE}" -C "${myTMPDIR}" elastic/ilm_policy_tpot.json 2>/dev/null
-	[ -s "${myTMPDIR}/elastic/ilm_policy_tpot.json" ] && echo "${myTMPDIR}/elastic/ilm_policy_tpot.json"
-	return 0
-}
-
-# TPOT_ES_RETENTION is new in 24.04.2, before it the retention lived only in the ILM policy
-# tpot (Kibana). The first update with it takes the delete phase of the exported policy over,
-# so that .env says what the policy does and T-Pot never shortens it: 365 days stay 365 days. After a
-# handover the export is the one the update.sh before wrote into its archive (fuRETENTION_EXPORT).
-# Without an export, with one that cannot be read or with a value that is no whole number of
-# days it is left empty: T-Pot then leaves the policy as it is (and creates a missing one with
-# 30 days), nothing shortens an unknown policy by one click.
-# $1 = .env, $2 = .env of the archive, $3 = exported policy (ilm_policy_tpot.json)
-function fuMIGRATE_RETENTION () {
-	local myENVFILE="$1" myOLDENV="$2" myEXPORT="$3" myVALUE="" myTMP=""
-	# without the .env of the release before it is unknown whether the key was set: nothing is written
-	[ -r "${myOLDENV}" ] && [ -r "${myENVFILE}" ] || return 0
-	grep -qE "^TPOT_ES_RETENTION[[:space:]]*[:=]" "${myOLDENV}" 2>/dev/null && return 0
-	grep -qE "^TPOT_ES_RETENTION[[:space:]]*[:=]" "${myENVFILE}" || return 0
-	if [ -s "${myEXPORT}" ];
-	  then
-	    myVALUE=$(cd "$HOME/tpotce" 2>/dev/null && python3 -m tpotctl.elastic value-of "${myEXPORT}" 2>/dev/null)
-	    [ -z "${myVALUE}" ] && myVALUE=$(python3 -m tpotctl.elastic value-of "${myEXPORT}" 2>/dev/null)
-	fi
-	# rewritten in place (cat >), so that owner, mode and inode of .env stay; no sed -i (BSD sed differs)
-	myTMP=$(mktemp) || myTMP=""
-	if [ -n "${myTMP}" ] \
-	   && sed -E "s/^(TPOT_ES_RETENTION[[:space:]]*[:=][[:space:]]*).*$/\1${myVALUE}/" "${myENVFILE}" > "${myTMP}" \
-	   && { cat "${myTMP}" > "${myENVFILE}"; } 2>/dev/null \
-	   && grep -qE "^TPOT_ES_RETENTION[[:space:]]*[:=][[:space:]]*${myVALUE}[[:space:]]*$" "${myENVFILE}";
-	  then
-	    if [ -n "${myVALUE}" ];
-	      then
-	        fuUI_OK "TPOT_ES_RETENTION=${myVALUE}, the retention of the ILM policy tpot, T-Pot keeps it."
-	      else
-	        fuUI_WARN "TPOT_ES_RETENTION is left empty, T-Pot leaves the ILM policy tpot as it is; tpot elastic retention shows it, --adopt lets T-Pot manage it."
-	        fuUI_HINT "The exported policy could not be read or keeps the events for no whole number of days."
-	        fuDID warn "TPOT_ES_RETENTION is left empty, T-Pot leaves the ILM policy tpot as it is (tpot elastic retention shows it)."
-	    fi
-	  else
-	    fuUI_WARN "TPOT_ES_RETENTION could not be written into ${myENVFILE}, it stays $(fuENV_VALUE "${myENVFILE}" TPOT_ES_RETENTION); tpot elastic retention shows the ILM policy tpot, --adopt lets T-Pot manage it."
-	    fuDID warn "TPOT_ES_RETENTION could not be written into .env (tpot elastic retention shows the ILM policy tpot)."
-	fi
-	[ -z "${myTMP}" ] || rm -f "${myTMP}"
-}
-
-# TPOT_KIBANA_OBJECTS is new in 24.04.2: what T-Pot does with its Kibana objects after the first
-# import. env.example brings update for a new install; an existing install keeps its objects as they
-# are (keep) until you choose otherwise. As for TPOT_ES_RETENTION, the .env of the archive decides,
-# the one of this run's backup or the one master's update.sh handed over: without the key there,
-# fuMERGE_ENV_KEYS has just added it with the default of env.example and its comments, and the value
-# becomes keep. A key the archive had stays as it is, and so does a .env the merge left without it
-# (an empty or missing value is keep for tpotinit as well).
-# $1 = .env, $2 = .env of the archive
-function fuMIGRATE_KIBANA_OBJECTS () {
-	local myENVFILE="$1" myOLDENV="$2" myTMP="" myNOW="" myWHAT=""
-	# without the .env of the release before it is unknown whether the key was set: nothing is written
-	[ -r "${myOLDENV}" ] && [ -r "${myENVFILE}" ] || return 0
-	grep -qE "^TPOT_KIBANA_OBJECTS[[:space:]]*[:=]" "${myOLDENV}" 2>/dev/null && return 0
-	grep -qE "^TPOT_KIBANA_OBJECTS[[:space:]]*[:=]" "${myENVFILE}" || return 0
-	# rewritten in place (cat >), so that owner, mode and inode of .env stay; no sed -i (BSD sed differs)
-	myTMP=$(mktemp) || myTMP=""
-	if [ -n "${myTMP}" ] \
-	   && sed -E "s/^(TPOT_KIBANA_OBJECTS[[:space:]]*[:=][[:space:]]*).*$/\1keep/" "${myENVFILE}" > "${myTMP}" \
-	   && { cat "${myTMP}" > "${myENVFILE}"; } 2>/dev/null \
-	   && ! grep -E "^TPOT_KIBANA_OBJECTS[[:space:]]*[:=]" "${myENVFILE}" | grep -qvE "[:=][[:space:]]*keep[[:space:]]*$";
-	  then
-	    fuUI_OK "TPOT_KIBANA_OBJECTS=keep, T-Pot leaves its Kibana objects as they are."
-	    fuDID info "TPOT_KIBANA_OBJECTS=keep: T-Pot leaves its Kibana objects as they are; choose add, update or overwrite on the Elastic page of the T-Pot Manager (tpot elastic import shows what each would do)."
-	  else
-	    myNOW=$(fuENV_VALUE "${myENVFILE}" TPOT_KIBANA_OBJECTS)
-	    case "${myNOW}" in
-	      update)    myWHAT="on its next start T-Pot updates its unchanged Kibana objects, after an export" ;;
-	      add)       myWHAT="on its next start T-Pot adds its missing Kibana objects" ;;
-	      overwrite) myWHAT="on its next start T-Pot overwrites all of its Kibana objects, after an export" ;;
-	      *)         myWHAT="T-Pot uses it from its next start" ;;
-	    esac
-	    fuUI_WARN "TPOT_KIBANA_OBJECTS could not be set to keep in ${myENVFILE}, it is ${myNOW:-empty}: ${myWHAT}."
-	    fuUI_HINT "'tpot env set TPOT_KIBANA_OBJECTS=keep' leaves the Kibana objects of T-Pot as they are."
-	    fuDID warn "TPOT_KIBANA_OBJECTS could not be set to keep in .env, it is ${myNOW:-empty}: ${myWHAT} (tpot env set TPOT_KIBANA_OBJECTS=keep leaves them as they are)."
-	fi
-	[ -z "${myTMP}" ] || rm -f "${myTMP}"
 }
 
 # Keys of a .env style file in file order, written as KEY=value or KEY: "value".

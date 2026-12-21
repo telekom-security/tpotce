@@ -336,6 +336,5 @@ class RecommendedModelTest(unittest.TestCase):
             line = f'LLM_MODEL: "{self.MODEL}"'
             self.assertTrue(line in self.read("docker", service, "docker-compose.yml"), (service, line))
         self.assertTrue(f"LLM_MODEL={self.MODEL}" in self.read("docker", "beelzebub", "Dockerfile"))
-        self.assertTrue(f'myOLLAMAMODEL:-{self.MODEL}' in self.read("update.sh"))
         schema = self.read("docker", "tpotinit", "dist", "etc", "env.schema.yml")
         self.assertEqual(schema.count(f"i.e. {self.MODEL} (ollama"), 2)

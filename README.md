@@ -1455,9 +1455,6 @@ The update script will ...
  - restore the T-Pot configuration (`~/tpotce/.env`) from that backup and carry its image tag
    (`TPOT_VERSION`) forward to the one this release ships, so the new compose file does not ask for
    images of the old version. A tag you pinned yourself - `dev`, a branch name - is left alone.
- - move `TPOT_REPO` from `dtagdevsec` to `ghcr.io/telekom-security` if it is still on that old
-   default, which avoids the Docker Hub [rate limits](#docker-images-fail-to-download). A registry
-   you set yourself is left alone.
  - remove docker images of earlier versions, keeping the tag your `.env` now names
  - detect the installed T-Pot edition (i.e. `SENSOR`, `MINI`, `LLM`, `TARPIT`, `MOBILE`) and restore it, using this release's `~/tpotce/compose/<edition>.yml` so that new honeypots and changes of the release are included.
  - rebuild a `docker-compose.yml` made with `~/tpotce/compose/customizer.py` from this release,
@@ -1767,8 +1764,6 @@ A policy that was changed in Kibana (make sure to "Include managed system polici
 ![IndexManagement1](doc/kibana_b.png)
 <br>
 If Elasticsearch answers with something T-Pot cannot read (a policy or an index list of a shape it does not know, no answer at all), T-Pot says why (`Why: ...`) next to the waiting text, writes only `.env` and leaves the policy as it is. A closed index is listed as "closed, size unknown", an open one without its primaries (health red) as "size unknown"; neither is counted in the sizes, both are deleted with the others. tpotinit rejects any other value of `TPOT_ES_RETENTION` than the ones `env.schema.yml` accepts (1 to 3650 days, `off` or empty) in its `.env` check and does not start; `es_retention.sh` never touches the policy for a value that still gets through.
-<br>
-`update.sh` writes the retention of an existing policy into `.env` once, so an update keeps the time you set in Kibana before; after the update.sh of the release before restarted into the new one it reads the policy that one exported into its backup. If it cannot read the policy or its time is no whole number of days, it leaves `TPOT_ES_RETENTION` empty: T-Pot then leaves the policy as it is, `tpot elastic retention --adopt` lets T-Pot manage it.
 ![IndexManagement2](doc/kibana_c.png)
 <br><br>
 
@@ -1786,7 +1781,7 @@ T-Pot brings its own Kibana objects: the dashboards, visualizations, saved searc
 | `update` | creates missing T-Pot objects, brings the unchanged ones up to date, the ones you changed stay; an export comes first | always the current dashboards, your changes stay | T-Pot objects you deleted come back on every start; an object you changed gets no more improvements |
 | `overwrite` | brings every T-Pot object to the shipped version, your changes to them are lost; an export always comes first | one known, consistent state | your changes to T-Pot objects are reset on every start, only the export keeps them |
 
-New installs use `update` (the default of `env.example`). An update of an existing install sets `keep`, so nothing changes until you choose; an empty value is `keep` as well. `tpot elastic import --dry-run` shows what an update would bring.
+New installs use `update` (the default of `env.example`); an empty value is `keep`. `tpot elastic import --dry-run` shows what an update would bring.
 <br>
 **The advanced settings** (`config`, `config-global`: the default data view, the theme, ...) are only imported by the first import of a fresh install and by a restore you choose; `add`, `update` and `overwrite` never touch them.
 <br>
