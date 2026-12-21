@@ -11,6 +11,8 @@
    "why": "bash 3 exists only on macOS"},
   {"pattern": "^needs docker compose$",
    "why": "no Docker daemon in the CI container; smoke tests run locally"},
+  {"pattern": "^Docker Compose is not installed$",
+   "why": "no Docker daemon in the CI container; smoke tests run locally"},
   {"pattern": "^Docker Compose CLI is required$",
    "why": "no Docker daemon in the CI container; smoke tests run locally"},
   {"pattern": "^no docker$",

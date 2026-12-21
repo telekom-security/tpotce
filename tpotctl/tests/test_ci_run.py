@@ -253,7 +253,8 @@ class CiShellTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "tpotce", "venv")))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, ".local", "share", "tpotce", "venv")))
 
-    def test_a_cancelled_test_run_exits_130(self):
+    def ci_repo(self, data_rc: int) -> str:
+        """A copy of ci.sh + ui.sh in a temp repo with stub tpot and venv pythons; returns ci.sh."""
         repo = os.path.join(self.tmp, "repo")
         os.makedirs(os.path.join(repo, "release"))
         os.makedirs(os.path.join(repo, "installer", "lib"))
@@ -261,18 +262,54 @@ class CiShellTest(unittest.TestCase):
         shutil.copy(os.path.join(REPO, "installer", "lib", "ui.sh"), os.path.join(repo, "installer", "lib"))
         for path, rc in ((os.path.join(repo, "tpot"), 0),
                          (os.path.join(self.tmp, "cache", "tpotce", "ci-venv", "bin", "python"), 0),
-                         (os.path.join(self.tmp, "data", "tpotce", "venv", "bin", "python"), 130)):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as out:
-                out.write(f"#!/bin/sh\nexit {rc}\n")
-            os.chmod(path, 0o755)
+                         (os.path.join(self.tmp, "data", "tpotce", "venv", "bin", "python"), data_rc)):
+            self.script(path, f"exit {rc}")
+        return os.path.join(repo, "release", "ci.sh")
+
+    def script(self, path: str, text: str) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("#!/bin/sh\n" + text + "\n")
+        os.chmod(path, 0o755)
+
+    def ci(self, script: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", script], capture_output=True, text=True,
+                              env=dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TPOT_GUM="off",
+                                       HOME=self.tmp, XDG_DATA_HOME=os.path.join(self.tmp, "data"),
+                                       XDG_CACHE_HOME=os.path.join(self.tmp, "cache")),
+                              cwd=self.tmp, timeout=60)
+
+    def test_a_cancelled_test_run_exits_130(self):
+        script = self.ci_repo(130)
         self.stub("uname", 'echo Darwin')
-        r = subprocess.run(["bash", os.path.join(repo, "release", "ci.sh")], capture_output=True, text=True,
-                           env=dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TPOT_GUM="off",
-                                    HOME=self.tmp, XDG_DATA_HOME=os.path.join(self.tmp, "data"),
-                                    XDG_CACHE_HOME=os.path.join(self.tmp, "cache")),
-                           cwd=self.tmp, timeout=60)
+        r = self.ci(script)
         self.assertEqual(r.returncode, 130, r.stdout + r.stderr)
+
+    def linux_with_gum(self) -> str:
+        """Linux on x86_64 for ci.sh, with the pinned gum already in the data bin."""
+        with open(os.path.join(REPO, "installer", "lib", "ui.sh"), encoding="utf-8") as ui:
+            gum = re.search(r'^myUI_GUM_VERSION="([^"]+)"', ui.read(), re.M).group(1)
+        self.stub("uname", 'case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac')
+        data_bin = os.path.join(self.tmp, "data", "tpotce", "bin")
+        self.script(os.path.join(data_bin, "gum"), f'echo "gum version {gum} (stub)"')
+        return data_bin
+
+    def test_a_yq_with_a_wrong_checksum_exits_3(self):
+        script = self.ci_repo(0)
+        data_bin = self.linux_with_gum()
+        self.stub("curl", 'while [ "$#" -gt 0 ]; do [ "$1" = "-o" ] && echo "not yq" > "$2"; shift; done')
+        r = self.ci(script)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("sha256 of yq_linux_amd64", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(data_bin, "yq")))
+
+    def test_the_pinned_yq_is_not_downloaded_again(self):
+        script = self.ci_repo(0)
+        data_bin = self.linux_with_gum()
+        self.script(os.path.join(data_bin, "yq"), 'echo "yq (https://github.com/mikefarah/yq/) version v4.53.3"')
+        self.stub("curl", "exit 22")
+        r = self.ci(script)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

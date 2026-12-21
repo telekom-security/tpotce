@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The CI of T-Pot: prepares its tools (the venv of the T-Pot Manager, gum on Linux, ruff in a
-# venv of its own) and runs the test suites through release/ci_run.py. The one command for a
+# The CI of T-Pot: prepares its tools (the venv of the T-Pot Manager, gum and yq on Linux, ruff
+# in a venv of its own) and runs the test suites through release/ci_run.py. The one command for a
 # maintainer and the GitHub workflow. Never as root.
 
 # an exported CDPATH turns a cd into a search that prints the folder it found ($(cd ... && pwd)
@@ -119,12 +119,16 @@ myGUM_DIR="${myDATA}/bin"
 myCI_VENV="${myCACHE}/ci-venv"
 myLOG="${myCACHE}/ci.log"
 mySTRICT=()
+myCI_YQ_VERSION="4.53.3"   # mikefarah/yq, the yq-go of tpotinit's alpine:3.24
+myCI_YQ_SHA256_amd64="fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4"
+myCI_YQ_SHA256_arm64="578648e463a11c1b6db6010cbf41eafed6bee79466fcffa1bb446672cf7945ea"
 
 fuHELP () {
   fuUI_HELP "CI" "release/ci.sh [options]" \
-    --about "Prepares the tools of the CI and runs the tests of compose/tests, tpotctl/tests and
-docker/cowrie/tests through release/ci_run.py: the venv of the T-Pot Manager (tpot setup),
-gum on Linux (${myGUM_DIR}) and ruff in a venv of its own (${myCI_VENV}).
+    --about "Prepares the tools of the CI and runs the tests of compose/tests, tpotctl/tests,
+docker/cowrie/tests and docker/dionaea/tests through release/ci_run.py: the venv of the T-Pot
+Manager (tpot setup), gum and yq ${myCI_YQ_VERSION} (mikefarah) on Linux (${myGUM_DIR}) and
+ruff in a venv of its own (${myCI_VENV}).
 Never as root. The log of the preparation is ${myLOG}." \
     --opt "--strict" "Fail on a skip reason not in release/ci-skips.json (Linux)" \
     --opt "-h, --help" "This help" \
@@ -171,6 +175,39 @@ fuCI_GUM () {
   return "${myRC}"
 }
 
+fuCI_YQ () {
+  # mikefarah yq of myCI_YQ_VERSION (the yq of tpotinit) into myGUM_DIR, its sha256 checked; it
+  # comes before a yq of the distribution (Debian's is another program); rc 1 with the reason on
+  # stderr
+  local myARCH mySHA myURL myTMP myVER myRC=0
+  # yq --version prints "yq (https://github.com/mikefarah/yq/) version v4.53.3"
+  myVER=$("${myGUM_DIR}/yq" --version 2>/dev/null)
+  if [[ "${myVER}" =~ ^yq\ .*version\ v([0-9][0-9.]*)$ ]] && [ "${BASH_REMATCH[1]}" = "${myCI_YQ_VERSION}" ];
+    then echo "yq ${myCI_YQ_VERSION} is there."; return 0
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64) myARCH="amd64"; mySHA="${myCI_YQ_SHA256_amd64}" ;;
+    aarch64|arm64) myARCH="arm64"; mySHA="${myCI_YQ_SHA256_arm64}" ;;
+    *) echo "No yq release for $(uname -m)." >&2; return 1 ;;
+  esac
+  myURL="https://github.com/mikefarah/yq/releases/download/v${myCI_YQ_VERSION}/yq_linux_${myARCH}"
+  mkdir -p "${myGUM_DIR}" && myTMP=$(mktemp -d "${myCACHE}/yq.XXXXXX") \
+    || { echo "No folder for yq in ${myCACHE}." >&2; return 1; }
+  if command -v curl >/dev/null;
+    then curl -fsSL --max-time 60 -o "${myTMP}/yq" "${myURL}" || myRC=$?
+    else wget -q -T 60 -O "${myTMP}/yq" "${myURL}" || myRC=$?
+  fi
+  if [ "${myRC}" -ne 0 ] || [ ! -s "${myTMP}/yq" ];
+    then echo "The download of ${myURL} failed." >&2; myRC=1
+  elif ! echo "${mySHA}  ${myTMP}/yq" | sha256sum -c --status;
+    then echo "The sha256 of yq_linux_${myARCH} is not the one of release/ci.sh." >&2; myRC=1
+  elif ! install -m 0755 "${myTMP}/yq" "${myGUM_DIR}/yq";
+    then echo "yq could not be put into ${myGUM_DIR}." >&2; myRC=1
+  fi
+  rm -rf "${myTMP}"
+  return "${myRC}"
+}
+
 fuCI_RUFF () {
   # the venv of ruff (release/ci-requirements.txt, hashes and wheels only)
   if [ ! -x "${myCI_VENV}/bin/python" ] && ! python3 -m venv "${myCI_VENV}";
@@ -210,7 +247,7 @@ fi
 cd "${myREPO}" || exit 3
 
 fuSTEP "The venv of the T-Pot Manager ..." "${myREPO}/tpot" setup
-if [ "$(uname -s)" = "Linux" ]; then fuSTEP "gum ..." fuCI_GUM; fi
+if [ "$(uname -s)" = "Linux" ]; then fuSTEP "gum ..." fuCI_GUM; fuSTEP "yq ..." fuCI_YQ; fi
 fuSTEP "ruff ..." fuCI_RUFF
 export PATH="${myCI_VENV}/bin:${myGUM_DIR}:${PATH}"
 
@@ -221,6 +258,7 @@ fi
 fuUI_INFO "The tests ..."
 myRC=0
 "${myPYTHON}" release/ci_run.py "${mySTRICT[@]}" compose/tests tpotctl/tests docker/cowrie/tests=docker/cowrie \
+  docker/dionaea/tests \
   || myRC=$?
 [ "${myRC}" -eq 130 ] && exit 130
 if [ "${myRC}" -eq 0 ];
