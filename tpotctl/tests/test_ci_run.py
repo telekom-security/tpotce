@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from collections import Counter
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CI_RUN = os.path.join(REPO, "release", "ci_run.py")
@@ -313,9 +314,10 @@ class CiShellTest(unittest.TestCase):
         shutil.copy(os.path.join(REPO, "release", "ci.sh"), os.path.join(repo, "release"))
         shutil.copy(os.path.join(REPO, "installer", "lib", "ui.sh"), os.path.join(repo, "installer", "lib"))
         for path, rc in ((os.path.join(repo, "tpot"), 0),
-                         (os.path.join(self.tmp, "cache", "tpotce", "ci-venv", "bin", "python"), 0),
                          (os.path.join(self.tmp, "data", "tpotce", "venv", "bin", "python"), data_rc)):
             self.script(path, f"exit {rc}")
+        self.script(os.path.join(self.tmp, "cache", "tpotce", "ci-venv", "bin", "python"),
+                    'case "$1" in -c) echo 3.13.5 ;; esac')
         script = os.path.join(repo, "release", "ci.sh")
         with open(script, encoding="utf-8") as handle:
             text = handle.read()
@@ -377,7 +379,7 @@ class CiShellTest(unittest.TestCase):
         r = self.ci(script)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("sha256 of the fs.pickle", r.stdout + r.stderr)
-        cache = os.path.dirname(self.cowrie_fs(open(script, encoding="utf-8").read()))
+        cache = os.path.dirname(self.cowrie_fs(Path(script).read_text(encoding="utf-8")))
         self.assertEqual([n for n in os.listdir(cache) if "cowrie-fs" in n], [])
 
     def test_a_cowrie_fs_is_downloaded_by_its_commit_and_exported(self):
@@ -390,7 +392,7 @@ class CiShellTest(unittest.TestCase):
                     f'echo "$TPOT_COWRIE_FS_PICKLE $*" > "{seen}.run"')
         r = self.ci(script)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        fs = self.cowrie_fs(open(script, encoding="utf-8").read())
+        fs = self.cowrie_fs(Path(script).read_text(encoding="utf-8"))
         commit = os.path.basename(fs)[len("cowrie-fs-"):-len(".pickle")]
         with open(seen, encoding="utf-8") as handle:
             self.assertIn(f"https://raw.githubusercontent.com/cowrie/cowrie/{commit}/src/cowrie/data/fs.pickle",
@@ -412,6 +414,21 @@ class CiShellTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         with open(os.path.join(self.tmp, "cache", "tpotce", "ci.log"), encoding="utf-8") as log:
             self.assertIn("The fs.pickle of Cowrie", log.read())
+
+    def test_a_python_below_3_10_exits_3_before_any_venv(self):
+        script = self.ci_repo(0)
+        shutil.rmtree(os.path.join(self.tmp, "cache", "tpotce", "ci-venv"))
+        self.stub("uname", "echo Darwin")
+        calls = os.path.join(self.tmp, "calls")
+        self.stub("python3", f'echo "python3 $*" >> "{calls}"\ncase "$1" in -c) echo 3.9.6 ;; esac')
+        self.script(os.path.join(self.tmp, "repo", "tpot"), f'echo "tpot $*" >> "{calls}"')
+        r = self.ci(script)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("The checks need Python 3.10 or newer", r.stdout + r.stderr)
+        self.assertIn("python3 is 3.9.6", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "cache", "tpotce", "ci-venv")))
+        with open(calls, encoding="utf-8") as handle:
+            self.assertEqual([c for c in handle.read().splitlines() if not c.startswith("python3 -c ")], [])
 
     def test_the_pinned_yq_is_not_downloaded_again(self):
         script = self.ci_repo(0)

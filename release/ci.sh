@@ -118,6 +118,7 @@ myCACHE="${XDG_CACHE_HOME:-${HOME}/.cache}/tpotce"
 myGUM_DIR="${myDATA}/bin"
 myCI_VENV="${myCACHE}/ci-venv"
 myLOG="${myCACHE}/ci.log"
+myCI_PYTHON_MIN="3.10"   # ruff and the cowrie libraries of release/ci-requirements.txt
 mySTRICT=()
 myCI_YQ_VERSION="4.53.3"   # mikefarah/yq, the yq-go of tpotinit's alpine:3.24
 myCI_YQ_SHA256_amd64="fa52a4e758c63d38299163fbdd1edfb4c4963247918bf9c1c5d31d84789eded4"
@@ -132,9 +133,9 @@ fuHELP () {
     --about "Prepares the tools of the CI and runs the tests of compose/tests, tpotctl/tests,
 docker/cowrie/tests and docker/dionaea/tests through release/ci_run.py: the venv of the T-Pot
 Manager (tpot setup), gum and yq ${myCI_YQ_VERSION} (mikefarah) on Linux (${myGUM_DIR}), ruff
-and the libraries of the cowrie tests in a venv of its own (${myCI_VENV}), which also runs
-docker/cowrie/tests, and the fs.pickle of Cowrie ${myCI_COWRIE_COMMIT:0:12} (${myCACHE}).
-Never as root. The log of the preparation is ${myLOG}." \
+and the libraries of the cowrie tests in a venv of its own (${myCI_VENV}, Python
+${myCI_PYTHON_MIN} or newer), which also runs docker/cowrie/tests, and the fs.pickle of Cowrie
+${myCI_COWRIE_COMMIT:0:12} (${myCACHE}). Never as root. The log of the preparation is ${myLOG}." \
     --opt "--strict" "Fail on a skip reason not in release/ci-skips.json (Linux)" \
     --opt "-h, --help" "This help" \
     --note "Exit codes: 0 green, 1 the tests are red or a wrong option, 3 the environment
@@ -259,6 +260,22 @@ fuCI_RUFF () {
     || { echo "ruff and the libraries of the cowrie tests could not be installed into ${myCI_VENV}." >&2; return 1; }
 }
 
+fuCI_PYTHON_OK () {
+  # the interpreter of the ci-venv (python3 while there is none) is myCI_PYTHON_MIN or newer; else
+  # the reason on stderr and rc 1
+  local myPY="python3" myVER
+  [ -x "${myCI_VENV}/bin/python" ] && myPY="${myCI_VENV}/bin/python"
+  myVER=$("${myPY}" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null)
+  if [[ ! "${myVER}" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]];
+    then echo "The checks need Python ${myCI_PYTHON_MIN} or newer; ${myPY} does not run." >&2; return 1
+  fi
+  if [ "${BASH_REMATCH[1]}" -lt "${myCI_PYTHON_MIN%%.*}" ] \
+     || { [ "${BASH_REMATCH[1]}" -eq "${myCI_PYTHON_MIN%%.*}" ] && [ "${BASH_REMATCH[2]}" -lt "${myCI_PYTHON_MIN#*.}" ]; };
+    then echo "The checks need Python ${myCI_PYTHON_MIN} or newer (ruff and the cowrie libraries of" \
+              "release/ci-requirements.txt); ${myPY} is ${myVER}." >&2; return 1
+  fi
+}
+
 fuSTEP () {
   # fuSTEP <title> <command> ...: a step of the preparation; a failed one ends the script with
   # exit 3 (130 when cancelled)
@@ -286,6 +303,9 @@ if ! mkdir -p "${myCACHE}" || ! : > "${myLOG}";
   then fuUI_ERROR "The log ${myLOG} cannot be written."; exit 3
 fi
 cd "${myREPO}" || exit 3
+if ! myWHY=$(fuCI_PYTHON_OK 2>&1);
+  then fuUI_ERROR "${myWHY}"; exit 3
+fi
 
 fuSTEP "The venv of the T-Pot Manager ..." "${myREPO}/tpot" setup
 if [ "$(uname -s)" = "Linux" ]; then fuSTEP "gum ..." fuCI_GUM; fuSTEP "yq ..." fuCI_YQ; fi
