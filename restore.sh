@@ -139,7 +139,7 @@ if ! source "${myHERE}/installer/lib/ui.sh" 2>/dev/null;
       done
       local myHEADER="${1:-}"
       [ "$#" -eq 0 ] || shift
-      local -a myLABELS=() myVALUES=() myON=() myNEW=()
+      local -a myLABELS=() myVALUES=() myON=() myNEW_ON=()
       for myI in "$@"; do
         myLABELS+=("${myI%:*}")
         myVALUES+=("${myI##*:}")
@@ -163,18 +163,18 @@ if ! source "${myHERE}/installer/lib/ui.sh" 2>/dev/null;
           a|A) for myI in "${!myON[@]}"; do myON[myI]=1; done; break ;;
           n|N) for myI in "${!myON[@]}"; do myON[myI]=""; done; break ;;
         esac
-        myNEW=()
+        myNEW_ON=()
         myOK=1
-        for myI in "${!myON[@]}"; do myNEW[myI]=""; done
+        for myI in "${!myON[@]}"; do myNEW_ON[myI]=""; done
         if [[ "${myPICK}" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
           for myPART in ${myPICK//,/ }; do
             myA=$((10#${myPART%-*})) myB=$((10#${myPART#*-}))
             if [ "${myA}" -lt 1 ] || [ "${myB}" -gt "${myN}" ] || [ "${myA}" -gt "${myB}" ]; then myOK=""; break; fi
-            for ((myI = myA; myI <= myB; myI++)); do myNEW[myI - 1]=1; done
+            for ((myI = myA; myI <= myB; myI++)); do myNEW_ON[myI - 1]=1; done
           done
         else myOK=""
         fi
-        if [ -n "${myOK}" ]; then myON=("${myNEW[@]}"); break; fi
+        if [ -n "${myOK}" ]; then myON=("${myNEW_ON[@]}"); break; fi
         echo "### [WARNING] - Not a choice: ${myPICK}" >&2
       done
       for myI in "${!myVALUES[@]}"; do

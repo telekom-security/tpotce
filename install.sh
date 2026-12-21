@@ -442,6 +442,7 @@ fuUI_LOGO_ON () {
   return 1
 }
 
+# shellcheck disable=SC2120 # the checkout is an optional argument, by default the one of this file
 fuUI_VERSION () {
   # fuUI_VERSION [checkout]: the version of T-Pot from one place: myUI_VERSION when
   # a script set it, else the file version of the checkout (default: the one of this
@@ -773,7 +774,7 @@ fuUI_HELP () {
   local myTITLE="$1" myUSAGE="$2" myW=0 myI myLINE myFIRST myREST myPAD myCOLS=80 myTEXT
   local myT="" myH="" myF="" myR="" myMODE myN
   shift 2
-  local -a myABOUT=() myFLAGS=() myTEXTS=() myCMDS=() myCTEXTS=() myNOTES=() myC=()
+  local -a myABOUT=() myFLAGS=() myTEXTS=() myCMDS=() myCTEXTS=() myNOTES=() mySGR=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --about) myABOUT+=("${2:-}"); shift $(( $# < 2 ? $# : 2 )) ;;
@@ -790,12 +791,12 @@ fuUI_HELP () {
     myMODE=$(fuUI_COLORS)
     for myN in 4 7; do
       case "${myMODE}" in
-        truecolor) myC[myN]="38;2;${myUI_LOGO_RGB[myN]}" ;;
-        256) myC[myN]="38;5;${myUI_LOGO_256[myN]}" ;;
-        *) myC[myN]="${myUI_LOGO_16[myN]}" ;;
+        truecolor) mySGR[myN]="38;2;${myUI_LOGO_RGB[myN]}" ;;
+        256) mySGR[myN]="38;5;${myUI_LOGO_256[myN]}" ;;
+        *) mySGR[myN]="${myUI_LOGO_16[myN]}" ;;
       esac
     done
-    myT=$'\033'"[1;${myC[4]}m" myH=$'\033'"[1;${myC[7]}m" myF=$'\033'"[${myC[4]}m" myR=$'\033[0m'
+    myT=$'\033'"[1;${mySGR[4]}m" myH=$'\033'"[1;${mySGR[7]}m" myF=$'\033'"[${mySGR[4]}m" myR=$'\033[0m'
   fi
   for myI in "${!myFLAGS[@]}"; do
     if [ "${#myFLAGS[myI]}" -gt "${myW}" ] && [ "${#myFLAGS[myI]}" -le 24 ]; then myW="${#myFLAGS[myI]}"; fi
@@ -1038,7 +1039,7 @@ fuUI_CHOOSE_MANY () {
   done
   local myHEADER="${1:-}"
   [ "$#" -eq 0 ] || shift
-  local -a myLABELS=() myVALUES=() myON=() myNEW=() myARGS=()
+  local -a myLABELS=() myVALUES=() myON=() myNEW_ON=() myARGS=()
   for myI in "$@"; do
     myLABELS+=("${myI%:*}")
     myVALUES+=("${myI##*:}")
@@ -1091,18 +1092,18 @@ fuUI_CHOOSE_MANY () {
       a|A) for myI in "${!myON[@]}"; do myON[myI]=1; done; break ;;
       n|N) for myI in "${!myON[@]}"; do myON[myI]=""; done; break ;;
     esac
-    myNEW=()
+    myNEW_ON=()
     myOK=1
-    for myI in "${!myON[@]}"; do myNEW[myI]=""; done
+    for myI in "${!myON[@]}"; do myNEW_ON[myI]=""; done
     if [[ "${myPICK}" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
       for myPART in ${myPICK//,/ }; do
         myA=$((10#${myPART%-*})) myB=$((10#${myPART#*-}))
         if [ "${myA}" -lt 1 ] || [ "${myB}" -gt "${myN}" ] || [ "${myA}" -gt "${myB}" ]; then myOK=""; break; fi
-        for ((myI = myA; myI <= myB; myI++)); do myNEW[myI - 1]=1; done
+        for ((myI = myA; myI <= myB; myI++)); do myNEW_ON[myI - 1]=1; done
       done
     else myOK=""
     fi
-    if [ -n "${myOK}" ]; then myON=("${myNEW[@]}"); break; fi
+    if [ -n "${myOK}" ]; then myON=("${myNEW_ON[@]}"); break; fi
     echo "### [WARNING] - Not a choice: ${myPICK}" >&2
   done
   for myI in "${!myVALUES[@]}"; do
@@ -1168,14 +1169,14 @@ fuUI_STOP () {
   # 5 s. What runs as root (sudo) takes the signal through sudo -n, which never asks: the
   # steps refresh sudo before. rc 1 when the step is still there
   local mySIG myP myI
-  local -a myPIDS=() myROOT=()
+  local -a myPIDS=() myROOT_PIDS=()
   for mySIG in TERM KILL; do
     mapfile -t myPIDS < <(fuUI_TREE "$1")
-    myROOT=()
+    myROOT_PIDS=()
     for myP in "${myPIDS[@]}"; do
-      kill -s "${mySIG}" "${myP}" 2>/dev/null || ! fuUI_ALIVE "${myP}" || myROOT+=("${myP}")
+      kill -s "${mySIG}" "${myP}" 2>/dev/null || ! fuUI_ALIVE "${myP}" || myROOT_PIDS+=("${myP}")
     done
-    [ "${#myROOT[@]}" -eq 0 ] || sudo -n kill -s "${mySIG}" "${myROOT[@]}" >/dev/null 2>&1
+    [ "${#myROOT_PIDS[@]}" -eq 0 ] || sudo -n kill -s "${mySIG}" "${myROOT_PIDS[@]}" >/dev/null 2>&1
     for ((myI = 0; myI < 50; myI++)); do
       fuUI_ALIVE "$1" || return 0
       sleep 0.1
