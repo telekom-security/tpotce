@@ -67,7 +67,6 @@ myBACKUP_ONLY=""
 # --accept-data-loss-file: confirm only the losses its lines name, as --check-data-loss printed them.
 # A loss that is not confirmed ends the run with exit 5, where the run cannot go on without it.
 myCHECK_LOSS=""
-myCHECK_HOLD=""
 myACCEPT_LOSS=""
 myACCEPT_FILE=""
 myLOSSES=0
@@ -96,10 +95,6 @@ myES="http://127.0.0.1:64298"
 # yet. Kibana needs about a minute after a start before it does, and an update run
 # right after a reboot would otherwise walk away without the saved objects.
 myELASTIC_GRACE="${TPOT_ELASTIC_GRACE:-120}"
-
-# The start guard of tpot migrate (tpotctl/migration_runtime.py systemd_guard): while it is there a
-# migration holds tpot.service stopped, the history export on the source or the restore on the target.
-myMIGRATION_GUARD="${TPOT_MIGRATION_GUARD:-/etc/systemd/system/tpot.service.d/90-tpot-migration.conf}"
 
 # Elasticsearch 9 reads only the data of 8.19, the last minor of 8: the data of an older 8 goes
 # through the official images of this version once (fuES_STEP_819), Kibana migrates its saved
@@ -142,8 +137,6 @@ myRUNNING=""
 mySTOPPED=""
 # set once fuSTART_TPOT brought T-Pot up again in this run
 mySTARTED=""
-# set where this run met the start guard of a migration: then no start is a way back (fuEND)
-myMIGRATION_HOLD=""
 # systemctl is-active tpot when this run started (main, not after a handover): a refusal starts T-Pot
 # again only when it ran then (fuRESTART_AFTER_REFUSAL)
 myWAS_ACTIVE=""
@@ -439,9 +432,6 @@ Default: the origin of ~/tpotce, environment: TPOT_REPO_URL" \
 works without passwordless sudo (the T-Pot Manager hands one over)" \
 	  --opt "--check-data-loss" "Only list what the run would lose for good, change nothing (a git
 fetch at most). Exit 0: nothing found, 3: found, 1: it cannot tell." \
-	  --opt "--check-migration-hold" "Only check the migration start guard, with sudo if needed (-B is
-accepted). No files or locks are created. Exit 0: absent,
-1: held or the check failed; nothing is updated or started." \
 	  --opt "--accept-data-loss" "Confirm every loss of data without a terminal, where the run cannot
 ask (for the command line and cron, where you typed it)" \
 	  --opt "--accept-data-loss-file <file>" "Confirm only the losses of this file: the '@@tpot loss' lines
@@ -463,8 +453,6 @@ lists as kept-out is not carried over. At a terminal the run asks
 	  --example "./update.sh -y --backup-only -s" "Only a backup, T-Pot runs again afterwards" \
 	  --example "./update.sh --check-data-loss" "List what an update would lose for good: '@@tpot loss <key> <text>'" \
 	  --note "restore.sh brings a backup back, tpot update hands every option on to update.sh." \
-	  --note "While a migration (tpot migrate) holds T-Pot stopped, the update and --check-data-loss are
-refused with exit 1; --backup-only still works and leaves T-Pot stopped, -s included." \
 	  --note "A loss of data is what the backup of the run cannot bring back: older backups deleted to
 make room, an Elasticsearch data upgrade whose data the backup has no room for (without --full
 the run adds that data to its backup by itself where there is room), the step of the data of an
@@ -798,11 +786,7 @@ function fuEND () {
 	      then
 	        fuDID fail "It stopped with an error, see the messages above."
 	    fi
-	    if [ "${myMIGRATION_HOLD}" = "unknown" ];
-	      then fuDID next "The migration guard could not be checked; do not start T-Pot until it is checked."
-	    elif [ -n "${myMIGRATION_HOLD}" ];
-	      then fuDID next "A migration holds T-Pot stopped, the hints above name the ways out."
-	    elif [ -n "${mySTOPPED}" ];
+	    if [ -n "${mySTOPPED}" ];
 	      then fuDID next "T-Pot is stopped, 'sudo systemctl start tpot' brings it back."
 	    elif [ -z "${mySTARTED}" ];
 	      then fuDID info "T-Pot was left running."
@@ -900,17 +884,7 @@ function fuBACKUP_SIZE () {
 	echo $((mySUM + 4194304))
 }
 
-# What a check before the stop left T-Pot as: running, or stopped where a migration holds it.
-function fuLEFT_AS () {
-	if [ "${myMIGRATION_HOLD}" = "unknown" ];
-	  then echo "The migration guard could not be checked; T-Pot was not started."
-	elif [ -n "${myMIGRATION_HOLD}" ];
-	  then echo "A migration holds T-Pot stopped."
-	  else echo "T-Pot was left running."
-	fi
-}
-
-# No room for the backup, even with the older ones gone: T-Pot was left as it was (fuLEFT_AS).
+# No room for the backup, even with the older ones gone: T-Pot was left running.
 function fuNO_ROOM () {
 	# `--full` was asked for, usually because the update brings a new Elastic Stack
 	# whose data upgrade cannot be undone - quietly taking the regular backup instead
@@ -918,13 +892,13 @@ function fuNO_ROOM () {
 	if [ -n "${myFULL}" ];
 	  then
 	    fuUI_ERROR "Not enough room for a full backup."
-	    fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem, or run without '--full'. $(fuLEFT_AS)"
+	    fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem, or run without '--full'. T-Pot was left running."
 	    fuUI_HINT "Exiting."
 	    echo
 	    exit 1
 	fi
 	fuUI_ERROR "Not enough room for a backup and T-Pot needs the disk."
-	fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem. $(fuLEFT_AS)"
+	fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem. T-Pot was left running."
 	fuUI_HINT "Exiting."
 	echo
 	exit 1
@@ -996,7 +970,7 @@ function fuCHECK_BACKUP_SPACE () {
 	fi
 	if ! fuLOSS_CONFIRM backups "${myTEXT}" "${myNAMES[@]}";
 	  then
-	    fuUI_HINT "Nothing was deleted. $(fuLEFT_AS) Free up space in ${myBACKUPDIR} or on the filesystem."
+	    fuUI_HINT "Nothing was deleted. T-Pot was left running. Free up space in ${myBACKUPDIR} or on the filesystem."
 	    fuUI_HINT "Exiting."
 	    echo
 	    if [ -n "${myBACKUP_ONLY}" ];
@@ -1011,7 +985,7 @@ function fuCHECK_BACKUP_SPACE () {
 	    if ! rm -f "${myVICTIM}";
 	      then
 	        fuUI_ERROR "Could not remove ${myVICTIM}, so there is not enough room for the backup."
-	        fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem. $(fuLEFT_AS)"
+	        fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem. T-Pot was left running."
 	        fuUI_HINT "Exiting."
 	        echo
 	        exit 1
@@ -1622,56 +1596,6 @@ function fuCHECK_HOST_PLATFORM () {   # update or backup
 	  "${myPI_OS}" "${myEDITION}" "${myINSTALLED}"
 }
 
-# rc 0 held, 1 absent, 2 unknown. Only a successful probe with a recognised answer establishes
-# absence: sudo's exit 1 also means a refused password, not a missing file.
-function fuMIGRATION_HELD () {
-	local mySTATE="" myPROBE='import os, sys
-try:
-    os.lstat(sys.argv[1])
-except FileNotFoundError:
-    print("clear")
-except OSError as error:
-    print(error, file=sys.stderr)
-    sys.exit(1)
-else:
-    print("held")
-'
-	myMIGRATION_HOLD="unknown"
-	if ! mySTATE=$(python3 -c "${myPROBE}" "${myMIGRATION_GUARD}" 2>/dev/null);
-	  then
-	    mySTATE=$(sudo python3 -c "${myPROBE}" "${myMIGRATION_GUARD}") || return 2
-	fi
-	case "${mySTATE}" in
-	  held) myMIGRATION_HOLD="1"; return 0 ;;
-	  clear) myMIGRATION_HOLD=""; return 1 ;;
-	  *) return 2 ;;
-	esac
-}
-
-function fuMIGRATION_HINTS () {
-	fuUI_HINT "Source of the migration: './tpot migrate resume-source --source ~/tpotce' in the checkout you exported with starts it again (then export anew)."
-	fuUI_HINT "Target of the migration: './install.sh --migration' resumes the restore."
-}
-
-# An update past the guard would change the source a migration has to find unchanged, or a target
-# before its history is verified. A backup (--backup-only) is fine, it does not start T-Pot then.
-function fuCHECK_MIGRATION_HOLD () {
-	fuMIGRATION_HELD
-	case "$?" in
-	  1) return 0 ;;
-	  2)
-	    fuUI_ERROR "The migration guard (${myMIGRATION_GUARD}) cannot be checked; nothing is updated."
-	    fuDID fail "The migration guard could not be checked."
-	    return 1
-	    ;;
-	esac
-	fuUI_ERROR "A migration holds T-Pot stopped (${myMIGRATION_GUARD}), it is not updated."
-	fuMIGRATION_HINTS
-	fuUI_HINT "update.sh --backup-only stays available, it leaves T-Pot stopped."
-	fuDID fail "A migration holds T-Pot stopped, the update was refused."
-	return 1
-}
-
 # The Compose project of T-Pot, the label com.docker.compose.project of its containers and networks:
 # the name docker compose gives ~/tpotce/docker-compose.yml (its .env may set one), tpotce where it
 # cannot tell
@@ -1853,29 +1777,10 @@ json.dump({'policy': myRAW['tpot']['policy']}, open('${myOUT}/ilm_policy_tpot.js
 
 # Bring T-Pot back up. Only on request, so nothing changes for anyone who relies on
 # the services staying down after a run.
-function fuCAN_START_TPOT () {
-	fuMIGRATION_HELD
-	case "$?" in
-	  0)
-	    fuUI_ERROR "A migration holds T-Pot stopped (${myMIGRATION_GUARD}), it is not started."
-	    fuMIGRATION_HINTS
-	    return 2
-	    ;;
-	  2)
-	    fuUI_ERROR "The migration guard (${myMIGRATION_GUARD}) cannot be checked; T-Pot is not started."
-	    return 3
-	    ;;
-	esac
-	return 0
-}
-
 function fuSTART_TPOT () {
-	# systemctl start ends with 0 when the guard's condition fails, docker compose would go around it
-	fuCAN_START_TPOT || return "$?"
 	fuUI_INFO "Now starting T-Pot ..."
 	if sudo systemctl start tpot.service 2>/dev/null;
 	  then
-	    fuCAN_START_TPOT || return "$?"
 	    if ! systemctl is-active --quiet tpot.service;
 	      then
 	        fuUI_ERROR "tpot.service did not become active; check 'systemctl status tpot'."
@@ -1886,7 +1791,6 @@ function fuSTART_TPOT () {
 	    fuUI_OK "T-Pot is started."
 	    return 0
 	fi
-	fuCAN_START_TPOT || return "$?"
 	fuUI_WARN "Could not start tpot.service, trying docker compose."
 	if [ -f "$HOME/tpotce/docker-compose.yml" ] \
 	   && ( cd "$HOME/tpotce" && docker compose up -d ) >/dev/null 2>&1;
@@ -2189,7 +2093,7 @@ function fuRESTART_AFTER_REFUSAL () {
 	    fuDID ok "T-Pot runs again, ${myON}."
 	    return 0
 	fi
-	[ -n "${myMIGRATION_HOLD}" ] || fuDID warn "T-Pot did not start again, please start it yourself."
+	fuDID warn "T-Pot did not start again, please start it yourself."
 	return 1
 }
 
@@ -2291,16 +2195,15 @@ function fuROLLBACK_OLD_TGZ () {   # $1 = tgz, $2 = commit
 	return 1
 }
 
-# A refusal of the host (fuCHECK_HOST_PLATFORM) or of a migration hold (fuCHECK_MIGRATION_HOLD).
+# A refusal of the host (fuCHECK_HOST_PLATFORM).
 # Run on its own this update.sh has changed nothing yet: exit 1. Behind an earlier updater (a handover,
 # myPREPARED, or one without, myOLD_UPDATER_RAN) T-Pot is stopped and the checkout is the new release:
 # it goes back to the release before where that is safe (rollback.txt of the archive, the reflog for
-# the tgz of the tag 24.04.1). After a refusal of the host T-Pot then runs again where
-# fuRESTART_AFTER_REFUSAL says so, a hold keeps it stopped. Without a safe way back nothing more is
-# changed and the hints name the commands. Always exit 1.
-function fuPLATFORM_REFUSED () {   # $1 = platform | hold
-	local myWHY="$1" myBACKUP="${myOLD_UPDATER_RAN}" myCOMMIT="" myBACK="" myTGZ="" myRESCUE=""
-	local myREADME="see the README section 'Migrating to a Supported Debian Host'."
+# the tgz of the tag 24.04.1). T-Pot then runs again where fuRESTART_AFTER_REFUSAL says so. Without a
+# safe way back nothing more is changed and the hints name the commands. Always exit 1.
+function fuPLATFORM_REFUSED () {
+	local myBACKUP="${myOLD_UPDATER_RAN}" myCOMMIT="" myBACK="" myTGZ="" myRESCUE=""
+	local myNEW_HOST="Install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile) on a new host and install T-Pot there anew; no data is carried over."
 	local myHINTS=()
 	[ -n "${myPREPARED}${myOLD_UPDATER_RAN}" ] || exit 1
 	mySTOPPED="1"
@@ -2320,9 +2223,9 @@ function fuPLATFORM_REFUSED () {   # $1 = platform | hold
 	trap - INT TERM HUP
 	if [ -n "${myBACK}" ];
 	  then
-	    [ "${myWHY}" != "platform" ] || fuRESTART_AFTER_REFUSAL
+	    fuRESTART_AFTER_REFUSAL
 	    fuDID warn "Running update.sh again repeats the stop, the backup${myTGZ}, the refusal and the way back."
-	    [ "${myWHY}" != "platform" ] || fuDID next "Move T-Pot to a supported Debian host, ${myREADME}"
+	    fuDID next "${myNEW_HOST}"
 	    exit 1
 	fi
 	fuUI_WARN "The earlier updater already stopped T-Pot; this refused run has not restarted it."
@@ -2342,8 +2245,7 @@ function fuPLATFORM_REFUSED () {   # $1 = platform | hold
 	        myHINTS+=("tar xOf ${myBACKUP} .env > ~/tpotce/.env"
 	                  "tar xOf ${myBACKUP} docker-compose.yml > ~/tpotce/docker-compose.yml")
 	    fi
-	    # a hold keeps T-Pot from starting, resume-source ends it (below)
-	    [ "${myWHY}" != "platform" ] || myHINTS+=("sudo systemctl start tpot")
+	    myHINTS+=("sudo systemctl start tpot")
 	    fuUI_HINT "${myHINTS[@]}"
 	    fuDID warn "No safe way back to the release before, the hints above name the commands." ;;
 	  ?*)
@@ -2352,15 +2254,7 @@ function fuPLATFORM_REFUSED () {   # $1 = platform | hold
 	  *)
 	    fuDID warn "No backup of the updater before names the release to go back to." ;;
 	esac
-	if [ "${myWHY}" == "platform" ];
-	  then
-	    fuDID next "Move T-Pot to a supported Debian host, ${myREADME}"
-	elif [ -n "${myBACKUP}" ];
-	  then
-	    # resume-source on this release would start T-Pot with the data of the release before
-	    fuUI_HINT "After the way back: './tpot migrate resume-source --source ~/tpotce' in the checkout you exported with starts T-Pot again (then export anew)."
-	    fuDID next "Take the way back by hand first, then resume the source of the migration, the hints above name the commands."
-	fi
+	fuDID next "${myNEW_HOST}"
 	exit 1
 }
 
@@ -5538,7 +5432,6 @@ for myARG in "$@";
       --start) myARGV+=("-s") ;;
       --backup-only) myARGV+=("-o") ;;
       --check-data-loss) myCHECK_LOSS=1 ;;
-      --check-migration-hold) myCHECK_HOLD=1 ;;
       --accept-data-loss) myACCEPT_LOSS=1 ;;
       --accept-data-loss-file) myACCEPT_FILE_NEXT=1 ;;
       --adapt-compose) myADAPT_COMPOSE=1 ;;
@@ -5643,14 +5536,6 @@ myLOSS_ARGS=()
 [ -z "${myACCEPT_LOSS}" ] || myLOSS_ARGS+=(--accept-data-loss)
 [ -z "${myACCEPT_FILE}" ] || myLOSS_ARGS+=(--accept-data-loss-file "${myACCEPT_FILE}")
 
-# The Manager calls this only for an explicit action, never from its polling. It must work
-# before a 24.04.1 checkout has the new modules and must create no lock or other state.
-if [ -n "${myCHECK_HOLD}" ];
-  then
-    fuCHECK_MIGRATION_HOLD
-    exit "$?"
-fi
-
 # --check-data-loss: no -y needed, it changes nothing and asks nothing. It runs for the T-Pot
 # Manager without a terminal, so sudo never asks either: without -B a sudo that needs no
 # password, otherwise the sizes as this user sees them
@@ -5665,7 +5550,7 @@ if [ -n "${myCHECK_LOSS}" ];
     fi
     if [ -z "${myBACKUP_ONLY}" ];
       then
-        if ! fuCHECK_MIGRATION_HOLD || ! fuCHECK_HOST_PLATFORM update;
+        if ! fuCHECK_HOST_PLATFORM update;
           then
             [ -z "${myTMPDIR}" ] || rm -rf "${myTMPDIR}"
             exit 1
@@ -5706,15 +5591,6 @@ if [ -n "${myBACKUP_ONLY}" ];
   then
     [ -n "${myPREPARED}" ] || myWAS_ACTIVE=$(systemctl is-active tpot 2>/dev/null)
     fuMARK phase check Checking the edition and the space
-    if fuMIGRATION_HELD;
-      then
-        myMIGRATION_HOLD="1"
-        fuUI_INFO "A migration holds T-Pot stopped (${myMIGRATION_GUARD}), the backup leaves it stopped."
-        fuMIGRATION_HINTS
-    elif [ "${myMIGRATION_HOLD}" = "unknown" ];
-      then
-        fuUI_WARN "The migration guard cannot be checked; the backup will not start T-Pot."
-    fi
     fuOLD_UPDATER_CONFIG
     fuCHECK_EDITION
     fuCHECK_BACKUP_SPACE
@@ -5722,22 +5598,13 @@ if [ -n "${myBACKUP_ONLY}" ];
     fuEXPORT_ELASTIC
     fuSTOP_TPOT
     fuBACKUP
-    if [ "${myMIGRATION_HOLD}" = "unknown" ];
-      then
-        fuDID warn "The backup is written; the migration guard could not be checked, T-Pot stays stopped."
-    elif [ -n "${myMIGRATION_HOLD}" ];
-      then
-        fuDID next "A migration holds T-Pot stopped, the backup is written."
-    elif [ -n "${mySTART}" ];
+    if [ -n "${mySTART}" ];
       then
         fuMARK phase start Starting T-Pot
-        fuSTART_TPOT
-        case "$?" in
-          0) fuDID ok "T-Pot is started again." ;;
-          2) fuDID next "A migration holds T-Pot stopped, the backup is written." ;;
-          3) fuDID warn "The backup is written; the migration guard could not be checked, T-Pot stays stopped." ;;
-          *) fuDID warn "T-Pot did not start again, please start it yourself." ;;
-        esac
+        if fuSTART_TPOT;
+          then fuDID ok "T-Pot is started again."
+          else fuDID warn "T-Pot did not start again, please start it yourself."
+        fi
       else
         fuDID next "T-Pot is stopped, 'sudo systemctl start tpot' brings it back."
     fi
@@ -5750,8 +5617,7 @@ fuMARK phase check Checking the version and the source
 # the update.sh of the tag 24.04.1 and the one of the branch master of 2026-08-24 reset .env and
 # docker-compose.yml before they restarted into this one without a handover
 fuOLD_UPDATER_CONFIG
-fuCHECK_MIGRATION_HOLD || fuPLATFORM_REFUSED hold
-fuCHECK_HOST_PLATFORM update || fuPLATFORM_REFUSED platform
+fuCHECK_HOST_PLATFORM update || fuPLATFORM_REFUSED
 # The service state is read only after the platform gate, so an unsupported host
 # is refused before the update's operational probes.
 [ -n "${myPREPARED}" ] || myWAS_ACTIVE=$(systemctl is-active tpot 2>/dev/null)
@@ -5828,16 +5694,6 @@ if [ -n "${mySTART}" ];
       then
         fuMARK phase "done" Done
         fuDID ok "T-Pot is started."
-    elif [ "${myMIGRATION_HOLD}" = "unknown" ];
-      then
-        myEND_TITLE="T-Pot is updated, but the start could not be checked"
-        fuDID fail "The update is through, but the migration guard could not be checked; T-Pot was not started."
-        exit 1
-    elif [ -n "${myMIGRATION_HOLD}" ];
-      then
-        myEND_TITLE="T-Pot is updated, but held by a migration"
-        fuDID fail "The update is through, but a migration holds T-Pot stopped."
-        exit 1
       else
         fuUI_ERROR "The update is through, but T-Pot is not running."
         [ -z "${myPULLOK}" ] && fuUI_HINT "The image pull failed earlier, which is the likely reason."

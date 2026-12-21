@@ -530,7 +530,7 @@ class UpdatePlatformTest(Scripts):
         (Path(self.home) / "df_size").write_text("1000000000\n")
         (Path(self.home) / "df_avail").write_text("900000000\n")
         self.stub("docker", '#!/bin/sh\n[ "$1 $2" = "image inspect" ] && echo ES_VER=9.3.5\n')
-        env = dict(TMPDIR=self.home, TPOT_MIGRATION_GUARD=self.home + "/absent")
+        env = dict(TMPDIR=self.home)
         early = self.run_plain(UPDATE_SH, "--check-data-loss", "-r", self.tpotce, "-b", "target", **env)
         self.assertEqual(early.returncode, 3, early.stdout + early.stderr)
         loss, = [line for line in early.stdout.splitlines() if line.startswith("@@tpot loss ")]
@@ -616,228 +616,9 @@ class UpdatePlatformTest(Scripts):
         self.assertIn("Checking the space for the backup", result.stdout)
 
 
-
-class MigrationHoldTest(Scripts):
-    """The start guard of tpot migrate (90-tpot-migration.conf): no update, no start past it."""
-
-    def setUp(self):
-        super().setUp()
-        self.guard = os.path.join(self.home, "90-tpot-migration.conf")
-        with open(self.guard, "w", encoding="utf-8") as out:
-            out.write("# T-Pot migration 0123456789abcdef, owner UID 1000\n")
-
-    HELD = "### [NEXT] - A migration holds T-Pot stopped"
-
-    def assert_names_the_ways_out(self, output):
-        self.assertIn("tpot migrate resume-source --source ~/tpotce", output)
-        self.assertIn("in the checkout you exported with", output)
-        self.assertIn("./install.sh --migration", output)
-
-    def assert_summary_says_held(self, output):
-        """A start that does nothing past the guard (systemctl ends with 0) is no way back."""
-        summary = output[output.rindex("\n### T-Pot is updated") if "\n### T-Pot is updated" in output
-                         else output.rindex("\n### The "):]
-        self.assertIn(self.HELD, summary)
-        self.assertNotIn("T-Pot was left running.", summary)
-        self.assertNotIn("'sudo systemctl start tpot' brings it back", summary)
-
-    def backup_only(self, start="", **stubs):
-        text = base.read("update.sh")
-        block = text[text.index("# --backup-only: the backup of an update"):
-                     text.index("\nfuMARK phase check Checking the version and the source")]
-        names = ("fuOLD_UPDATER_CONFIG", "fuCHECK_EDITION", "fuCHECK_BACKUP_SPACE", "fuEXPORT_ELASTIC",
-                 "fuSTOP_TPOT", "fuBACKUP")
-        code = "".join(f"{name} () {{ {stubs.get(name, ':')}; }}\n" for name in names)
-        return self.source_update(code + f"myRUNNING=1 myBACKUP_ONLY=1 mySTART={start}\n" + block,
-                                  TPOT_MIGRATION_GUARD=self.guard)
-
-    def test_the_update_is_refused_before_side_effects(self):
-        result = self.run_plain(UPDATE_SH, "-y", TPOT_MIGRATION_GUARD=self.guard)
-        output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, output)
-        self.assertIn("### [ERROR]", output)
-        self.assert_names_the_ways_out(output)
-        self.assert_summary_says_held(result.stdout)
-        calls = self.calls()
-        self.assertNotIn("systemctl", calls)
-        self.assertNotIn("docker ", calls)
-        self.assertNotIn("tar ", calls)
-
-    def test_a_refusal_after_the_old_updater_offers_no_start(self):
-        result = self.source_update("myRUNNING=1 myPREPARED=1 mySTOPPED=1\n"
-                                    "fuCHECK_MIGRATION_HOLD || exit 1", TPOT_MIGRATION_GUARD=self.guard)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assert_summary_says_held(result.stdout)
-
-    def test_the_data_loss_check_is_refused(self):
-        result = self.run_plain(UPDATE_SH, "--check-data-loss", TPOT_MIGRATION_GUARD=self.guard)
-        output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, output)
-        self.assert_names_the_ways_out(output)
-        self.assertNotIn("No loss of data found", result.stdout)
-        self.assertEqual(self.calls(), "")
-
-    def test_the_backup_stays_available(self):
-        result = self.backup_only(fuSTOP_TPOT='echo "stopped" >> "$HOME/calls"',
-                                  fuBACKUP='echo "backup" >> "$HOME/calls"')
-        output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, output)
-        self.assertNotIn("[ERROR]", output)
-        self.assertEqual(self.calls().splitlines()[-2:], ["stopped", "backup"])
-        self.assert_names_the_ways_out(output)
-        self.assertIn("A migration holds T-Pot stopped, the backup is written.", output)
-        self.assertNotIn("'sudo systemctl start tpot' brings it back", output)
-
-    def test_no_room_for_the_backup_does_not_say_t_pot_runs(self):
-        """A backup under the guard that finds no room: T-Pot is held, not left running."""
-        for full in ("", "1"):
-            with self.subTest(full=full):
-                result = self.backup_only(fuCHECK_BACKUP_SPACE=f"myFULL={full}; fuNO_ROOM")
-                output = result.stdout + result.stderr
-                self.assertEqual(result.returncode, 1, output)
-                self.assertIn("Not enough room", output)
-                self.assertNotIn("left running", output)
-                self.assertIn("A migration holds T-Pot stopped.", output)
-                self.assert_summary_says_held(result.stdout)
-
-    def test_backup_only_with_start_says_the_guard_holds_t_pot(self):
-        result = self.backup_only(start="1")
-        output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, output)
-        self.assertIn("A migration holds T-Pot stopped, the backup is written.", output)
-        self.assertNotIn("T-Pot did not start again", output)
-        self.assertNotIn("systemctl start", self.calls())
-
-    def test_a_failed_backup_past_the_guard_offers_no_start(self):
-        result = self.backup_only(fuSTOP_TPOT="mySTOPPED=1", fuBACKUP='fuDID fail "The backup failed."; exit 1')
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assert_summary_says_held(result.stdout)
-
-    def test_a_restart_after_a_refusal_names_the_guard(self):
-        result = self.source_update('myRUNNING=1 mySTOPPED=1 mySTART=1\n'
-                                    'fuRESTART_AFTER_REFUSAL; echo "rc=$?"; exit 1',
-                                    TPOT_MIGRATION_GUARD=self.guard)
-        self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
-        self.assertNotIn("please start it yourself", result.stdout)
-        self.assert_summary_says_held(result.stdout)
-
-    def test_the_final_start_names_the_guard_not_the_pull(self):
-        text = base.read("update.sh")
-        block = text[text.index('if [ -n "${mySTART}" ];\n  then\n    # A failed pull alone'):
-                     text.index("# E2: on a SENSOR")]
-        result = self.source_update("myRUNNING=1 mySTART=1 myPULLOK=1\n" + block,
-                                    TPOT_MIGRATION_GUARD=self.guard)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("### [FAILED] - The update is through, but a migration holds T-Pot stopped.",
-                      result.stdout)
-        self.assertNotIn("image pull", result.stdout)
-        self.assertNotIn("not running", result.stdout)
-        self.assert_summary_says_held(result.stdout)
-
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can search every folder")
-    def test_a_guard_in_a_folder_only_root_can_search_still_counts(self):
-        hidden = os.path.join(self.home, "tpot.service.d")
-        os.mkdir(hidden)
-        guard = os.path.join(hidden, "90-tpot-migration.conf")
-        shutil.copy(self.guard, guard)
-        os.chmod(hidden, 0o600)
-        self.addCleanup(os.chmod, hidden, 0o700)
-        self.stub("sudo", '#!/bin/sh\necho "sudo $*" >> "$HOME/calls"\n'
-                          f'chmod 700 {shlex.quote(hidden)}\n"$@"\nrc=$?\n'
-                          f'chmod 600 {shlex.quote(hidden)}\nexit "$rc"\n')
-        for path, expected in ((guard, 0), (os.path.join(hidden, "missing.conf"), 1)):
-            result = self.source_update('fuMIGRATION_HELD; echo "rc=$?"', TPOT_MIGRATION_GUARD=path)
-            self.assertIn(f"rc={expected}", result.stdout, result.stdout + result.stderr)
-        self.assertIn("sudo python3", self.calls())
-        self.assertEqual(os.listdir(self.tpotce), [])
-
-    def test_t_pot_is_not_started_past_the_guard(self):
-        result = self.source_update('fuSTART_TPOT; echo "rc=$?"', TPOT_MIGRATION_GUARD=self.guard)
-        self.assertIn("rc=2", result.stdout, result.stdout + result.stderr)
-        self.assertNotIn("T-Pot is started.", result.stdout)
-        self.assert_names_the_ways_out(result.stdout + result.stderr)
-        calls = self.calls()
-        self.assertNotIn("systemctl start", calls)
-        self.assertNotIn("docker compose", calls)
-
-    def test_without_the_guard_t_pot_starts(self):
-        result = self.source_update('fuSTART_TPOT; echo "rc=$?"',
-                                    TPOT_MIGRATION_GUARD=os.path.join(self.home, "missing.conf"))
-        self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
-        self.assertIn("systemctl start tpot.service", self.calls())
-
-    def test_read_only_guard_check_makes_no_lock_or_checkout_changes(self):
-        for present in (True, False):
-            with self.subTest(present=present):
-                guard = self.guard if present else os.path.join(self.home, "missing.conf")
-                result = self.run_plain(UPDATE_SH, "--check-migration-hold", TPOT_MIGRATION_GUARD=guard)
-                self.assertEqual(result.returncode, 1 if present else 0, result.stdout + result.stderr)
-                self.assertEqual(os.listdir(self.tpotce), [])
-                self.assertFalse(os.path.exists(os.path.join(self.home, "data", "tpotce", "update.lock")))
-                self.assertEqual(self.calls(), "")
-                if present:
-                    self.assert_names_the_ways_out(result.stdout + result.stderr)
-
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can search every folder")
-    def test_failed_privileged_guard_check_is_not_absence(self):
-        hidden = os.path.join(self.home, "private")
-        os.mkdir(hidden)
-        guard = os.path.join(hidden, "90-tpot-migration.conf")
-        os.chmod(hidden, 0o600)
-        self.addCleanup(os.chmod, hidden, 0o700)
-        self.stub("sudo", '#!/bin/sh\necho "sudo $*" >> "$HOME/calls"\n'
-                          'echo "sudo denied" >&2\nexit 1\n')
-        result = self.source_update('fuCHECK_MIGRATION_HOLD; echo "rc=$?"',
-                                    TPOT_MIGRATION_GUARD=guard)
-        self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
-        self.assertIn("cannot be checked", (result.stdout + result.stderr).lower())
-        self.assertNotIn("holds T-Pot stopped", result.stdout + result.stderr)
-        self.assertNotIn("systemctl", self.calls())
-
-    def test_guard_appearing_at_systemd_start_prevents_false_success(self):
-        os.unlink(self.guard)
-        self.stub("systemctl", '#!/bin/sh\necho "systemctl $*" >> "$HOME/calls"\n'
-                              f': > {shlex.quote(self.guard)}\nexit 0\n')
-        result = self.source_update('fuSTART_TPOT; echo "rc=$?"', TPOT_MIGRATION_GUARD=self.guard)
-        self.assertIn("rc=2", result.stdout, result.stdout + result.stderr)
-        self.assertNotIn("T-Pot is started.", result.stdout)
-        self.assert_names_the_ways_out(result.stdout + result.stderr)
-        self.assertNotIn("docker compose", self.calls())
-
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can search every folder")
-    def test_a_refused_password_file_stops_the_privileged_check(self):
-        hidden = os.path.join(self.home, "private")
-        os.mkdir(hidden)
-        os.chmod(hidden, 0o600)
-        self.addCleanup(os.chmod, hidden, 0o700)
-        password = os.path.join(self.home, "password")
-        Path(password).write_text("test-password\n", encoding="utf-8")
-        os.chmod(password, 0o600)
-        self.stub("sudo", '#!/bin/sh\necho "sudo $*" >> "$HOME/calls"\n'
-                          '[ "$1" = "-S" ] && exit 1\n'
-                          f'chmod 700 {shlex.quote(hidden)}\n"$@"\nrc=$?\n'
-                          f'chmod 600 {shlex.quote(hidden)}\nexit "$rc"\n')
-        result = self.run_plain(UPDATE_SH, "--check-migration-hold", "-B", password,
-                                TPOT_MIGRATION_GUARD=os.path.join(hidden, "missing.conf"))
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("cannot be checked", result.stderr)
-        self.assertNotIn("sudo python3", self.calls())
-
-    def test_unknown_final_start_does_not_claim_a_known_hold(self):
-        text = base.read("update.sh")
-        block = text[text.index('if [ -n "${mySTART}" ];\n  then\n    # A failed pull alone'):
-                     text.index("# E2: on a SENSOR")]
-        result = self.source_update('myRUNNING=1 mySTART=1 myPULLOK=1\n'
-                                    'fuSTART_TPOT () { myMIGRATION_HOLD=unknown; return 3; }\n' + block)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("guard could not be checked", result.stdout)
-        self.assertNotIn("holds T-Pot stopped", result.stdout)
-        self.assertNotIn("held by a migration", result.stdout)
-
-
 class RefusalRollbackTest(Scripts):
     """An earlier updater stopped T-Pot and put the checkout on the new release before this one refused
-    the host or a migration hold: the checkout goes back to the release before, where that is safe."""
+    the host: the checkout goes back to the release before, where that is safe."""
 
     OLD_ENV = "TPOT_TYPE=HIVE\nTPOT_VERSION=24.04.1\n"
     OLD_COMPOSE = "# T-Pot: STANDARD\nservices: {}\n"
@@ -848,7 +629,6 @@ class RefusalRollbackTest(Scripts):
     def setUp(self):
         super().setUp()
         self.os_release.write_text('ID=ubuntu\nVERSION_ID="24.04"\n', encoding="utf-8")
-        self.guard = os.path.join(self.home, "missing-guard.conf")
         self.systemctl("enabled")
         Path(self.home, "tpot_inactive").touch()
         origin = os.path.join(self.home, "origin")
@@ -931,15 +711,9 @@ class RefusalRollbackTest(Scripts):
         self.assertEqual(self.git("rev-parse", "HEAD"), self.release)
         self.mine()
 
-    def refuse(self, why, setup, guard=None, **extra):
-        check = "fuCHECK_HOST_PLATFORM update" if why == "platform" else "fuCHECK_MIGRATION_HOLD"
-        return self.source_update(f"myRUNNING=1 {setup}\n{check} || fuPLATFORM_REFUSED {why}\n"
-                                  "echo NOT-REACHED", TPOT_MIGRATION_GUARD=guard or self.guard, **extra)
-
-    def hold_guard(self):
-        guard = os.path.join(self.home, "90-tpot-migration.conf")
-        Path(guard).write_text("# T-Pot migration 0123456789abcdef, owner UID 1000\n", encoding="utf-8")
-        return guard
+    def refuse(self, setup, **extra):
+        return self.source_update(f"myRUNNING=1 {setup}\nfuCHECK_HOST_PLATFORM update || fuPLATFORM_REFUSED\n"
+                                  "echo NOT-REACHED", **extra)
 
     def rescues(self):
         return sorted(Path(self.home).glob("tpot_rollback.*"))
@@ -953,10 +727,10 @@ class RefusalRollbackTest(Scripts):
         self.assertNotIn("NOT-REACHED", output)
         summary = self.summary(result.stdout)
         self.assertIn(f"Back on master at {short}", summary)
-        self.assertIn("Migrating to a Supported Debian Host", summary)
+        self.assertIn("on a new host and install T-Pot there anew", summary)
         self.assertIn("Running update.sh again repeats", summary)
 
-    def assert_left_alone(self, result, commands, hold=False):
+    def assert_left_alone(self, result, commands):
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 1, output)
         self.assertNotIn("NOT-REACHED", output)
@@ -967,20 +741,11 @@ class RefusalRollbackTest(Scripts):
             self.assertIn(command, output)
         summary = self.summary(result.stdout)
         self.assertNotIn("Back on master", summary)
-        if hold:
-            # the guard keeps a start by hand from starting T-Pot: first back by hand, then resume-source
-            self.assertNotIn("sudo systemctl start tpot", output)
-            self.assertIn("After the way back: './tpot migrate resume-source --source ~/tpotce'", output)
-            self.assertIn(MigrationHoldTest.HELD, summary)
-            self.assertIn("Take the way back by hand first", summary)
-            self.assertNotIn("Migrating to a Supported Debian Host", summary)
-        else:
-            self.assertIn("Migrating to a Supported Debian Host", summary)
+        self.assertIn("on a new host and install T-Pot there anew", summary)
 
     def test_a_handover_goes_back_and_starts_t_pot_again(self):
         archive = self.archive()
-        result = self.run_plain(UPDATE_SH, "-y", TPOT_UPDATE_PREPARED="1", TPOT_UPDATE_ARCHIVE=archive,
-                                TPOT_MIGRATION_GUARD=self.guard)
+        result = self.run_plain(UPDATE_SH, "-y", TPOT_UPDATE_PREPARED="1", TPOT_UPDATE_ARCHIVE=archive)
         output = result.stdout + result.stderr
         calls = self.calls()
         self.assertIn(f"restore.sh -f {archive} -c", calls, output)
@@ -991,7 +756,7 @@ class RefusalRollbackTest(Scripts):
 
     def test_the_tar_of_an_updater_without_a_handover_goes_back(self):
         archive = self.archive()
-        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(archive)}")
+        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(archive)}")
         calls = self.calls()
         self.assertIn(f"restore.sh -f {archive} -c", calls, result.stdout + result.stderr)
         self.assertIn("systemctl start tpot.service", calls)
@@ -1001,7 +766,7 @@ class RefusalRollbackTest(Scripts):
     def test_the_tgz_of_the_tag_goes_back_to_the_commit_before_its_pull(self):
         tgz = self.tgz()
         self.old_updater()
-        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(tgz)}")
+        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(tgz)}")
         output = result.stdout + result.stderr
         self.assertEqual(self.git("rev-parse", "HEAD"), self.before, output)
         env = Path(self.tpotce, ".env")
@@ -1056,7 +821,7 @@ class RefusalRollbackTest(Scripts):
                 self.mine()
                 tgz = self.tgz(**tgz_args)
                 history()
-                result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(tgz)}")
+                result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(tgz)}")
                 self.assert_left_alone(result, ("git -C ~/tpotce reflog", "git -C ~/tpotce reset --hard",
                                                 f"tar xOf {tgz} .env > ~/tpotce/.env",
                                                 f"tar xOf {tgz} docker-compose.yml > ~/tpotce/docker-compose.yml",
@@ -1068,26 +833,12 @@ class RefusalRollbackTest(Scripts):
                 self.assertLess(output.index("chmod 600 ~/tpotce/.env"), output.index(f"tar xOf {tgz} .env >"))
                 self.assertEqual(self.rescues(), [])
 
-    def test_a_hold_without_a_safe_way_back_names_the_order(self):
-        guard = self.hold_guard()
-        tgz = self.tgz()
-        self.old_updater()
-        self.git("reflog", "expire", "--expire=now", "--all")
-        result = self.refuse("hold", f"mySTOPPED=1 myOLD_UPDATER_RAN={shlex.quote(tgz)}", guard=guard)
-        self.assert_left_alone(result, ("git -C ~/tpotce reset --hard", "chmod 600 ~/tpotce/.env",
-                                        f"tar xOf {tgz} .env > ~/tpotce/.env"), hold=True)
-        Path(self.home, "calls").unlink(missing_ok=True)
-        self.restore_sh(1)
-        archive = self.archive()
-        result = self.refuse("hold", f"myPREPARED=1 mySTOPPED=1 myARCHIVE={shlex.quote(archive)}", guard=guard)
-        self.assert_left_alone(result, (f"~/tpotce/restore.sh -f {archive} -c",), hold=True)
-
     def test_a_failed_write_back_keeps_a_copy_of_your_files(self):
         real = shutil.which("chmod") or "/bin/chmod"
         self.stub("chmod", f'#!/bin/sh\ncase "$*" in *"/tpotce/.env") exit 1 ;; esac\nexec {real} "$@"\n')
         tgz = self.tgz()
         self.old_updater()
-        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(tgz)}", TPOT_MARKS="1")
+        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(tgz)}", TPOT_MARKS="1")
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 1, output)
         # the checkout is back, the files are tried one after the other
@@ -1111,7 +862,7 @@ class RefusalRollbackTest(Scripts):
         tgz = self.tgz()
         self.old_updater()
         Path(self.tpotce, ".git", "index.lock").touch()
-        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(tgz)}", TPOT_MARKS="1")
+        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(tgz)}", TPOT_MARKS="1")
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 1, output)
         self.assertIn("index.lock", output)
@@ -1130,52 +881,23 @@ class RefusalRollbackTest(Scripts):
                 archive = self.archive(self.release if commit else None)
                 for setup in (f"myOLD_UPDATER_RAN={shlex.quote(archive)}",
                               f"myPREPARED=1 myARCHIVE={shlex.quote(archive)}"):
-                    result = self.refuse("platform", setup)
+                    result = self.refuse(setup)
                     self.assert_left_alone(result, (f"~/tpotce/restore.sh -f {archive} -c",))
 
     def test_a_disabled_service_stays_stopped_unless_s_asks(self):
         self.systemctl("disabled")
         archive = self.archive()
-        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(archive)}")
+        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(archive)}")
         self.assertIn(f"restore.sh -f {archive} -c", self.calls(), result.stdout + result.stderr)
         self.assertNotIn("systemctl start", self.calls())
         self.assertIn("'sudo systemctl start tpot' brings it back", self.summary(result.stdout))
         Path(self.home, "calls").unlink()
-        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(archive)} mySTART=1")
+        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(archive)} mySTART=1")
         self.assertIn("systemctl start tpot.service", self.calls(), result.stdout + result.stderr)
-
-    def test_a_hold_goes_back_but_does_not_start(self):
-        guard = self.hold_guard()
-        archive = self.archive()
-        result = self.refuse("hold", f"myPREPARED=1 mySTOPPED=1 myARCHIVE={shlex.quote(archive)}", guard=guard)
-        output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, output)
-        calls = self.calls()
-        self.assertIn(f"restore.sh -f {archive} -c", calls, output)
-        self.assertNotIn("systemctl start", calls)
-        self.assertIn("tpot migrate resume-source --source ~/tpotce", output)
-        summary = self.summary(result.stdout)
-        self.assertIn(MigrationHoldTest.HELD, summary)
-        self.assertIn("Back on master at", summary)
-        self.assertNotIn("brings it back", summary)
-        # the tgz of the tag 24.04.1 the same way
-        Path(self.home, "calls").unlink()
-        tgz = self.tgz()
-        self.old_updater()
-        result = self.refuse("hold", f"mySTOPPED=1 myOLD_UPDATER_RAN={shlex.quote(tgz)}", guard=guard)
-        output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, output)
-        self.assertEqual(self.git("rev-parse", "HEAD"), self.before, output)
-        self.assertEqual(Path(self.tpotce, ".env").read_text(encoding="utf-8"), self.MINE_ENV)
-        self.assertNotIn("systemctl start", self.calls())
-        summary = self.summary(result.stdout)
-        self.assertIn(MigrationHoldTest.HELD, summary)
-        self.assertIn(f"Back on master at {self.git('rev-parse', '--short', self.before)}", summary)
-        self.assertNotIn("Migrating to a Supported Debian Host", summary)
 
     def test_a_run_of_its_own_changes_nothing(self):
         self.old_updater()
-        result = self.run_plain(UPDATE_SH, "-y", TPOT_MIGRATION_GUARD=self.guard)
+        result = self.run_plain(UPDATE_SH, "-y")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.release)
         self.assertNotIn("restore.sh", self.calls())
@@ -2017,13 +1739,12 @@ class EsHarness(base.Harness):
         script = textwrap.dedent(f"""
             myOLDVERSION=24.04.1 myARCHIVE="{archive}" myPREPARED="{prepared}" myDATE=20261014120000
             myBACKUP_RETAIN=10 myBACKUP_RETAIN_FULL=2
-            myMIGRATION_GUARD="$HOME/migration-hold"
             export TPOT_UPDATE_ARCHIVE="{archive}"
             myDONE=("ok:The backup is {archive}.")
             trap '[ -z "${{myTMPDIR}}" ] || rm -rf "${{myTMPDIR}}"; printf "ITEM %s\\n" "${{myDONE[@]}}"; echo "HANDOVER $TPOT_UPDATE_ARCHIVE"' EXIT
         """) + self.DOCKER + extra + self.functions("fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuENV_VALUE", "fuDATA_PATH", "fuCOMPOSE_HAS",
                               "fuES_IMAGE_VERSION", "fuOLD_ES_VERSION", "fuCAN_ROLLBACK", "fuROLLBACK_CHECKOUT",
-                              "fuMIGRATION_HELD", "fuMIGRATION_HINTS", "fuCAN_START_TPOT", "fuSTART_TPOT",
+                              "fuSTART_TPOT",
                               "fuELASTIC_REFUSED", "fuOLD_RELEASE_BACKUP", "fuTMPDIR",
                               "fuOLD_UPDATER_ARCHIVE", "fuOLD_UPDATER_FRESH", "fuOLD_UPDATER_READ",
                               "fuOLD_UPDATER_FILE", "fuARCHIVE_MEMBER", "fuARCHIVE_MEMBER_NAME", "fuARCHIVE_ENV", *base.ES_APPEND,

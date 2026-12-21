@@ -3653,7 +3653,6 @@ class SensorProbeTest(unittest.TestCase):
         self.home = self.temporary.name
         self.repo = os.path.join(self.home, "tpotce")
         self.os_release = os.path.join(self.home, "os-release")
-        self.hold = os.path.join(self.home, "90-tpot-migration.conf")
         self.write("version", "24.04.1\n")
         self.write(".env", "TPOT_TYPE=SENSOR\nTPOT_HIVE_IP=192.0.2.1\n")
         self.write("docker-compose.yml", "services:\n\n  tpotinit:\n    image: a\n\n  logstash:\n    image: b\n")
@@ -3669,10 +3668,10 @@ class SensorProbeTest(unittest.TestCase):
 
     def probe(self, *, compose=False):
         if compose:
-            return sensor_probe.probe(self.home, os_release=self.os_release, hold=self.hold)
+            return sensor_probe.probe(self.home, os_release=self.os_release)
         with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
                 ["docker", "compose"], 0, "tpotinit\nlogstash\n", "")):
-            return sensor_probe.probe(self.home, os_release=self.os_release, hold=self.hold)
+            return sensor_probe.probe(self.home, os_release=self.os_release)
 
     def docker_stub(self, script):
         path = self.write("bin/docker", "#!/bin/sh\n" + script)
@@ -3680,7 +3679,7 @@ class SensorProbeTest(unittest.TestCase):
         return {"HOME": self.home, "PATH": os.path.dirname(path) + os.pathsep + os.environ.get("PATH", "")}
 
     def test_probe_reads_a_24041_sensor(self):
-        self.assertEqual(self.probe(), {"version": "24.04.1", "os_id": "debian", "hold": False,
+        self.assertEqual(self.probe(), {"version": "24.04.1", "os_id": "debian",
                                         "update_locked": False, "hive_ip": "192.0.2.1",
                                         "services": ["tpotinit", "logstash"], "role": "SENSOR"})
 
@@ -3826,21 +3825,15 @@ class SensorProbeTest(unittest.TestCase):
         fcntl.flock(holder, fcntl.LOCK_EX)
         self.assertFalse(self.probe()["update_locked"])
 
-    def test_probe_hold_and_os_release(self):
-        with open(self.hold, "w", encoding="utf-8"):
-            pass
+    def test_probe_os_release(self):
         with open(self.os_release, "w", encoding="utf-8") as handle:
             handle.write('ID="ubuntu"\nID_LIKE=debian\n')
         probe = self.probe()
-        self.assertTrue(probe["hold"])
         self.assertEqual(probe["os_id"], "ubuntu")
         os.remove(self.os_release)
         os.remove(os.path.join(self.repo, "version"))
         probe = self.probe()
         self.assertEqual((probe["os_id"], probe["version"]), ("", ""))
-        # the guard update.sh refuses on, written by migration_runtime
-        with open(os.path.join(REPO_DIR, "update.sh"), encoding="utf-8") as handle:
-            self.assertIn(f"TPOT_MIGRATION_GUARD:-{sensor_probe.HOLD}}}", handle.read())
 
     def test_probe_runs_from_stdin(self):
         with open(sensor_probe.__file__, encoding="utf-8") as handle:
@@ -3849,12 +3842,12 @@ class SensorProbeTest(unittest.TestCase):
                               cwd=self.home, env=self.docker_stub("printf 'tpotinit\\nlogstash\\n'\n"))
         self.assertEqual(done.returncode, 0, done.stderr)
         answer = json.loads(done.stdout)
-        self.assertEqual(set(answer), {"version", "os_id", "hold", "update_locked", "hive_ip", "services", "role"})
+        self.assertEqual(set(answer), {"version", "os_id", "update_locked", "hive_ip", "services", "role"})
         self.assertEqual((answer["version"], answer["hive_ip"]), ("24.04.1", "192.0.2.1"))
 
     def test_probe_sensor_parses_and_fails_clearly(self):
         sensor = sensors.Sensor("s1", host="192.0.2.10", ssh_user="tsec", ssh_port=64295)
-        answer = {"version": "24.04.2", "os_id": "debian", "hold": False, "update_locked": False,
+        answer = {"version": "24.04.2", "os_id": "debian", "update_locked": False,
                   "hive_ip": None, "services": ["fluentbit"], "role": "SENSOR"}
         calls = []
 
@@ -3880,7 +3873,7 @@ class SensorProbeTest(unittest.TestCase):
         refused = "ssh: connect to host 192.0.2.10 port 64295: Connection refused\n"
         for result in (subprocess.CompletedProcess([], 255, "", refused), subprocess.TimeoutExpired("ssh", 15),
                        OSError("no ssh"), subprocess.CompletedProcess([], 0, "x", ""),
-                       subprocess.CompletedProcess([], 0, json.dumps(dict(answer, hold="no")), ""),
+                       subprocess.CompletedProcess([], 0, json.dumps(dict(answer, update_locked="no")), ""),
                        subprocess.CompletedProcess([], 0, json.dumps(dict(answer, services=[1])), ""),
                        subprocess.CompletedProcess([], 0, json.dumps({"version": "24.04.2"}), "")):
             with self.subTest(result=result), self.assertRaisesRegex(sensors.SensorsError, "^s1 cannot be checked"):
@@ -3903,7 +3896,7 @@ import json, os, sys
 ready, proceed = map(int, sys.argv[1:])
 os.write(ready, (str(os.getpid()) + "\\n").encode())
 os.read(proceed, 1)
-print(json.dumps(dict(version="24.04.1", os_id="debian", hold=False,
+print(json.dumps(dict(version="24.04.1", os_id="debian",
     update_locked=False, hive_ip="192.0.2.55", services=["logstash"], role="SENSOR")))
 '''
 def run(_command, **kwargs):
@@ -3983,7 +3976,7 @@ except sensors.SensorsError as error:
 
     def test_probe_sensor_cleans_what_the_sensor_says(self):
         sensor = sensors.Sensor("s1", host="192.0.2.10", ssh_user="tsec", ssh_port=64295)
-        answer = {"version": "24.04.2", "os_id": "debian", "hold": False, "update_locked": False,
+        answer = {"version": "24.04.2", "os_id": "debian", "update_locked": False,
                   "hive_ip": "192.0.2.1", "services": ["tpotinit", "fluentbit"], "role": "SENSOR"}
 
         def answering(stdout, stderr="", code=0):
@@ -4020,7 +4013,7 @@ class HiveAddressRulesTest(unittest.TestCase):
 
     @staticmethod
     def probe(**changes):
-        values = dict(version="24.04.2", os_id="debian", hold=False, update_locked=False,
+        values = dict(version="24.04.2", os_id="debian", update_locked=False,
                       hive_ip="192.0.2.1", services=["tpotinit", "fluentbit"], role="SENSOR")
         values.update(changes)
         return sensors.Probe(**values)
@@ -4033,24 +4026,22 @@ class HiveAddressRulesTest(unittest.TestCase):
 
     def test_hive_skip_reason_order(self):
         self.assertEqual(sensors.hive_skip_reason(self.probe(), "s1"), "")
-        version = sensors.hive_skip_reason(self.probe(version="", role="HIVE", os_id="ubuntu", hold=True,
+        version = sensors.hive_skip_reason(self.probe(version="", role="HIVE", os_id="ubuntu",
                                                       update_locked=True), "s1")
         self.assertIn("~/tpotce/version cannot be read", version)
         # a host of the registry that is a HIVE (this one, say): a restart there stops its Elasticsearch
-        role = sensors.hive_skip_reason(self.probe(role="HIVE", os_id="ubuntu", hold=True, update_locked=True), "s1")
+        role = sensors.hive_skip_reason(self.probe(role="HIVE", os_id="ubuntu", update_locked=True), "s1")
         for text in ("no SENSOR", "TPOT_TYPE=HIVE"):
             self.assertIn(text, role)
         self.assertIn("no TPOT_TYPE", sensors.hive_skip_reason(self.probe(role=None), "s1"))
-        system = sensors.hive_skip_reason(self.probe(os_id="ubuntu", hold=True, update_locked=True), "s1")
-        for text in ("ubuntu", "Debian", "tpot sensors add", "tpot migrate"):
+        system = sensors.hive_skip_reason(self.probe(os_id="ubuntu", update_locked=True), "s1")
+        for text in ("ubuntu", "Debian", "tpot sensors add"):
             self.assertIn(text, system)
-        hold = sensors.hive_skip_reason(self.probe(hold=True, update_locked=True), "s1")
-        self.assertIn("migration", hold)
         locked = sensors.hive_skip_reason(self.probe(update_locked=True), "s1")
         self.assertIn("an update runs there, try again after it", locked)
-        for reason in (version, role, system, hold, locked):
+        for reason in (version, role, system, locked):
             self.assertTrue(reason.startswith("s1"), reason)
-        self.assertEqual(len({version, role, system, hold, locked}), 5)
+        self.assertEqual(len({version, role, system, locked}), 4)
         self.assertIn("an unknown system", sensors.hive_skip_reason(self.probe(os_id=""), "s1"))
         self.assertIn("~/tpotce/version", sensors.hive_skip_reason(self.probe(version="24.04.2\nx"), "s1"))
 
@@ -4247,7 +4238,7 @@ class FakeClock:
 
 def probe(**changes):
     """What a 24.04.2 SENSOR with Fluent Bit says of itself (probe_sensor), its TPOT_HIVE_IP the old address."""
-    values = dict(version="24.04.2", os_id="debian", hold=False, update_locked=False, hive_ip="192.0.2.1",
+    values = dict(version="24.04.2", os_id="debian", update_locked=False, hive_ip="192.0.2.1",
                   services=["tpotinit", "fluentbit", "cowrie"], role="SENSOR")
     values.update(changes)
     return sensors.Probe(**values)
@@ -4511,15 +4502,15 @@ class HiveAddressCliTest(unittest.TestCase):
         self.assertIn("s2, s5 have the new certificate.", text)
         self.assertIn(cert_by_hand.format("s3, sensor-old-lynx, sensor-old-otter"), text)
 
-    def test_renew_leaves_the_certificate_out_where_an_update_or_a_migration_holds_the_sensor(self):
-        """sensor_cert.yml restarts Fluent Bit: that would start it where a fleet update, an update or a
-        migration keeps T-Pot stopped."""
+    def test_renew_leaves_the_certificate_out_where_an_update_holds_the_sensor(self):
+        """sensor_cert.yml restarts Fluent Bit: that would start it where a fleet update or an update keeps
+        T-Pot stopped."""
         beats = [({}, {}), ({"s1": sensors.Heartbeat(received_at=1005.0, started_at="B")}, {})]
         info = cert([f"IP:{self.OLD}"])
-        later = "{} gets the new certificate once the update or migration there is done: tpot sensors cert --distribute {}"
+        later = "{} gets the new certificate once the update there is done: tpot sensors cert --distribute {}"
         fleet_run = [{"phase": "running", "targets": [{"name": "s2"}]}]
-        for s5, receivers in ((probe(), ["s5"]), (probe(hold=True), None)):
-            with self.subTest(s5_hold=s5.hold):
+        for s5, receivers in ((probe(), ["s5"]), (probe(update_locked=True), None)):
+            with self.subTest(s5_locked=s5.update_locked):
                 code, text, seen = self.hive(self.NEW, "s1", "s3", "-y", beats=beats, info=info, runs=fleet_run,
                                              probes={"s3": [probe(update_locked=True)], "s5": [s5]})
                 self.assertEqual(code, 0, text)

@@ -110,7 +110,6 @@ class Probe:
     """What tpotctl/sensor_probe.py reads on a SENSOR (probe_sensor)."""
     version: str
     os_id: str
-    hold: bool               # a migration holds T-Pot stopped there
     update_locked: bool      # update.sh runs there
     hive_ip: Optional[str]   # its TPOT_HIVE_IP, None without the line
     services: List[str]      # of its compose file in use
@@ -526,7 +525,7 @@ def _probe_answer(answer) -> bool:
     if not isinstance(answer, dict) or set(answer) != {item.name for item in fields(Probe)}:
         return False
     if not (all(isinstance(answer[key], str) for key in ("version", "os_id"))
-            and all(isinstance(answer[key], bool) for key in ("hold", "update_locked"))
+            and isinstance(answer["update_locked"], bool)
             and all(answer[key] is None or isinstance(answer[key], str) for key in ("hive_ip", "role"))
             and isinstance(answer["services"], list) and all(isinstance(name, str) for name in answer["services"])):
         return False
@@ -586,10 +585,8 @@ def hive_skip_reason(probe: Probe, name: str) -> str:
     if probe.role != "SENSOR":
         return f"{name} is no SENSOR (TPOT_TYPE={probe.role}), its T-Pot is not restarted"
     if probe.os_id != "debian":
-        return (f"{name} runs on {probe.os_id or 'an unknown system'}: T-Pot supports only Debian, move it to a "
-                f"fresh Debian host (tpot migrate) or add a new one (tpot sensors add)")
-    if probe.hold:
-        return f"{name} is held stopped by a migration, try again after the migration"
+        return (f"{name} runs on {probe.os_id or 'an unknown system'}: T-Pot supports only Debian, add a new "
+                f"sensor on Debian (tpot sensors add)")
     if probe.update_locked:
         return f"{name}: an update runs there, try again after it"
     return ""

@@ -151,14 +151,6 @@ class PagesTest(AsyncTestCase):
             with self.subTest(page=key):
                 self.assertIn(button, await self.check_page(key, backend=Backend()))
 
-    async def test_the_migration_buttons_of_the_update_page_are_reached(self):
-        """The export is always there, the resume of a held source only on that source."""
-        backend = FakeBackend()
-        backend.hold_value = "source"
-        reached = await self.check_page("update", backend=backend)
-        self.assertIn("run-export", reached)
-        self.assertIn("run-resume", reached)
-
     async def test_left_at_the_start_of_a_line_goes_to_the_menu(self):
         app = tapp.TpotApp(backend=FakeBackend(), runner=Recorder(), engine=FakeEngine)
         async with app.run_test(size=(150, 50)) as pilot:

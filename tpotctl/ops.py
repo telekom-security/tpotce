@@ -533,22 +533,12 @@ UPDATE_REFUSALS = (
 )
 UPDATE_BACKUP_HINT = "On an unsupported host, update.sh --backup-only remains available to prepare a move to Debian."
 DEBIAN_12_TRANSITION = (f"Debian 12 (Raspberry Pi OS Bookworm) is qualified only for the update to {DEBIAN_12_TARGET}; "
-                        "later releases need Debian 13: export for a migration, install Debian 13 (Raspberry Pi "
-                        "OS Lite 64-bit / Trixie for T-Pot Mobile) and import there.")
+                        "later releases need Debian 13: install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie "
+                        "for T-Pot Mobile) on a new host and install T-Pot there anew; no data is carried over.")
+# the way to a supported host, the same text as update.sh (fuPLATFORM_REFUSED)
+NEW_HOST = ("Install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile) on a new host and install "
+            "T-Pot there anew; no data is carried over.")
 _UPDATE_MACHINES = ("x86_64", "amd64", "aarch64", "arm64")
-
-# what update.sh says of the start guard of a migration (fuCHECK_MIGRATION_HOLD, fuMIGRATION_HINTS)
-MIGRATION_HELD = "A migration holds T-Pot stopped ({guard}), it is not updated."
-MIGRATION_START_HELD = "A migration holds T-Pot stopped ({guard}), it is not started."
-MIGRATION_UNKNOWN = ("The migration guard ({guard}) cannot be checked as this user. "
-                     "Start or Update checks it with sudo when you choose the action.")
-MIGRATION_HINTS = (
-    "Source of the migration: './tpot migrate resume-source --source ~/tpotce' in the checkout you exported "
-    "with starts it again (then export anew).",
-    "Target of the migration: './install.sh --migration' resumes the restore.",
-)
-MIGRATION_BACKUP_HINT = "update.sh --backup-only stays available, it leaves T-Pot stopped."
-_JOURNAL_KEYS = {"format", "schema", "run", "identity", "phase", "facts"}
 
 
 @dataclass(frozen=True)
@@ -597,8 +587,7 @@ def _os_release(path: str) -> Dict[str, str]:
 
 def installation() -> str:
     """The checkout of the installed T-Pot as the scripts name it ($HOME/tpotce). It is REPO_DIR, unless the
-    T-Pot Manager runs from another checkout: the tools checkout of a migration on a host whose release has
-    no T-Pot Manager of its own (README: Migrating to a Supported Debian Host)."""
+    T-Pot Manager runs from another checkout."""
     return os.path.join(os.path.expanduser("~"), "tpotce")
 
 
@@ -628,34 +617,6 @@ def update_platform(repo_dir: str = REPO_DIR, os_release: str = "/etc/os-release
     refusal = update_refusal(values.get("ID", ""), os_major, machine, str(bits), os.path.isfile(rpi_issue),
                              name, env.get("TPOT_VERSION", ""), target)
     return UpdatePlatform(refusal, DEBIAN_12_TRANSITION if os_major == "12" and not refusal else "")
-
-
-def migration_hold(repo_dir: str = REPO_DIR, guard: Optional[str] = None) -> str:
-    """The start guard of a migration (update.sh fuMIGRATION_HELD): "" without one, "source" when the history
-    export of this checkout stopped T-Pot and resume_source starts it again (its journal says so), "held"
-    otherwise (the target of a migration, or a journal that cannot be read), "unknown" if the guard's
-    presence cannot be checked. Only reads: no lock, file creation or sudo."""
-    from tpotctl import sensor_probe
-    try:
-        os.lstat(sensor_probe.HOLD if guard is None else guard)
-    except FileNotFoundError:
-        return ""
-    except OSError:
-        return "unknown"
-    from tpotctl import migration_history
-    try:
-        fd = os.open(migration_history.export_state(repo_dir), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-                return "held"
-            state = json.loads(handle.read(16 * 2 ** 20 + 1))
-    except (OSError, ValueError):
-        return "held"
-    if not isinstance(state, dict) or set(state) != _JOURNAL_KEYS or state["format"] != "tpot-migration-run" \
-            or state["schema"] != 1:
-        return "held"
-    return "source" if migration_history.holds_source(state) else "held"
 
 
 def backups(home: Optional[str] = None) -> List[str]:

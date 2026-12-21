@@ -51,16 +51,11 @@ if textual:
         def backups(self):
             return []
 
-        # the Update & backup page: what update.sh would say of this host (None: it takes it) and the
-        # role of a migration hold ("", "source", "held")
+        # the Update & backup page: what update.sh would say of this host (None: it takes it)
         platform_value = None
-        hold_value = ""
 
         def update_platform(self):
             return self.platform_value or ops.UpdatePlatform("", "")
-
-        def migration_hold(self):
-            return self.hold_value
 
         def tpot_type(self):
             return self.kind
@@ -315,9 +310,9 @@ class BackendConfigFreshnessTest(unittest.TestCase):
 
 
 @unittest.skipUnless(textual, "Textual is not installed, run with the venv of tpot")
-class UpdateMigrationTest(AsyncTestCase):
-    """The Update & backup page says before update.sh what it refuses (the platform, a migration hold)
-    and offers the way out: the export for a migration in the task screen, the resume of a held source."""
+class UpdatePlatformPageTest(AsyncTestCase):
+    """The Update & backup page says before update.sh what it refuses (the platform) and names the way out:
+    a new installation on a supported host."""
 
     UBUNTU = "Regular T-Pot updates are supported only on Debian; this host reports ubuntu."
 
@@ -351,13 +346,13 @@ class UpdateMigrationTest(AsyncTestCase):
             info = self.info(app)
             self.assertIn(self.UBUNTU, info)
             self.assertIn(ops.UPDATE_BACKUP_HINT, info)
-            for way in ("Debian 13", "Raspberry Pi OS Lite 64-bit", "~/tpot-migration.tar", "install.sh --migration"):
+            self.assertIn(ops.NEW_HOST, info)
+            for way in ("Debian 13", "Raspberry Pi OS Lite 64-bit", "no data is carried over"):
                 self.assertIn(way, info)
             self.assertTrue(app.query_one("#run-update").disabled)
             self.assertTrue(app.query_one("#run-update-start").disabled)
-            self.assertFalse(app.query_one("#run-export").disabled)
             self.assertFalse(app.query_one("#run-restore").disabled)
-            self.assertFalse(app.query_one("#run-resume").display)
+            self.assertFalse(app.query("#run-export, #run-resume"))      # no export, no resume: nothing to carry over
             self.assertEqual(app.update_block(), self.UBUNTU)
             app.run_update(["-y"])
             await pilot.pause(0.3)
@@ -377,190 +372,23 @@ class UpdateMigrationTest(AsyncTestCase):
             self.assertFalse(app.query_one("#run-update").disabled)     # the update to 24.04.2 itself is fine
             self.assertEqual(app.update_block(), "")
 
-    async def test_hold_locks_the_update_and_offers_resume_only_on_the_source(self):
-        from tpotctl import sensor_probe
-        held = ops.MIGRATION_HELD.format(guard=sensor_probe.HOLD)
-        for role in ("source", "held"):
-            with self.subTest(role=role):
-                backend = FakeBackend()
-                backend.hold_value = role
-                app = await self.open(backend)
-                async with app.run_test(size=(120, 40)) as pilot:
-                    await self.show(pilot, app)
-                    info = self.info(app)
-                    self.assertIn(held, info)
-                    for hint in ops.MIGRATION_HINTS + (ops.MIGRATION_BACKUP_HINT,):
-                        self.assertIn(hint, info)                        # held: which side it is, is not known
-                    self.assertTrue(app.query_one("#run-update").disabled)
-                    self.assertTrue(app.query_one("#run-update-start").disabled)
-                    self.assertEqual(app.query_one("#run-resume").display, role == "source")
-                    self.assertEqual(app.update_block(), held)
-
     async def test_update_from_the_palette_is_refused_too(self):
-        from tpotctl import sensor_probe
         from tpotctl.commands import TpotCommands
         from tpotctl.screens.task import TaskScreen
-        for platform, hold, said in ((ops.UpdatePlatform(self.UBUNTU, ""), "", self.UBUNTU),
-                                     (None, "held", ops.MIGRATION_HELD.format(guard=sensor_probe.HOLD))):
-            with self.subTest(said=said):
-                backend = FakeBackend()
-                app = await self.open(backend)
-                async with app.run_test(size=(120, 40)) as pilot:
-                    await self.show(pilot, app)
-                    # the page said nothing against it; the host changed since: the palette checks anew
-                    backend.platform_value, backend.hold_value = platform, hold
-                    found = {name: callback for name, _help, callback in TpotCommands(app.screen).commands()}
-                    found["Update T-Pot"]()
-                    await pilot.pause(0.4)
-                    self.assertNotIsInstance(app.screen, (TaskScreen, ConfirmDialog))
-                    self.assertIn((said, "error"), self.notes(app))
-                    self.assertTrue(app.query_one("#run-update").disabled)
-                self.assertNotIn(("loss", []), backend.calls)
-                self.assertEqual(FakeEngine.seen, [])
-
-    async def test_unknown_guard_is_shown_without_a_privileged_poll(self):
         backend = FakeBackend()
-        backend.hold_value = "unknown"
         app = await self.open(backend)
         async with app.run_test(size=(120, 40)) as pilot:
             await self.show(pilot, app)
-            self.assertIn("cannot be checked", self.info(app))
-            self.assertNotIn("holds T-Pot stopped", self.info(app))
-            self.assertFalse(app.query_one("#run-update").disabled)
-            self.assertFalse(app.query_one("#run-resume").display)
-        self.assertEqual(app.runner.commands, [])
-        self.assertNotIn(("loss", []), backend.calls)
-
-    async def test_unknown_guard_is_checked_before_data_loss_on_action(self):
-        backend = FakeBackend()
-        backend.hold_value = "unknown"
-        app = await self.open(backend)
-        commands = []
-
-        def refuse(command, cwd=None):
-            commands.append(command)
-            return 1
-
-        app.runner = refuse
-        async with app.run_test(size=(120, 40)) as pilot:
-            await self.show(pilot, app)
-            app.run_update(["-y"])
-            await pilot.pause(0.3)
-        self.assertEqual(commands, [[os.path.join(tapp.REPO_DIR, "update.sh"), "--check-migration-hold"]])
+            # the page said nothing against it; the host changed since: the palette checks anew
+            backend.platform_value = ops.UpdatePlatform(self.UBUNTU, "")
+            found = {name: callback for name, _help, callback in TpotCommands(app.screen).commands()}
+            found["Update T-Pot"]()
+            await pilot.pause(0.4)
+            self.assertNotIsInstance(app.screen, (TaskScreen, ConfirmDialog))
+            self.assertIn((self.UBUNTU, "error"), self.notes(app))
+            self.assertTrue(app.query_one("#run-update").disabled)
         self.assertNotIn(("loss", []), backend.calls)
         self.assertEqual(FakeEngine.seen, [])
-
-    async def test_a_successful_privileged_check_allows_the_update_check(self):
-        backend = FakeBackend()
-        backend.hold_value = "unknown"
-        tasks = []
-        app = await self.open(backend, tasks)
-        async with app.run_test(size=(120, 40)) as pilot:
-            await self.show(pilot, app)
-            app.run_update(["-y"])
-            await pilot.pause(0.3)
-        self.assertEqual(app.runner.commands,
-                         [[os.path.join(tapp.REPO_DIR, "update.sh"), "--check-migration-hold"]])
-        self.assertIn(("loss", []), backend.calls)
-        self.assertEqual([task.command for task, _then in tasks],
-                         [[os.path.join(tapp.REPO_DIR, "update.sh"), "-y"]])
-
-    async def test_configuration_export_runs_in_the_task_screen(self):
-        from tpotctl.screens.task import TaskScreen
-        tasks = []
-        app = await self.open(FakeBackend(), tasks)
-        async with app.run_test(size=(120, 40)) as pilot:
-            await self.show(pilot, app)
-            await pilot.click("#run-export")
-            await pilot.pause(0.3)
-            self.assertIsInstance(app.screen, ChoiceDialog)
-            await pilot.press("enter")                                  # the first: the configuration
-            await pilot.pause(0.3)
-        export = [tapp.LAUNCHER, "migrate", "export", "--source", os.path.expanduser("~/tpotce"),
-                  "--output", os.path.expanduser("~/tpot-migration.tar")]
-        self.assertEqual([task.command for task, _then in tasks], [export])
-        self.assertEqual(tasks[0][0].become, "")                        # the configuration needs no sudo
-        self.assertIsNotNone(tasks[0][1])                               # the page shows itself anew after it
-        # and in the task screen itself
-        app = await self.open(FakeBackend())
-        async with app.run_test(size=(120, 40)) as pilot:
-            await self.show(pilot, app)
-            await pilot.click("#run-export")
-            await pilot.pause(0.3)
-            await pilot.press("enter")
-            await pilot.pause(0.3)
-            self.assertIsInstance(app.screen, TaskScreen)
-            await pilot.click("#task-run")
-            await pilot.pause(0.4)
-        self.assertEqual(FakeEngine.seen, [export])
-
-    async def test_history_export_asks_first(self):
-        history = [tapp.LAUNCHER, "migrate", "export", "--source", os.path.expanduser("~/tpotce"),
-                   "--output", os.path.expanduser("~/tpot-history.tar"), "--history", "-y"]
-        for answer, expected in (("no", []), ("yes", [history])):
-            with self.subTest(answer=answer):
-                tasks = []
-                app = await self.open(FakeBackend(), tasks)
-                async with app.run_test(size=(120, 40)) as pilot:
-                    await self.show(pilot, app)
-                    await pilot.click("#run-export")
-                    await pilot.pause(0.3)
-                    await pilot.press("down", "enter")                  # the second: with the history
-                    await pilot.pause(0.3)
-                    self.assertIsInstance(app.screen, ConfirmDialog)
-                    self.assertEqual(app.focused.id, "no")
-                    shown = " ".join("".join(str(w.render()) for w in app.screen.query("Static")).split())
-                    for what in ("stopped", "reboot", "Resume the source", "~/tpot-history.tar"):
-                        self.assertIn(what, shown)
-                    await pilot.click(f"#{answer}")
-                    await pilot.pause(0.3)
-                self.assertEqual([task.command for task, _then in tasks], expected)
-                if expected:
-                    self.assertEqual(tasks[0][0].become, "-B")          # the password as a file, never in argv
-
-    async def test_sensor_exports_the_configuration_only(self):
-        export = [tapp.LAUNCHER, "migrate", "export", "--source", os.path.expanduser("~/tpotce"),
-                  "--output", os.path.expanduser("~/tpot-migration.tar")]
-        for answer, expected in (("no", []), ("yes", [export])):
-            with self.subTest(answer=answer):
-                tasks = []
-                app = await self.open(FakeBackend(kind="SENSOR"), tasks)
-                async with app.run_test(size=(80, 24)) as pilot:
-                    await self.show(pilot, app)
-                    app.run_export()
-                    await pilot.pause(0.3)
-                    self.assertIsInstance(app.screen, ConfirmDialog)
-                    self.assertEqual(app.focused.id, "no")
-                    shown = " ".join("".join(str(w.render()) for w in app.screen.query("Static")).split())
-                    for what in ("~/tpot-migration.tar", "credentials", "keys", "keeps running", "not overwritten"):
-                        self.assertIn(what, shown)
-                    await pilot.click(f"#{answer}")
-                    await pilot.pause(0.3)
-                self.assertEqual([task.command for task, _then in tasks], expected)
-                if tasks:
-                    self.assertEqual(tasks[0][0].become, "")
-
-    async def test_resume_asks_and_runs_resume_source(self):
-        resume = [tapp.LAUNCHER, "migrate", "resume-source", "--source", os.path.expanduser("~/tpotce"), "-y"]
-        for answer, expected in (("no", []), ("yes", [resume])):
-            with self.subTest(answer=answer):
-                backend = FakeBackend()
-                backend.hold_value = "source"
-                tasks = []
-                app = await self.open(backend, tasks)
-                async with app.run_test(size=(120, 40)) as pilot:
-                    await self.show(pilot, app)
-                    await pilot.click("#run-resume")
-                    await pilot.pause(0.3)
-                    self.assertIsInstance(app.screen, ConfirmDialog)
-                    self.assertEqual(app.focused.id, "no")
-                    await pilot.click(f"#{answer}")
-                    await pilot.pause(0.3)
-                self.assertEqual([task.command for task, _then in tasks], expected)
-                if expected:
-                    self.assertEqual(tasks[0][0].become, "-B")
-                    self.assertIsNotNone(tasks[0][1])
-
 
 @unittest.skipUnless(textual, "Textual is not installed, run with the venv of tpot")
 class OverviewTest(AsyncTestCase):

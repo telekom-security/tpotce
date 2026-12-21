@@ -3,7 +3,7 @@
 # T-Pot Sensors - New HIVE address      #
 #########################################
 # Run by `tpot sensors hive-address` on the HIVE when its sensors reach it at a new address
-# (a migration to a fresh Debian host, a new IP): each sensor gets the certificate of this
+# (a new host, a new IP): each sensor gets the certificate of this
 # HIVE (data/hive.crt) and its TPOT_HIVE_IP in the form of its .env, then T-Pot restarts there,
 # so tpotinit and the shipper start with both. tpot sensors hive-address checks the sensors
 # before (tpotctl/sensor_probe.py, the same rule for the line) and waits for the HIVE to hear

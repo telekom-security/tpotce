@@ -36,9 +36,6 @@ Save install.sh locally first; the Manager does not run as root." \
     --opt "--user-password-file <file>" "Private file (chmod 600) with a new account password, needed
 for secure unattended installation when the account has no
 usable password. It also applies to SSH password logins." \
-    --opt "--migration [--migration-yes]" "Install from a privately staged tpot migrate import package.
-Review its report and confirm before applying settings and identities.
---migration-yes confirms the report for unattended runs." \
     --opt "-c <file>" "Install this compose file (i.e. from tpot customize) instead
 of an edition." \
     --opt "-b <branch>" "Branch, tag or commit to install from. Default: the branch
@@ -2638,8 +2635,6 @@ root_handover() {
   myCHILD_ARGS=(-b "${myTPOT_BRANCH}" -r "${myTPOT_REPO_URL}")
   [ -z "${myUNATTENDED}" ] || myCHILD_ARGS+=(-s)
   [ -z "${myTPOT_TYPE}" ] || myCHILD_ARGS+=(-t "${myTPOT_TYPE}")
-  [ -z "${myMIGRATION}" ] || myCHILD_ARGS+=(--migration)
-  [ -z "${myMIGRATION_YES}" ] || myCHILD_ARGS+=(--migration-yes)
   [ -z "${myWEB_USER}" ] || myCHILD_ARGS+=(-u "${myWEB_USER}")
   [ -z "${myCLASSIC}" ] || myCHILD_ARGS+=(-n)
   [ -z "${myMARKS}" ] || myCHILD_ARGS+=(-M)
@@ -2665,17 +2660,13 @@ root_handover() {
       && chmod 400 "${myROOT_STAGE}/web-password" || exit 1
     myCHILD_ARGS+=(-P "${myROOT_STAGE}/web-password")
   fi
-  myROOT_XDG_ARGS=()
-  if [ -n "${myMIGRATION}" ] && [ -n "${XDG_DATA_HOME:-}" ]; then
-    myROOT_XDG_ARGS+=("XDG_DATA_HOME=${XDG_DATA_HOME}")
-  fi
   [ -z "${myTRACE}" ] || set -x
   # Explicit stdin keeps terminal questions attached despite the asynchronous wait.
   (
     cd "${myHOME}" || exit 1
     exec runuser -u "${myNAME}" -- env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME \
       -u XDG_STATE_HOME -u XDG_RUNTIME_DIR -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND \
-      -u PYTHONPATH -u PYTHONHOME -u VIRTUAL_ENV "${myROOT_XDG_ARGS[@]}" \
+      -u PYTHONPATH -u PYTHONHOME -u VIRTUAL_ENV \
       HOME="${myHOME}" USER="${myNAME}" LOGNAME="${myNAME}" \
       bash "${myROOT_STAGE}/install.sh" "${myCHILD_ARGS[@]}"
   ) <&0 &
@@ -2812,39 +2803,6 @@ password_weakness() {
   [ "${#1}" -ge 12 ] || echo "shorter than 12 characters"
 }
 
-fuMIGRATION() {
-  # fuMIGRATION <source|prepare|apply|hold|history|finish>: hold and history need sudo, with -B by its file
-  local myACTION="$1"
-  python3 - "${HOME}/tpotce" "${myMIGRATION_STATE}" "${myACTION}" "${myBECOME_FILE}" <<'PY'
-import json
-import sys
-sys.path.insert(0, sys.argv[1])
-from tpotctl.migration import MigrationError
-from tpotctl.migration_import import apply_import, finish_import, pending_source, prepare_import
-try:
-    action = sys.argv[3]
-    if action == "source":
-        print(pending_source(sys.argv[1], sys.argv[2])["role"])
-    elif action == "prepare":
-        print(json.dumps(prepare_import(sys.argv[1], sys.argv[2]), sort_keys=True))
-    elif action == "apply":
-        apply_import(sys.argv[1], sys.argv[2])
-    elif action == "hold":
-        from tpotctl.migration_history import hold_history
-        print("held" if hold_history(sys.argv[1], sys.argv[2], sys.argv[4] or None) else "none")
-    elif action == "history":
-        from tpotctl.migration_history import restore_history
-        print(json.dumps(restore_history(sys.argv[1], sys.argv[2], sys.argv[4] or None), sort_keys=True))
-    elif action == "finish":
-        finish_import(sys.argv[2])
-    else:
-        raise MigrationError("unknown installer migration action")
-except (MigrationError, OSError, ValueError, UnicodeError) as exc:
-    print(f"Migration import failed: {exc}", file=sys.stderr)
-    raise SystemExit(1)
-PY
-}
-
 ask_type() {
   # the classic questions, before anything is installed
   [ -n "${myTPOT_TYPE}" ] && return
@@ -2859,7 +2817,6 @@ ask_type() {
 }
 
 ask_web_user() {
-  [ -z "${myMIGRATION}" ] || return
   [[ "${myTPOT_TYPE}" =~ ^[hlit]$ ]] || return
   echo
   fuUI_INFO "T-Pot User Configuration ..."
@@ -2910,12 +2867,6 @@ myUSER_PASSWORD_FILE=""
 myNEEDS_USER_PASSWORD=""
 mySUDO_MODE="secure"
 myCUSTOM_COMPOSE=""
-myMIGRATION=""
-myMIGRATION_YES=""
-myMIGRATION_SOURCE_ROLE=""
-myMIGRATION_STATE=""
-myMIGRATION_REPORT=""
-myMIGRATION_HISTORY=""
 myCLASSIC=""
 myMARKS=""
 myNO_AUTO_UPDATES=""
@@ -2934,8 +2885,6 @@ while getopts ":sb:r:t:u:p:P:B:c:UnMh-:" opt; do
     -)
       case "${OPTARG}" in
         sudo-nopasswd) mySUDO_MODE="convenient" ;;
-        migration) myMIGRATION="y" ;;
-        migration-yes) myMIGRATION_YES="y" ;;
         user|user-password-file|user=*|user-password-file=*)
           myKEY="${OPTARG%%=*}"
           case "${OPTARG}" in
@@ -3008,16 +2957,6 @@ done
 trap 'myEXIT=$?; cleanup_password_files || myEXIT=1; exit "${myEXIT}"' EXIT
 trap 'exit 130' INT TERM HUP
 
-if [ -n "${myMIGRATION_YES}" ] && [ -z "${myMIGRATION}" ]; then
-  usage_error "--migration-yes requires --migration."
-fi
-if [ -n "${myMIGRATION}" ]; then
-  if [ -n "${myTPOT_TYPE}${myCUSTOM_COMPOSE}${myWEB_USER}${myWEB_PW}${myWEB_PW_FILE}" ]; then
-    usage_error "--migration selects the installation type, Compose file and web credentials from its package."
-  fi
-  myCLASSIC="y"
-fi
-
 [ "${myWEB_PW_FILE}" != "-" ] || [ "${myBECOME_FILE}" != "-" ] \
   || usage_error "Only one password can be read from stdin; use a file for the other one."
 if [ "${myBECOME_FILE}" = "-" ]; then
@@ -3036,12 +2975,12 @@ fi
 [ -n "${myWEB_PW_FILE}" ] && read_password_file "${myWEB_PW_FILE}"
 
 # -s requires -t
-if [[ "$myUNATTENDED" == "y" && -z "$myTPOT_TYPE" && -z "$myMIGRATION" ]]; then
+if [[ "$myUNATTENDED" == "y" && -z "$myTPOT_TYPE" ]]; then
   usage_error "-t is required when using -s to suppress interaction."
 fi
 
 # Determine if user/pass are required based on install type
-if [[ "$myUNATTENDED" == "y" && "$myTPOT_TYPE" =~ ^[hlit]$ && -z "$myMIGRATION" ]]; then
+if [[ "$myUNATTENDED" == "y" && "$myTPOT_TYPE" =~ ^[hlit]$ ]]; then
   [[ -n "$myWEB_USER" && -n "$myWEB_PW" ]] || usage_error "-u and -p (or -P) are required for installation type '$myTPOT_TYPE'."
 fi
 
@@ -3070,7 +3009,6 @@ myUSER=$(whoami)
 myLOG="${HOME}/install_tpot_prepare.log"
 myPULL_LOG="${HOME}/install_tpot_pull.log"
 myTPOT_CONF_FILE="${HOME}/tpotce/.env"
-myMIGRATION_STATE="${XDG_DATA_HOME:-${HOME}/.local/share}/tpotce/migration"
 # git and the Python venv module: the assistant (tpot install) runs before the
 # playbook, from a clone the installer makes itself
 myPACKAGES_DEBIAN="ansible apache2-utils cracklib-runtime git python3-venv wget"
@@ -3183,18 +3121,6 @@ if ! fuCHECK_INSTALL_PLATFORM "${myCURRENT_OS_ID}" "${myCURRENT_DISTRIBUTION}" "
   then
     mark_failed
     exit 1
-fi
-
-if [ -n "${myMIGRATION}" ] && [ "${EUID}" -ne 0 ]; then
-    myMIGRATION_SOURCE_ROLE=$(fuMIGRATION source) || install_failed \
-        "The staged migration package is not valid for this target" \
-        "Run 'tpot migrate import FILE' from the target checkout, then retry with --migration"
-    case "${myMIGRATION_SOURCE_ROLE}" in
-      HIVE) myTPOT_TYPE="h" ;;
-      SENSOR) myTPOT_TYPE="s" ;;
-      MOBILE) myTPOT_TYPE="m" ;;
-      *) install_failed "The staged migration package has an unsupported role" "Validate and restage the package" ;;
-    esac
 fi
 
 # The containers of T-Pot run as the user and group tpot (uid and gid 2000): stop before anything is
@@ -3375,60 +3301,6 @@ elif ! python3 "${HOME}/tpotce/tpotctl/git_hooks.py" install --root "${HOME}/tpo
     myHOOKS_WARNING="The T-Pot Git freshness hooks could not be installed; other Git hooks were left alone."
 fi
 [ -z "${myHOOKS_WARNING}" ] || fuUI_WARN "${myHOOKS_WARNING}"
-if [ -n "${myMIGRATION}" ]; then
-  myMIGRATION_REPORT=$(fuMIGRATION prepare) || install_failed \
-    "The migration package could not be prepared" \
-    "Review the error above, correct the package or target, then run the installer again"
-  myMIGRATION_LINES=$(python3 -c '
-import json, sys
-report = json.loads(sys.argv[1])
-print("Source role: " + report["source_role"])
-for line in report.get("compose_report", []):
-    print("Compose: " + line)
-for key in report.get("settings_skipped", []):
-    print("Setting not imported: " + key)
-if not report.get("settings_skipped"):
-    print("All supported source settings are eligible for import.")
-history = report.get("history")
-if history:
-    print("Elastic history: {indices} indices, {documents} documents, {first} to {last}".format(**history))
-    print("Elasticsearch upgrade route: " + " -> ".join(history["route"]))
-    print("Kibana: {objects} saved objects in {spaces} space(s)".format(**history))
-    if history["ignored_indices"]:
-        print("Indices not migrated: {ignored_indices}".format(**history))
-    print("Target retention: events {events} days, sensor history {sensor_history} days".format(
-        **history["retention"]))
-    print("Restored indices age from their creation on the source, ILM deletes them past this retention.")
-    print("If one is older at the first start, T-Pot keeps all of them until you apply the retention"
-          " with tpot elastic retention --force (it asks first).")
-' "${myMIGRATION_REPORT}") || install_failed "The migration report is invalid" \
-    "Keep the staged package and review the installer output"
-  myMIGRATION_HISTORY=$(python3 -c 'import json, sys; print("y" if json.loads(sys.argv[1]).get("history") else "")' \
-    "${myMIGRATION_REPORT}") || install_failed "The migration report is invalid" \
-    "Keep the staged package and review the installer output"
-  fuUI_INFO "Migration report:"
-  while IFS= read -r myREPORT_LINE; do
-    [ -n "${myREPORT_LINE}" ] && fuUI_INFO "${myREPORT_LINE}"
-  done <<< "${myMIGRATION_LINES}"
-  if [ -z "${myMIGRATION_YES}" ]; then
-    if [ ! -t 0 ] || [ ! -t 1 ]; then
-      install_failed "The migration report needs explicit confirmation" \
-        "Review it at a terminal or rerun with --migration-yes"
-    fi
-    if ! fuUI_CONFIRM "Apply these migration settings and identities?" "Apply" "Cancel"; then
-      fuUI_WARN "Migration was not applied; its private package remains staged."
-      exit 0
-    fi
-  fi
-  fuMIGRATION apply || install_failed "The prepared migration could not be applied" \
-    "Keep the staged package and review the target before retrying"
-  # the guard keeps tpot.service from starting (playbook, reboot) until the history is restored
-  if [ -n "${myMIGRATION_HISTORY}" ]; then
-    fuUI_INFO "Holding tpot.service until the Elastic history is restored ..."
-    fuMIGRATION hold >/dev/null || install_failed "T-Pot could not be held for the Elastic history restore" \
-      "Review the error above; the migration remains staged, run the installer again"
-  fi
-fi
 if [ ! -f "${myTPOT_CONF_FILE}" ];
   then
     install -m 600 "${HOME}/tpotce/env.example" "${myTPOT_CONF_FILE}" \
@@ -3544,10 +3416,7 @@ case "${myTPOT_TYPE}" in
   m) myTPOT_TYPE="MOBILE"; myEDITION="mobile" ;;
   t) myTPOT_TYPE="HIVE";   myEDITION="tarpit" ;;
 esac
-if [ -n "${myMIGRATION}" ];
-  then
-    fuUI_INFO "Keeping the imported target Compose file."
-elif [ -n "${myCUSTOM_COMPOSE}" ];
+if [ -n "${myCUSTOM_COMPOSE}" ];
   then
     fuUI_INFO "Installing your own compose file ${myCUSTOM_COMPOSE}."
     [ "${myCUSTOM_COMPOSE}" = "${HOME}/tpotce/docker-compose.yml" ] || cp "${myCUSTOM_COMPOSE}" "${HOME}/tpotce/docker-compose.yml" \
@@ -3562,12 +3431,7 @@ if [ -f "${HOME}/tpotce/tpotctl/generated.py" ] \
     install_failed "The T-Pot compose file could not be stamped" "Check ${HOME}/tpotce/docker-compose.yml and run the installer again"
 fi
 
-if [ "${myTPOT_TYPE}" == "HIVE" ] && [ -n "${myMIGRATION}" ];
-  then
-    mark_phase user
-    fuUI_INFO "Preserving the imported HIVE web users."
-    echo
-elif [ "${myTPOT_TYPE}" == "HIVE" ];
+if [ "${myTPOT_TYPE}" == "HIVE" ];
   # If T-Pot Type is HIVE write the WebUI username and password
   then
     mark_phase user
@@ -3611,21 +3475,6 @@ if [ "${myRC}" -ne 0 ];
     fuUI_WARN "Not all images could be pulled (see ${myPULL_LOG}), T-Pot tries again when it starts."
 fi
 echo
-if [ -n "${myMIGRATION_HISTORY}" ];
-  then
-    # the restore runs the images of this T-Pot, a start without them would pull them on the fly
-    [ -z "${myPULL_FAILED}" ] || install_failed "The images for the Elastic history restore could not all be pulled" \
-      "T-Pot stays held and the migration remains staged; check ${myPULL_LOG}, then run the installer again"
-    mark_phase history
-    myRC=0
-    fuUI_SPIN "Restoring the Elastic history in maintenance containers, this can take long ..." "${myLOG}" \
-      fuMIGRATION history || myRC=$?
-    [ "${myRC}" -ne 130 ] || install_stopped "Stopped during the Elastic history restore, T-Pot stays held" \
-      "Run the installer again to resume the restore"
-    [ "${myRC}" -eq 0 ] || install_failed "The Elastic history could not be restored" \
-      "T-Pot stays held and the migration remains staged; review ${myLOG}, then run the installer again"
-    fuUI_OK "The Elastic history was restored and verified, tpot.service is released."
-fi
 
 # Show running services
 if [ -z "${myMARKS}" ];
@@ -3663,9 +3512,6 @@ if ! install_sudo_mode false; then
   mark_failed
   mySUMMARY=("fail:The requested sudo mode could not be applied."
              "info:The services are installed; verify the sudo state before disconnecting.")
-  # after a reboot T-Pot fills its data folder and a retry can no longer finish the migration
-  [ -z "${myMIGRATION}" ] || mySUMMARY+=("info:The migration package remains staged."
-    "next:Run ./install.sh --migration again before you reboot; it finishes the migration.")
   fuUI_SUMMARY "The installation needs attention" "${mySUMMARY[@]}" \
     "next:Review ${HOME}/install_tpot.log and the output above."
   exit 1
@@ -3674,24 +3520,12 @@ fi
 # Done: what is installed and what comes next
 myISO_WARNING=""
 install_iso_complete
-if [ -n "${myMIGRATION}" ] && ! fuMIGRATION finish; then
-  mark_failed
-  fuUI_SUMMARY "T-Pot is installed, migration cleanup needs attention" \
-    "fail:The private migration package could not be removed." \
-    "info:The services are installed; the migration package remains staged." \
-    "next:Review the output above and remove the private stage only after verifying the installation."
-  exit 1
-fi
 mark_phase "done"
 if [ -n "${myCUSTOM_COMPOSE}" ];
   then mySUMMARY=("ok:T-Pot is installed with your own compose file (${myTPOT_TYPE})")
   else mySUMMARY=("ok:T-Pot ${myEDITION} is installed (${myTPOT_TYPE})")
 fi
-if [ "${myTPOT_TYPE}" = "HIVE" ]; then
-  if [ -n "${myMIGRATION}" ]; then mySUMMARY+=("ok:Imported HIVE web users are preserved")
-    else mySUMMARY+=("ok:The web user ${myWEB_USER} is set up"); fi
-fi
-[ -n "${myMIGRATION_HISTORY}" ] && mySUMMARY+=("ok:The Elastic history and Kibana objects were restored and verified")
+[ "${myTPOT_TYPE}" = "HIVE" ] && mySUMMARY+=("ok:The web user ${myWEB_USER} is set up")
 [ -n "${myPULL_FAILED}" ] && mySUMMARY+=("warn:Not all images could be pulled, T-Pot tries again when it starts")
 [ -n "${myHOOKS_WARNING}" ] && mySUMMARY+=("warn:${myHOOKS_WARNING}")
 [ -n "${myISO_WARNING}" ] && mySUMMARY+=("warn:${myISO_WARNING}")

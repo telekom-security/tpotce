@@ -3,6 +3,8 @@
 Run from the repository root: python3 -m unittest discover tpotctl/tests
 """
 
+import argparse
+import contextlib
 import hashlib
 import io
 import json
@@ -19,7 +21,7 @@ from tpotctl.tests import isolate  # noqa: E402
 
 isolate()   # keeps the user's config out of the tests
 
-from tpotctl import bootstrap, cli, migration, ops  # noqa: E402
+from tpotctl import bootstrap, cli, ops  # noqa: E402
 
 try:
     import yaml
@@ -185,53 +187,6 @@ class LauncherTest(unittest.TestCase):
         with mock.patch.object(bootstrap, "ensure", return_value="/venv/bin/python3"), \
                 mock.patch.object(bootstrap, "reexec", return_value=130):
             self.assertEqual(self.launch("ps")[0], 130)
-
-    def test_migration_validation_bypasses_the_manager_venv(self):
-        source = {
-            "release": "24.04.1",
-            "commit": "a" * 40,
-            "role": "HIVE",
-            "edition": "STANDARD",
-            "os_id": "debian",
-            "os_version": "12",
-            "architecture": "amd64",
-            "userland_bits": 64,
-            "elasticsearch_version": None,
-            "kibana_version": None,
-            "image_digests": {"tpotinit": "sha256:" + "b" * 64},
-            "data_path": "/data/tpot",
-        }
-        with tempfile.TemporaryDirectory(prefix="tpot-launcher-migration-") as temp:
-            payload = os.path.join(temp, "source.env")
-            package = os.path.join(temp, "migration.tar")
-            with open(payload, "wb") as handle:
-                handle.write(b"TPOT_TYPE=HIVE\n")
-            migration.create_package(package, source, ["configuration"],
-                                     {"configuration/.env": payload})
-            with mock.patch.object(bootstrap, "ensure", side_effect=AssertionError("venv must not be used")):
-                code, err = self.launch("migrate", "validate", package)
-        self.assertEqual(code, 0, err)
-
-    def test_migration_help_bypasses_the_manager_venv(self):
-        import runpy
-
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.object(sys, "argv", ["tpot", "migrate", "--help"]), \
-                mock.patch.object(sys, "path", list(sys.path)), mock.patch.dict(os.environ), \
-                mock.patch("sys.platform", "darwin"), mock.patch.object(os, "geteuid", return_value=1000,
-                                                                         create=True), \
-                mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr), \
-                mock.patch.object(bootstrap, "ensure", side_effect=AssertionError("venv must not be used")):
-            try:
-                runpy.run_path(self.LAUNCHER, run_name="__main__")
-            except SystemExit as stop:
-                code = stop.code
-            else:
-                code = 0
-        self.assertEqual(code, 0, stderr.getvalue())
-        self.assertIn("inspect", stdout.getvalue())
-        self.assertIn("export", stdout.getvalue())
-        self.assertIn("validate", stdout.getvalue())
 
 
 class BootstrapTest(unittest.TestCase):
@@ -567,7 +522,7 @@ class LinuxHostTest(unittest.TestCase):
 
 class UpdatePlatformTest(unittest.TestCase):
     """What the Update & backup page says before update.sh refuses: the rules and texts of its
-    fuCHECK_PLATFORM / fuCHECK_HOST_PLATFORM and fuCHECK_MIGRATION_HOLD, the cases of platform_cases.json."""
+    fuCHECK_PLATFORM / fuCHECK_HOST_PLATFORM, the cases of platform_cases.json."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="tpot-update-platform-")
@@ -600,9 +555,8 @@ class UpdatePlatformTest(unittest.TestCase):
         for text in ops.UPDATE_REFUSALS:
             with self.subTest(text=text):
                 self.assertIn(f'myWHY="{text.format(os_id="${myOS_ID:-an unknown OS}")}"', script)
-        for hint in ops.MIGRATION_HINTS + (ops.MIGRATION_BACKUP_HINT, ops.UPDATE_BACKUP_HINT):
-            self.assertIn(f'fuUI_HINT "{hint}"', script)
-        self.assertIn(f'fuUI_ERROR "{ops.MIGRATION_HELD.format(guard="${myMIGRATION_GUARD}")}"', script)
+        self.assertIn(f'fuUI_HINT "{ops.UPDATE_BACKUP_HINT}"', script)
+        self.assertIn(f'local myNEW_HOST="{ops.NEW_HOST}"', script)
         self.assertEqual(ops.update_refusal("", "13", "x86_64", "64", False, "STANDARD", "24.04.1", "24.04.2"),
                          "Regular T-Pot updates are supported only on Debian; this host reports an unknown OS.")
         # the other cases of the Debian 12 transition, which platform_cases.json cannot name
@@ -689,104 +643,13 @@ class UpdatePlatformTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": self.root}):
             self.assertEqual(ops.installation(), installed)
 
-    def test_migration_hold_roles(self):
-        from tpotctl import migration_history as history, migration_runtime as runtime
-        repo = os.path.join(self.root, "tpotce")
-        os.mkdir(repo)
-        guard = os.path.join(self.root, "90-tpot-migration.conf")
-        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": os.path.join(self.root, "state")}):
-            self.assertEqual(ops.migration_hold(repo, guard), "")
-            with open(guard, "w", encoding="utf-8"):
-                pass
-            # a guard without an export journal of this checkout: the target of a migration
-            self.assertEqual(ops.migration_hold(repo, guard), "held")
-            state = history.export_state(repo)
-            identity = {"operation": "export", "source": repo}
-            with runtime.Journal(os.path.dirname(state), identity) as journal:
-                self.assertEqual(ops.migration_hold(repo, guard), "held")      # new: the source never stopped
-                journal.record("held")
-            self.assertEqual(ops.migration_hold(repo, guard), "source")
-            os.unlink(guard)
-            os.symlink(os.path.join(self.root, "gone"), guard)                # a dangling link holds too
-            self.assertEqual(ops.migration_hold(repo, guard), "source")
-            with runtime.Journal(os.path.dirname(state), identity) as journal:
-                journal.record("released")
-            self.assertEqual(ops.migration_hold(repo, guard), "held")
-            # a journal that is not one: held, the resume is not offered
-            os.unlink(state)
-            os.symlink(self.write("foreign.json", json.dumps({"phase": "held"})), state)
-            self.assertEqual(ops.migration_hold(repo, guard), "held")
-            os.unlink(state)
-            with open(state, "w", encoding="utf-8") as handle:
-                handle.write("{not json")
-            os.chmod(state, 0o600)
-            self.assertEqual(ops.migration_hold(repo, guard), "held")
 
-
-    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can search every folder")
-    def test_an_unsearchable_guard_parent_is_unknown_not_absent(self):
-        parent = self.write("private/90-tpot-migration.conf", "")
-        folder = os.path.dirname(parent)
-        os.chmod(folder, 0o600)
-        self.addCleanup(os.chmod, folder, 0o700)
-        self.assertEqual(ops.migration_hold(self.root, parent), "unknown")
-        self.assertEqual(ops.migration_hold(self.root, os.path.join(folder, "absent.conf")), "unknown")
-
-
-class MigrationServiceTest(unittest.TestCase):
+class ServiceStartTest(unittest.TestCase):
     def setUp(self):
-        from tpotctl import sensor_probe
-        self.folder = tempfile.TemporaryDirectory()
-        self.addCleanup(self.folder.cleanup)
-        self.guard = os.path.join(self.folder.name, "hold.conf")
-        for patch in (mock.patch.object(sensor_probe, "HOLD", self.guard),
-                      mock.patch.object(ops, "linux_host", return_value=True),
+        for patch in (mock.patch.object(ops, "linux_host", return_value=True),
                       mock.patch.object(cli.os, "geteuid", return_value=1000, create=True)):
             patch.start()
             self.addCleanup(patch.stop)
-
-    def test_held_start_and_restart_name_the_migration_without_starting(self):
-        with open(self.guard, "w", encoding="utf-8"):
-            pass
-        for action in ("start", "restart"):
-            with self.subTest(action=action):
-                output = io.StringIO()
-                with mock.patch.object(cli, "call") as call, mock.patch("sys.stderr", output):
-                    self.assertEqual(cli.main([action]), 1)
-                self.assertEqual(call.call_args_list, [])
-                self.assertIn("migration", output.getvalue())
-                self.assertIn("resume-source", output.getvalue())
-                self.assertIn("install.sh --migration", output.getvalue())
-
-    def test_stop_stays_available_under_a_guard(self):
-        with open(self.guard, "w", encoding="utf-8"):
-            pass
-        with mock.patch.object(cli, "call", return_value=0) as call:
-            self.assertEqual(cli.main(["stop"]), 0)
-        self.assertEqual(call.call_args.args[0], ["sudo", "systemctl", "stop", "tpot"])
-
-    def test_unknown_guard_requires_successful_action_check(self):
-        calls = []
-
-        def call(command):
-            calls.append(command)
-            return 1 if "--check-migration-hold" in command else 0
-
-        with mock.patch.object(ops, "migration_hold", return_value="unknown"), \
-                mock.patch.object(cli, "call", side_effect=call):
-            self.assertEqual(cli.main(["start"]), 1)
-        self.assertEqual(calls, [[os.path.join(cli.REPO_DIR, "update.sh"), "--check-migration-hold"]])
-
-    def test_a_guard_appearing_during_start_is_not_reported_as_success(self):
-        def start(command):
-            with open(self.guard, "w", encoding="utf-8"):
-                pass
-            return 0
-
-        output = io.StringIO()
-        with mock.patch.object(cli, "call", side_effect=start), mock.patch("sys.stderr", output):
-            self.assertEqual(cli.main(["start"]), 1)
-        self.assertIn("migration", output.getvalue())
 
     def test_inactive_or_skipped_systemd_start_fails(self):
         output = io.StringIO()
@@ -928,11 +791,18 @@ class CliTest(unittest.TestCase):
 
     def test_help_lists_every_command(self):
         text = cli.build_parser().format_help()
-        for command in ("status", "ps", "images", "start", "stop", "restart", "update", "restore", "migrate",
+        for command in ("status", "ps", "images", "start", "stop", "restart", "update", "restore",
                         "customize", "setup"):
             self.assertIn(command, text)
         self.assertIn("was: dps", text)
         self.assertIn("was: dim", text)
+
+    def test_migrate_is_no_command(self):
+        sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        self.assertNotIn("migrate", sub.choices)
+        with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
+            cli.build_parser().parse_args(["migrate"])
+        self.assertEqual(raised.exception.code, 2)
 
     def test_watch_interval(self):
         parser = cli.build_parser()

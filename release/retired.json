@@ -91,7 +91,7 @@
       "kind": "path",
       "pattern": "^tpotctl/(tests/test_)?migration[a-z_]*\\.py$",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so no 24.04 history is left to export with tpot migrate",
       "except": []
     },
@@ -100,7 +100,7 @@
       "kind": "term",
       "pattern": "tpot migrate|90-tpot-migration\\.conf|fuMIGRATION_(HELD|HINTS)|migration_hold",
       "tp": "1A",
-      "state": "open",
+      "state": "done",
       "why": "no update path from 24.04.1, so no 24.04 history is left to export with tpot migrate",
       "except": []
     },

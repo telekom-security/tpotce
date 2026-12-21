@@ -132,7 +132,6 @@ EXCLUDED = (
     Exclusion(("docker/**/*.ndjson",), None, "Kibana saved objects carry their own version fields"),
     Exclusion(("docker/cowrie/tests/test_packages.py",), r"ubuntu\d+(\.\d+)*\.24\.04\.\d", "Ubuntu package versions of noble"),
     Exclusion(("tpotctl/sensors.py",), r"^SHIPPER_SINCE = ", "first release with Fluent Bit on SENSORs"),
-    Exclusion(("tpotctl/migration.py",), r"24\.04\.[12]", "supported T-Pot source releases for migration"),
     Exclusion(("tpotctl/ops.py",), r"^DEBIAN_12_RELEASES, DEBIAN_12_TARGET = ",
               "the qualified Debian 12 T-Pot update transition (update.sh fuCHECK_PLATFORM)"),
 )

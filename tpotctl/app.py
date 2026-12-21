@@ -68,9 +68,6 @@ class Backend:
     def update_platform(self) -> ops.UpdatePlatform:
         return ops.update_platform(installed_dir=ops.installation())
 
-    def migration_hold(self) -> str:
-        return ops.migration_hold(ops.installation())
-
     def backup_infos(self):
         return [ops.backup_info(path) for path in ops.backups()]
 
@@ -3352,23 +3349,6 @@ def doomed_text(doomed, closing: str = "") -> Text:
     return text
 
 
-MIGRATION_PACKAGE = "~/tpot-migration.tar"
-HISTORY_PACKAGE = "~/tpot-history.tar"
-# the way to a supported host (README: Migrating to a Supported Debian Host)
-MIGRATION_WAY = (f"The way to a supported host: Export for a migration ({MIGRATION_PACKAGE}, with the Elasticsearch "
-                 f"history {HISTORY_PACKAGE}), install Debian 13 on a new host (Raspberry Pi OS Lite 64-bit / Trixie "
-                 "for T-Pot Mobile), clone T-Pot there and run 'tpot migrate import FILE', then "
-                 "'./install.sh --migration'.")
-
-
-def history_export_text() -> Text:
-    return Text(f"The export with the history stops T-Pot and keeps it stopped, also after a reboot, while it "
-                f"writes a snapshot of Elasticsearch and the Kibana objects into {HISTORY_PACKAGE}. It stays "
-                "stopped afterwards: import the package on the new host, or press Resume the source here to start "
-                "this T-Pot again (then export anew). The daily reboot of T-Pot 24.04.1 (00:00 to 04:59) does not "
-                "know the start guard: export outside that time.", style=theme.color("mist"))
-
-
 class UpdatePane(Vertical):
 
     def compose(self) -> ComposeResult:
@@ -3381,9 +3361,6 @@ class UpdatePane(Vertical):
         with Horizontal(classes="actions"):
             yield Checkbox("Full backup with data/ (for a newer Elastic Stack)", False, id="update-full")
             yield Button("Rebuild the Manager's packages", id="run-setup")
-        with Horizontal(classes="actions"):
-            yield Button("Export for a migration ...", id="run-export")
-            yield Button("Resume the source", id="run-resume")
         yield NavDataTable(id="backups", cursor_type="row")
 
     def on_mount(self) -> None:
@@ -3391,27 +3368,18 @@ class UpdatePane(Vertical):
         self.show()
 
     def show(self) -> None:
-        from tpotctl import sensor_probe
         info = Text()
         info.append("update.sh stops T-Pot, writes a backup, pulls the release of your branch and puts your "
                     "edition and settings back. restore.sh brings a backup back.", style=theme.color("mist"))
         # what update.sh would refuse, said before it runs (the app checks again on every Update)
-        hold = self.app.backend.migration_hold()
         found = self.app.backend.update_platform()
-        if hold == "unknown":
-            info.append("\n\n" + ops.MIGRATION_UNKNOWN.format(guard=sensor_probe.HOLD), style=theme.color("warn"))
-        elif hold:
-            info.append("\n\n" + ops.MIGRATION_HELD.format(guard=sensor_probe.HOLD), style=theme.color("warn"))
-            for hint in ops.MIGRATION_HINTS + (ops.MIGRATION_BACKUP_HINT,):
-                info.append(f"\n{hint}", style=theme.color("mist"))
         if found.refusal:
             info.append(f"\n\n{found.refusal}", style=theme.color("error"))
             info.append(f"\n{ops.UPDATE_BACKUP_HINT}", style=theme.color("mist"))
-            info.append(f"\n{MIGRATION_WAY}", style=theme.color("glass"))
+            info.append(f"\n{ops.NEW_HOST}", style=theme.color("glass"))
         if found.transition:
             info.append(f"\n\n{found.transition}", style=theme.color("warn"))
         self.query_one("#update-info", Static).update(info)
-        self.query_one("#run-resume", Button).display = hold == "source"
         self.app.update_buttons()
         table = self.query_one(DataTable)
         table.clear()
@@ -3430,10 +3398,6 @@ class UpdatePane(Vertical):
             self.app.run_update(["-y", "-s"] + full)
         elif event.button.id == "run-restore":
             self.app.run_restore()
-        elif event.button.id == "run-export":
-            self.app.run_export()
-        elif event.button.id == "run-resume":
-            self.app.run_resume()
         elif event.button.id == "run-setup":
             from tpotctl.screens.task import Task
             self.app.run_task(Task("Rebuild the Python packages of the T-Pot Manager", [LAUNCHER, "setup", "--force"],
@@ -3921,18 +3885,12 @@ class TpotApp(App):
             return
         block = self.update_block()
         if block:
-            # the page may be older than the host (the palette, a migration started since): update.sh would
+            # the page may be older than the host (the palette, a change of the host since): update.sh would
             # refuse it, the check for a loss of data is not even asked
             self.notify(block, title="Update", severity="error", timeout=10)
             for pane in self.query(UpdatePane):
                 pane.show()
             return
-        if self.backend.migration_hold() == "unknown":
-            code = self.runner(ops.script_command("update.sh", ["--check-migration-hold"]))
-            if code:
-                self.notify("The migration guard check did not allow an update; nothing was changed.",
-                            title="Update", severity="error", timeout=10)
-                return
         self.update_checking = True
         self.update_buttons()
         # the check fetches and asks the registry, it may take a while
@@ -3940,10 +3898,7 @@ class TpotApp(App):
         self.run_worker(self.checked_update(args), group="update-check")
 
     def update_block(self) -> str:
-        """Known refusals, guard before platform. An unknown guard is checked with sudo on the action."""
-        from tpotctl import sensor_probe
-        if self.backend.migration_hold() in ("source", "held"):
-            return ops.MIGRATION_HELD.format(guard=sensor_probe.HOLD)
+        """The refusal of the host that update.sh would give, "" when it takes it."""
         return self.backend.update_platform().refusal
 
     def update_buttons(self) -> None:
@@ -3953,68 +3908,6 @@ class TpotApp(App):
         disabled = self.update_checking or bool(self.update_block())
         for button in buttons:
             button.disabled = disabled
-
-    def run_export(self) -> None:
-        """tpot migrate export of the installed T-Pot in the task screen: the configuration (it keeps running) or,
-        on a HIVE after a question, the complete Elasticsearch history (it stops T-Pot and keeps it stopped)."""
-        from tpotctl.screens.dialogs import ChoiceDialog
-        if self.backend.tpot_type() == "SENSOR":
-            # a SENSOR has no Elasticsearch: its history is exported on its HIVE
-            body = Text(f"Write the configuration and identity to {MIGRATION_PACKAGE}?\n\n"
-                        "The package includes credentials and private keys. An existing package is not overwritten. "
-                        "T-Pot keeps running.", style=theme.color("glass"))
-            self.push_screen(ConfirmDialog("Export for a migration?", body, yes="Export", no="Back"),
-                             lambda yes: self.start_export(False) if yes else None)
-            return
-
-        def chosen(index) -> None:
-            if index == 0:
-                self.start_export(False)
-            elif index == 1:
-                self.push_screen(ConfirmDialog("Stop T-Pot for the history export?", history_export_text(),
-                                               yes="Stop and export", no="Back"),
-                                 lambda yes: self.start_export(True) if yes else None)
-
-        self.push_screen(ChoiceDialog("Export for a migration",
-                                      [f"Configuration and identity ({MIGRATION_PACKAGE}, T-Pot keeps running)",
-                                       f"With the complete Elasticsearch history ({HISTORY_PACKAGE}, stops T-Pot)"]),
-                         chosen)
-
-    def start_export(self, history: bool) -> None:
-        from tpotctl.screens.task import Task
-        package = HISTORY_PACKAGE if history else MIGRATION_PACKAGE
-        command = [LAUNCHER, "migrate", "export", "--source", ops.installation(),
-                   "--output", os.path.expanduser(package)]
-        intro = Text(f"tpot migrate export writes the configuration and identity of this T-Pot into {package}",
-                     style=theme.color("glass"))
-        if history:
-            command += ["--history", "-y"]
-            intro.append(", with a snapshot of the Elasticsearch history and the Kibana objects. T-Pot is "
-                         "stopped for it and stays stopped.", style=theme.color("glass"))
-        else:
-            intro.append(", T-Pot keeps running.", style=theme.color("glass"))
-        intro.append(f"\nAn existing {package} is never overwritten: move it away first. The package holds "
-                     "secrets (.env, password hashes, TLS keys), copy it over a trusted channel only.",
-                     style=theme.color("mist"))
-        self.run_task(Task("Export for a migration", command, become="-B" if history else "", intro=intro,
-                           done=f"The package is {package}: import it on the new Debian 13 host."),
-                      lambda _code: self.query_one("#update", UpdatePane).show())
-
-    def run_resume(self) -> None:
-        """tpot migrate resume-source in the task screen, after a question: T-Pot of the source starts again."""
-        from tpotctl.screens.task import Task
-        body = Text("tpot migrate resume-source removes the start guard of the history export and starts this "
-                    "T-Pot again. Its events go on from here: a package exported before no longer holds all of "
-                    "them, export anew for a migration.", style=theme.color("mist"))
-
-        def confirmed(yes: bool) -> None:
-            if yes:
-                self.run_task(Task("Resume the source", [LAUNCHER, "migrate", "resume-source", "--source",
-                                                         ops.installation(), "-y"], become="-B",
-                                   done="T-Pot runs again; export anew for a migration."),
-                              lambda _code: self.query_one("#update", UpdatePane).show())
-
-        self.push_screen(ConfirmDialog("Start the source T-Pot again?", body, yes="Resume", no="Back"), confirmed)
 
     async def checked_update(self, args: List[str]) -> None:
         import asyncio
@@ -4032,10 +3925,6 @@ class TpotApp(App):
             # the question nor the task screen lands on top of it, Update checks anew
             self.notify("The check for a loss of data is done, but another screen was open: press Update again.",
                         title="Update", severity="warning", timeout=10)
-            return
-        if not ok and self.backend.migration_hold() == "unknown":
-            self.notify(f"The update check failed while the migration guard is not readable: {why}",
-                        title="Update", severity="error", timeout=10)
             return
         if ok and not items:
             self.start_update(args)
