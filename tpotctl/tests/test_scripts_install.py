@@ -151,7 +151,7 @@ class Scripts(base.Harness):
     def env(self, **extra):
         env = {"PATH": f"{self.bin}:{os.environ['PATH']}", "HOME": self.home, "LANG": "en_US.UTF-8",
                "XDG_CONFIG_HOME": os.path.join(self.home, "config"), "XDG_DATA_HOME": self.data,
-               "TERM": "xterm-256color", "COLORTERM": "truecolor"}
+               "TERM": "xterm-256color", "COLORTERM": "truecolor", "TPOT_FAREWELL": "off"}
         env.update(extra)
         return env
 
@@ -209,6 +209,14 @@ class InstallShTest(Scripts):
     def expected_env(self, text):
         fingerprint = generated.configuration_fingerprint(text, self.tpotce, "env")
         return generated.stamp_text(text, fingerprint)
+
+    def test_install_stops_with_the_farewell(self):
+        farewell = ("The branch dev-24.04.2 is no longer developed. Its successor is T-Pot 27.03, "
+                    "available only as a fresh install")
+        result = self.install("-s", "-t", "h", TPOT_FAREWELL="")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(farewell, result.stdout)
+        self.assertEqual(self.calls(), "")
 
     def migration_fixture(self):
         migration = importlib.import_module("tpotctl.migration")
@@ -1129,7 +1137,7 @@ PY
                            (["-c", os.path.join(self.home, "missing.yml")], "does not exist"),
                            (["-c", self.script, "-t", "i"], "With -c the type is h")):
             with self.subTest(args=args):
-                self.assert_usage_error(self.run_script(self.script, *args), text, "install.sh")
+                self.assert_usage_error(self.run_script(self.script, *args, env=self.env()), text, "install.sh")
 
     def feed(self, text):
         progress = installer.Progress()

@@ -61,6 +61,7 @@ myPULLOK=""
 # services stopped the way it always has.
 mySTART=""
 myBACKUP_ONLY=""
+myFAREWELL="The branch dev-24.04.2 is no longer developed. Its successor is T-Pot 27.03, available only as a fresh install: https://github.com/telekom-security/tpotce/tree/main"
 
 # --check-data-loss: only list what the run would lose for good (fuLOSS_ADD), change nothing.
 # --accept-data-loss: confirm every such loss where the run cannot ask (fuLOSS_CONFIRM); -y does not.
@@ -789,6 +790,7 @@ function fuEND () {
 	    if [ -z "${myBACKUP_ONLY}" ] && [ "$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_TYPE)" = "HIVE" ];
 	      then fuDID next "Update registered sensors from this HIVE with 'tpot sensors update'."
 	    fi
+	    [ -n "${myBACKUP_ONLY}" ] || fuDID next "${myFAREWELL}"
 	  else
 	    myTITLE="The update did not finish"
 	    [ -z "${myBACKUP_ONLY}" ] || myTITLE="The backup did not finish"
@@ -1102,6 +1104,17 @@ function fuCHECK_SOURCE () {
 	fuUI_OK "Repository and branch are available."
 	fuSOURCE_NOTICE "${myURL}" "${myREF#refs/heads/}"
 	echo
+}
+
+function fuFAREWELL_TARGET () {
+	local ref myV
+	ref=$(fuLOSS_TARGET) || exit 1
+	myV=$(git -C "$HOME/tpotce" show "${ref}:version")
+	if [[ ! "${myV}" =~ ^24\.04\. ]];
+	  then
+	    fuUI_ERROR "update.sh of dev-24.04.2 updates only within T-Pot 24.04; ${ref} holds T-Pot ${myV:-unknown}, which is available only as a fresh install."
+	    exit 1
+	fi
 }
 
 # Says so when the update does not come from the release (master of telekom-security/tpotce):
@@ -5758,6 +5771,7 @@ fuCHECK_HOST_PLATFORM update || fuPLATFORM_REFUSED platform
 fuCHECK_VERSION
 fuCHECKINET "https://index.docker.io https://github.com"
 fuCHECK_SOURCE
+fuFAREWELL_TARGET
 fuCHECK_EDITION
 fuCHECK_BACKUP_SPACE
 fuMARK phase backup Writing the backup

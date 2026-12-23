@@ -33,6 +33,8 @@ UPDATE_SH = os.path.join(REPO, "update.sh")
 RESTORE_SH = os.path.join(REPO, "restore.sh")
 LOGO = "telekom security"         # the credits of the logo, only the logo has them
 UNAME = base.UNAME               # Linux, FAKE_UNAME_S says otherwise
+FAREWELL = ("The branch dev-24.04.2 is no longer developed. Its successor is T-Pot 27.03, "
+            "available only as a fresh install")
 # a curl that answers like an Elasticsearch / Kibana: -o files get a successful import
 CURL_OK = ('#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done\n'
            '[ -n "$out" ] && [ "$out" != /dev/null ] && echo \'{"success":true,"successCount":2}\' > "$out"\n'
@@ -1347,6 +1349,91 @@ class SummaryTest(Scripts):
         self.assertIn("### [OK] - The configuration (.env and docker-compose.yml)", tail)
         self.assertIn("### [NEXT] - ", tail)
         self.assertIn("systemctl start tpot", tail)
+
+
+class FarewellTest(Scripts):
+
+    def setUp(self):
+        super().setUp()
+        self.write(os.path.join(self.tpotce, "version"), "24.04.2\n")
+        self.write(os.path.join(self.tpotce, ".env"), "TPOT_TYPE=HIVE\n")
+        git = ["git", "-C", self.tpotce]
+        subprocess.run(["git", "init", "-q", self.tpotce], check=True)
+        subprocess.run(git + ["config", "user.email", "test@example.invalid"], check=True)
+        subprocess.run(git + ["config", "user.name", "Test"], check=True)
+        subprocess.run(git + ["checkout", "-q", "-b", "dev-24.04.2"], check=True)
+        subprocess.run(git + ["add", "version", ".env"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "24.04.2"], check=True)
+        self.base = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                                   check=True).stdout.strip()
+        self.origin = os.path.join(self.home, "origin")
+        subprocess.run(["git", "clone", "--bare", "-q", self.tpotce, self.origin], check=True)
+        subprocess.run(git + ["remote", "add", "origin", self.origin], check=True)
+        subprocess.run(git + ["fetch", "-q", "origin"], check=True)
+        subprocess.run(git + ["branch", "--set-upstream-to=origin/dev-24.04.2"], check=True,
+                       capture_output=True)
+        subprocess.run(git + ["checkout", "-q", "-b", "dev-26.12"], check=True)
+        self.write(os.path.join(self.tpotce, "version"), "26.12\n")
+        subprocess.run(git + ["add", "version"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "26.12"], check=True)
+        subprocess.run(git + ["push", "-q", "origin", "dev-26.12"], check=True)
+        subprocess.run(git + ["push", "-q", "origin", "dev-26.12:main"], check=True)
+        subprocess.run(git + ["checkout", "-q", "dev-24.04.2"], check=True)
+        subprocess.run(git + ["reset", "--hard", "-q", self.base], check=True)
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as out:
+            out.write(text)
+
+    def first_pass(self, *args):
+        self.stub("curl", '#!/bin/sh\necho "curl $*" >> "$HOME/calls"\nexit 0\n')
+        return self.run_plain(UPDATE_SH, "-y", *args, cwd=self.tpotce, TPOT_UPDATE_PREPARED=None)
+
+    def forget_calls(self):
+        self.write(os.path.join(self.home, "calls"), "")
+
+    def test_a_target_beyond_24_04_is_refused_before_the_stop(self):
+        git = ["git", "-C", self.tpotce]
+        for args in (("-b", "dev-26.12"), ("-r", self.origin, "-b", "main")):
+            with self.subTest(args=args):
+                self.forget_calls()
+                before = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                                        check=True).stdout.strip()
+                result = self.first_pass(*args)
+                out = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, out[-1500:])
+                self.assertIn("available only as a fresh install", out)
+                self.assertNotIn("systemctl stop", self.calls())
+                self.assertEqual(subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                                                check=True).stdout.strip(), before)
+
+        self.forget_calls()
+        result = self.first_pass()
+        self.assertNotIn("available only as a fresh install", result.stdout + result.stderr)
+
+    def test_an_update_names_the_successor(self):
+        result = self.source_update('myRUNNING=1; fuDID ok "T-Pot is started."; exit 0')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("### [NEXT] - " + FAREWELL, result.stdout)
+
+        result = self.source_update('myRUNNING=1 myBACKUP_ONLY=1; fuDID ok "Backup is written."; exit 0')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(FAREWELL, result.stdout)
+
+    def test_the_three_texts_are_the_same(self):
+        link = "https://github.com/telekom-security/tpotce/tree/main"
+        sources = [base.read("install.sh"), base.read("update.sh")]
+        texts = []
+        for source in sources:
+            match = re.search(r'^myFAREWELL="([^"]+)"$', source, re.M)
+            self.assertIsNotNone(match)
+            texts.append(match.group(1))
+        self.assertEqual(texts[0], texts[1])
+        self.assertEqual(texts[0], FAREWELL + ": " + link)
+        readme = base.read("README.md")
+        self.assertIn(FAREWELL, readme)
+        self.assertIn(link, readme)
 
 
 class RestoreChoiceTest(Scripts):

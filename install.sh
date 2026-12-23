@@ -2927,6 +2927,7 @@ myMIGRATION_HISTORY=""
 myCLASSIC=""
 myMARKS=""
 myNO_AUTO_UPDATES=""
+myFAREWELL="The branch dev-24.04.2 is no longer developed. Its successor is T-Pot 27.03, available only as a fresh install: https://github.com/telekom-security/tpotce/tree/main"
 # the phase the assistant is told about (mark_phase), installer.Progress starts with the checks
 myPHASE="checks"
 # Ansible become executable, empty means the Ansible default. See
@@ -3012,6 +3013,11 @@ while getopts ":sb:r:t:u:p:P:B:c:UnMh-:" opt; do
       ;;
   esac
 done
+
+if [ "${TPOT_FAREWELL:-}" != "off" ]; then
+  fuUI_ERROR "${myFAREWELL}"
+  exit 1
+fi
 
 trap 'myEXIT=$?; cleanup_password_files || myEXIT=1; exit "${myEXIT}"' EXIT
 trap 'exit 130' INT TERM HUP
