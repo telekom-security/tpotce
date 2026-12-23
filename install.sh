@@ -39,7 +39,7 @@ usable password. It also applies to SSH password logins." \
     --opt "-c <file>" "Install this compose file (i.e. from tpot customize) instead
 of an edition." \
     --opt "-b <branch>" "Branch, tag or commit to install from. Default: the branch
-of the local clone this script runs from, otherwise master" \
+of the local clone this script runs from, otherwise main" \
     --opt "-r <url>" "Repository to install from, https URL, the raw URL for the
 playbook is derived from it. Default: the origin of the
 local clone this script runs from, otherwise
@@ -1420,9 +1420,9 @@ normalize_repo() {
 }
 
 resolve_tpot_source() {
-  # -b and -r win, then the environment, then the local clone, then master
+  # -b and -r win, then the environment, then the local clone, then main
   [ -z "${myTPOT_BRANCH}" ] && myTPOT_BRANCH=$(git_source branch)
-  [ -z "${myTPOT_BRANCH}" ] && myTPOT_BRANCH="master"
+  [ -z "${myTPOT_BRANCH}" ] && myTPOT_BRANCH="main"
   [ -z "${myTPOT_REPO_URL}" ] && myTPOT_REPO_URL=$(git_source repo)
   [ -z "${myTPOT_REPO_URL}" ] && myTPOT_REPO_URL="https://github.com/telekom-security/tpotce"
   myTPOT_REPO_URL=$(normalize_repo "${myTPOT_REPO_URL}")

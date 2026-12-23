@@ -848,7 +848,7 @@ PY
 
     def test_an_exported_cdpath_changes_neither_the_source_nor_the_files(self):
         """r3-RB 5: started as co/install.sh from the folder above its clone with an exported CDPATH,
-        the installer still takes branch and origin of that clone (not master of telekom-security) and
+        the installer still takes branch and origin of that clone (not main of telekom-security) and
         the relative -B / -c files it was given (not a search that prints the folder twice)."""
         work = os.path.join(self.home, "work")
         clone = os.path.join(work, "co")
@@ -1236,7 +1236,7 @@ PY
         # the assistant: a clone of the source, the venv, a tpot that only says what it was asked
         os.remove(os.path.join(self.tpotce, ".env"))
         base_git = ["git", "-C", self.tpotce, "-c", "user.name=T", "-c", "user.email=t@example.org"]
-        for args in (["init", "-q", "-b", "master"], ["remote", "add", "origin",
+        for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin",
                      "https://github.com/telekom-security/tpotce"], ["add", "-A"], ["commit", "-q", "-m", "iso"]):
             subprocess.run(base_git + args, check=True, capture_output=True)
         write(os.path.join(self.tpotce, "tpot"), '#!/bin/sh\necho "TPOT $*"\n', 0o755)
@@ -1244,7 +1244,7 @@ PY
         out = ui.plain(self.at_terminal(self.script, FAKE_DPKG="ii", FAKE_GUM_CONFIRM="0"))
         self.assertNotIn("It first installs git", out)
         self.assertIn("The packages the installer needs are there.", out)
-        self.assertIn(f"T-Pot from https://github.com/telekom-security/tpotce at master is in {self.tpotce}.", out)
+        self.assertIn(f"T-Pot from https://github.com/telekom-security/tpotce at main is in {self.tpotce}.", out)
         self.assertNotIn("Getting T-Pot", out)
         self.assertIn("TPOT install", out)
         self.assertNotIn("apt ", self.calls())
@@ -1258,7 +1258,7 @@ PY
         assistant or the classic mode; the variable goes no further."""
         base_git = ["git", "-C", self.tpotce, "-c", "user.name=T", "-c", "user.email=t@example.org"]
         os.remove(os.path.join(self.tpotce, ".env"))
-        for args in (["init", "-q", "-b", "master"], ["remote", "add", "origin",
+        for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin",
                      "https://github.com/telekom-security/tpotce"], ["add", "-A"], ["commit", "-q", "-m", "iso"]):
             subprocess.run(base_git + args, check=True, capture_output=True)
         write(os.path.join(self.tpotce, "tpot"), '#!/bin/sh\necho "TPOT $* confirmed=${TPOT_INSTALL_CONFIRMED-unset}"\n',
@@ -1278,7 +1278,7 @@ PY
 
     def test_assistant_keeps_explicit_sudo_mode_and_password_files(self):
         base_git = ["git", "-C", self.tpotce, "-c", "user.name=T", "-c", "user.email=t@example.org"]
-        for args in (["init", "-q", "-b", "master"], ["remote", "add", "origin",
+        for args in (["init", "-q", "-b", "main"], ["remote", "add", "origin",
                      "https://github.com/telekom-security/tpotce"], ["add", "-A"], ["commit", "-q", "-m", "iso"]):
             subprocess.run(base_git + args, check=True, capture_output=True)
         write(os.path.join(self.tpotce, "tpot"), """#!/bin/sh

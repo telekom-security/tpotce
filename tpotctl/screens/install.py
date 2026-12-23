@@ -184,7 +184,7 @@ class InstallApp(ArrowNav, App):
         text = Text()
         text.append("Installer", style=f"bold {theme.color('glass')}")
         repo = os.environ.get("TPOT_REPO_URL", "https://github.com/telekom-security/tpotce")
-        text.append(f"\n{repo} at {os.environ.get('TPOT_BRANCH', 'master')}", style=theme.color("ash"))
+        text.append(f"\n{repo} at {os.environ.get('TPOT_BRANCH', 'main')}", style=theme.color("ash"))
         return text
 
     def on_mount(self) -> None:

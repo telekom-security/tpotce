@@ -1325,16 +1325,16 @@
 
     - name: Report the T-Pot repository and branch (All)
       debug:
-        msg: "Cloning {{ tpot_repo | default('https://github.com/telekom-security/tpotce', true) }} at {{ tpot_branch | default('master', true) }}."
+        msg: "Cloning {{ tpot_repo | default('https://github.com/telekom-security/tpotce', true) }} at {{ tpot_branch | default('main', true) }}."
       when: ansible_facts.distribution in ["AlmaLinux", "Debian", "Fedora", "openSUSE Tumbleweed", "RedHat", "Rocky", "Ubuntu"]
 
     - name: Clone / Update T-Pot repository (All)
       # install.sh passes both as extra vars, a standalone playbook run without
-      # them stays on master
+      # them stays on main
       git:
         repo: "{{ tpot_repo | default('https://github.com/telekom-security/tpotce', true) }}"
         dest: '{{ ansible_facts.user_dir }}/tpotce/'
-        version: "{{ tpot_branch | default('master', true) }}"
+        version: "{{ tpot_branch | default('main', true) }}"
         clone: yes
         update: no
       when: ansible_facts.distribution in ["AlmaLinux", "Debian", "Fedora", "openSUSE Tumbleweed", "RedHat", "Rocky", "Ubuntu"]
