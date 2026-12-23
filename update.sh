@@ -1411,7 +1411,7 @@ function fuCHECK_PLATFORM () {   # operation, OS id/major, machine, userland bit
 function fuCHECK_HOST_PLATFORM () {   # update or backup
 	local myOP="$1" myOS_DATA="" myKEY="" myVALUE="" myOS_ID="" myOS_VERSION=""
 	local myOS_MAJOR="" myMACHINE="" myBITS="" myPI_OS="0" myEDITION=""
-	local myCOMPOSE="" myINSTALLED="" myOLD_COMPOSE=""
+	local myCOMPOSE="" myINSTALLED="" myOLD_COMPOSE="" myRELEASE_FIELD="" myMANIFEST=""
 	[ "${myOP}" == "backup" ] && return 0
 	myOS_DATA=$(grep -E '^(ID|VERSION_ID)=' /etc/os-release 2>/dev/null)
 	while IFS="=" read -r myKEY myVALUE;
@@ -1437,7 +1437,15 @@ function fuCHECK_HOST_PLATFORM () {   # update or backup
 	        if fuOLD_UPDATER_READ "${myARCHIVE}";
 	          then
 	            myINSTALLED=$(fuARCHIVE_RELEASE "${myARCHIVE}")
-	            [ -n "${myINSTALLED}" ] || myINSTALLED=$(fuARCHIVE_ENV "${myARCHIVE}" TPOT_VERSION)
+	            if myMANIFEST=$(tar xOf "${myARCHIVE}" MANIFEST 2>/dev/null);
+	              then
+	                myRELEASE_FIELD=$(printf '%s\n' "${myMANIFEST}" | grep -m1 '^Release:') || myRELEASE_FIELD=""
+	                if [ -z "${myINSTALLED}" ] && [ -z "${myRELEASE_FIELD}" ];
+	                  then myINSTALLED=$(fuARCHIVE_ENV "${myARCHIVE}" TPOT_VERSION)
+	                fi
+	            elif [[ "${myARCHIVE}" == *.tgz ]];
+	              then myINSTALLED=$(fuARCHIVE_ENV "${myARCHIVE}" TPOT_VERSION)
+	            fi
 	            myOLD_COMPOSE=$(fuOLD_UPDATER_FILE docker-compose.yml)
 	            myEDITION="${myEDITION:-$(fuEDITION_LINE "${myOLD_COMPOSE}" | cut -d " " -f2-)}"
 	        fi

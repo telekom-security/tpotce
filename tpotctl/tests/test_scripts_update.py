@@ -657,6 +657,21 @@ class RefusalRollbackTest(Scripts):
             "rollback.txt": (commit or self.before) + "\n",
             "env": self.MINE_ENV, "docker-compose.yml": self.MINE_COMPOSE})
 
+    def test_invalid_archive_release_does_not_fall_back_to_env_version(self):
+        self.os_release.write_text('ID=debian\nVERSION_ID="13"\n', encoding="utf-8")
+        archive = base.make_backup(self.home, {
+            "MANIFEST": base.OLD_MANIFEST + "Release:      26.13\n",
+            "rollback.txt": self.before + "\n",
+            "env": "TPOT_TYPE=HIVE\nTPOT_VERSION=26.12\n",
+            "docker-compose.yml": self.MINE_COMPOSE,
+        })
+        result = self.refuse("release", f"myPREPARED=1 myARCHIVE={shlex.quote(archive)}")
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertIn(ops.UPDATE_REFUSALS[4].format(target=release.read_version(), installed="unknown"), output)
+        self.assertNotIn(ops.UPDATE_REFUSALS[4].format(target=release.read_version(), installed="26.12"), output)
+        self.assertNotIn("NOT-REACHED", output)
+
     def tgz(self, version="24.04.1", age=3600):
         """The backup of the update.sh of the tag 24.04.1: tar cvf ~/<date>_tpot_backup.tgz * .env"""
         stage = os.path.join(self.home, "tgz-stage")
