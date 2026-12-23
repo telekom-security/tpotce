@@ -662,8 +662,8 @@ fuRELEASE_FROM () {
   # the checkout, else TPOT_VERSION of the environment, else that of docker/_builder/builder.defaults.env.
   # Never the .env of the checkout (that of an installed T-Pot) nor myUI_VERSION (only
   # the credits of the banner); -t is the version of one run over it (fuSETTINGS)
-  local myV=""
-  [ -r "${myREPO}/version" ] && { IFS= read -r myV < "${myREPO}/version" || true; }
+  local myV="" myFILE="${TPOT_BUILDER_VERSION_FILE:-${myREPO}/version}"
+  [ -r "${myFILE}" ] && { IFS= read -r myV < "${myFILE}" || true; }
   myV="${myV//[[:space:]]/}"
   if fuTAG_OK "${myV}"; then echo "${myV}|the file version (-t for one run, no setting)"; return 0; fi
   if [ -n "${myENV_VERSION}" ]; then echo "${myENV_VERSION}|environment"; return 0; fi
@@ -941,6 +941,7 @@ fuPLATFORMS () {
 }
 
 fuPUSHING () { [ -n "${myPUSH_HUB}${myPUSH_GHCR}" ]; }
+fuPUSH_LOCKED () { [[ "$(fuRELEASE)" =~ ^[0-9]{2}\.(0[1-9]|1[0-2])$ ]]; }
 fuLIMITED () { fuPUSHING && [ "${myLIMIT}" != "off" ]; }
 fuONE_REGISTRY () { fuPUSHING && [ "${myPUSH_HUB}" != "${myPUSH_GHCR}" ]; }
 fuOVERRIDE_NEEDED () { [ "${myARCH}" != "both" ] || fuONE_REGISTRY; }
@@ -1577,10 +1578,15 @@ fuCOMMAND_LINE () {
 fuRUN () {
   # one build run, the same from the menu and without it; the exit code of the table
   # in fuHELP
-  local myRC=0 myRESULT myIMAGE myREPORTED=0 myFLAGS myOVERRIDE="${myLOGDIR}/override.yml"
+  local myRC=0 myRESULT myIMAGE myREPORTED=0 myFLAGS myREL myOVERRIDE="${myLOGDIR}/override.yml"
   local -a myOK=() myFAILED=() myBUILT=()
   mySUMMARY=()
   fuSETTINGS
+  if fuPUSHING && fuPUSH_LOCKED; then
+    myREL=$(fuRELEASE)
+    fuUI_ERROR "T-Pot ${myREL} images are built locally only for now; leave out -p, --push-hub and --push-ghcr."
+    return 2
+  fi
   fuTAG_REFUSED || return 2
   fuPLATFORMS || return 3
   if [ -z "${myMENU}" ];
@@ -1908,8 +1914,12 @@ fuMENU_OPTIONS () {
     "${myHOSTTEXT}:host" "linux/amd64 only:amd64" "linux/arm64 only:arm64"
   myMENU_ARCH=1
   myPUSH_HUB="" myPUSH_GHCR=""
-  if fuYES --default no "Push the images to Docker Hub (${myHUB})?" "Push" "No"; then myPUSH_HUB=1; fi
-  if fuYES --default no "Push the images to GHCR (${myGHCR})?" "Push" "No"; then myPUSH_GHCR=1; fi
+  if fuPUSH_LOCKED; then
+    fuUI_WARN "T-Pot $(fuRELEASE) images are built locally only for now; leave out -p, --push-hub and --push-ghcr."
+  else
+    if fuYES --default no "Push the images to Docker Hub (${myHUB})?" "Push" "No"; then myPUSH_HUB=1; fi
+    if fuYES --default no "Push the images to GHCR (${myGHCR})?" "Push" "No"; then myPUSH_GHCR=1; fi
+  fi
   if fuPUSHING && [ "${myARCH}" != "both" ]; then fuMENU_TAG; fi
   myLIMIT="${myCONF_LIMIT}"
   if fuPUSHING && [ "${myCONF_LIMIT}" != "off" ]; then

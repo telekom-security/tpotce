@@ -22,6 +22,7 @@ import termios
 import time
 import unittest
 
+from tpotctl import release
 from tpotctl.tests import test_scripts as base
 
 REPO = base.REPO
@@ -30,7 +31,7 @@ SETUP = os.path.join(REPO, "docker", "_builder", "setup_builder.sh")
 ENVFILE = os.path.join(REPO, "docker", "_builder", "builder.defaults.env")
 LOCAL = os.path.join(REPO, "docker", "_builder", "builder.settings.conf")
 COMPOSE = os.path.join(REPO, "docker", "_builder", "docker-compose.yml")
-VERSION = base.read("version").strip()
+VERSION = release.IMAGE_VERSION
 # the platforms buildx lists on an arm64 host with the QEMU emulators of tonistiigi/binfmt --install all
 THIRTEEN = ("linux/arm64, linux/amd64, linux/amd64/v2, linux/amd64/v3, linux/riscv64, linux/ppc64le, linux/s390x, "
             "linux/386, linux/mips64le, linux/mips64, linux/loong64, linux/arm/v7, linux/arm/v6")
@@ -143,10 +144,17 @@ class BuilderHarness(base.Harness):
         self.log = os.path.join(self.home, "log")
         self.binfmt = os.path.join(self.home, "binfmt")
         self.local = os.path.join(self.home, "env.local")
+        self.default_version_file = self.version_file(release.IMAGE_VERSION)
         # the tracked .env of the builder and the settings of the checkout are never written
         self.tracked = self.digest(ENVFILE)
         self.checkout_local = self.digest(LOCAL)
         self.addCleanup(self.untouched)
+
+    def version_file(self, text):
+        path = os.path.join(self.home, "version")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+        return path
 
     @staticmethod
     def digest(path):
@@ -167,7 +175,8 @@ class BuilderHarness(base.Harness):
         return path
 
     def env(self, **extra):
-        env = {"TPOT_BUILDER_LOG_DIR": self.log, "TPOT_BINFMT_DIR": self.binfmt, "TPOT_BUILDER_ENV_LOCAL": self.local}
+        env = {"TPOT_BUILDER_LOG_DIR": self.log, "TPOT_BINFMT_DIR": self.binfmt, "TPOT_BUILDER_ENV_LOCAL": self.local,
+               "TPOT_BUILDER_VERSION_FILE": self.default_version_file}
         # the settings of the one who runs the tests stay out
         for key in ("TPOT_VERSION", "TPOT_DOCKER_REPO", "TPOT_GHCR_REPO", "TPOT_BUILDER_ARCH", "TPOT_BUILDER_JOBS",
                     "TPOT_BUILDER_LIMIT", "SUDO_UID", "SUDO_GID", "SUDO_USER", "myUI_VERSION", "DOCKER_HOST",
@@ -885,12 +894,12 @@ class BuildTest(BuilderHarness):
         with open(os.path.join(root, ".env"), "w", encoding="utf-8") as out:
             out.write("TPOT_VERSION=7.7.7\n")
         script = f'myREPO="{root}"\nfuRELEASE'
-        self.assertEqual(self.bash(script).stdout.strip(), builder_env)
-        self.assertEqual(self.bash(script, TPOT_VERSION="8.8.8").stdout.strip(), "8.8.8")
+        self.assertEqual(self.bash(script, TPOT_BUILDER_VERSION_FILE="").stdout.strip(), builder_env)
+        self.assertEqual(self.bash(script, TPOT_VERSION="8.8.8", TPOT_BUILDER_VERSION_FILE="").stdout.strip(), "8.8.8")
         with open(os.path.join(root, "version"), "w", encoding="utf-8") as out:
             out.write("6.6.6\n")
-        self.assertEqual(self.bash(script, TPOT_VERSION="8.8.8").stdout.strip(), "6.6.6")
-        self.assertEqual(self.bash(script, myUI_VERSION="1.2.3").stdout.strip(), "6.6.6")
+        self.assertEqual(self.bash(script, TPOT_VERSION="8.8.8", TPOT_BUILDER_VERSION_FILE="").stdout.strip(), "6.6.6")
+        self.assertEqual(self.bash(script, myUI_VERSION="1.2.3", TPOT_BUILDER_VERSION_FILE="").stdout.strip(), "6.6.6")
         # -t is the version of one run, over all of them
         self.assertEqual(self.bash(f'myREPO="{root}" myTAG=5.5.5\nfuCONFIG; fuSETTINGS; echo "$myVER"').stdout.strip(),
                          "5.5.5")
@@ -900,6 +909,23 @@ class PushTest(BuilderHarness):
 
     def logins(self):
         return [line.split(" | ")[0] for line in self.calls() if line.startswith("docker login")]
+
+    def test_a_push_of_a_month_release_is_refused(self):
+        month = self.version_file("26.12")
+        for args in (["-p"], ["--push-hub"], ["--push-ghcr"],
+                     ["-a", "amd64", "-p", "-t", "26.12-amd64"]):
+            with self.subTest(args=args):
+                self.calls_reset()
+                rc, out = self.builder(*args, "-y", TPOT_BUILDER_VERSION_FILE=month)
+                self.assertEqual(rc, 2, out)
+                self.assertIn("built locally only", out)
+                self.assertEqual(self.builds(), [])
+
+    def test_a_local_build_of_a_month_release_runs(self):
+        rc, out = self.builder("-y", "-i", "tpotinit", TPOT_BUILDER_VERSION_FILE=self.version_file("26.12"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.builds(), ["tpotinit"])
+        self.assertTrue(any("TPOT_VERSION=26.12 " in line for line in self.calls() if " build " in line), self.calls())
 
     def test_push_needs_login_noninteractive(self):
         rc, out = self.builder("-p", "-l", "off", STUB_LOGIN_RC="1")
@@ -2092,6 +2118,15 @@ class MenuTest(BuilderHarness):
 
     # main menu: 1 build, 2 builder setup, 3 settings, 4 quit
     QUIT = "4\n"
+
+    def test_menu_does_not_offer_a_push_of_a_month_release(self):
+        answers = "1\n1\n1\n" + "n\n2\nn\nn\n" + "2\n" + self.QUIT
+        rc, out = at_terminal([], self.terminal_env(TPOT_BUILDER_VERSION_FILE=self.version_file("26.12")),
+                              answers=answers)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Push the images", out)
+        self.assertIn("built locally only", out)
+        self.assertEqual(self.builds(), [])
 
     def test_menu_plain_cancel(self):
         # the summary of the menu, then Back: nothing is built, quit ends with 0
