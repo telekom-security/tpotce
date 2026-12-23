@@ -1471,7 +1471,7 @@ clone_tpot() {
   # an existing one is the requested one.
   [ -d "${HOME}/tpotce/.git" ] && return 0
   git clone -q "${myTPOT_REPO_URL}" "${HOME}/tpotce" \
-    && { [ "${myTPOT_BRANCH}" = "master" ] || git -C "${HOME}/tpotce" checkout -q "${myTPOT_BRANCH}"; }
+    && git -C "${HOME}/tpotce" -c advice.detachedHead=false checkout -q "${myTPOT_BRANCH}"
 }
 
 sudo_password_required() {

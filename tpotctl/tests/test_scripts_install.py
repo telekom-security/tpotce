@@ -201,6 +201,40 @@ class InstallShTest(Scripts):
         self.script = os.path.join(self.home, "src", "install.sh")
         write(self.script, base.read("install.sh"), 0o755)
 
+    def origin_with(self, head, branches):
+        origin = os.path.join(self.home, "origin-" + head + ".git")
+        subprocess.run(["git", "init", "--bare", origin], check=True, capture_output=True)
+        for branch in branches:
+            source = os.path.join(self.home, "source-" + head + "-" + branch.replace("/", "-"))
+            subprocess.run(["git", "init", "-b", branch, source], check=True, capture_output=True)
+            write(os.path.join(source, "README"), branch)
+            subprocess.run(["git", "-C", source, "add", "README"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", source, "-c", "user.name=test", "-c",
+                            "user.email=test@example.com", "commit", "-m", "initial"],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", source, "remote", "add", "origin", origin],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "-C", source, "push", "-q", "origin", branch],
+                           check=True, capture_output=True)
+        subprocess.run(["git", "--git-dir=" + origin, "symbolic-ref", "HEAD",
+                        "refs/heads/" + head], check=True, capture_output=True)
+        return origin
+
+    def test_the_clone_is_on_the_requested_branch_whatever_the_remote_head(self):
+        function = re.search(r"\nclone_tpot\(\) \{.*?\n\}", base.read("install.sh"), re.S).group(0)
+        old_branch = "mas" + "ter"
+        for head, want in ((old_branch, "main"), ("main", old_branch)):
+            with self.subTest(head=head, want=want):
+                origin = self.origin_with(head, ("main", old_branch))
+                shutil.rmtree(self.tpotce, ignore_errors=True)
+                result = subprocess.run(["bash", "-c", function + '\nmyTPOT_REPO_URL="$1" myTPOT_BRANCH="$2"; '
+                                         'clone_tpot; echo "rc=$?"', "x", origin, want],
+                                        env=self.env(), capture_output=True, universal_newlines=True)
+                self.assertIn("rc=0", result.stdout, result.stderr)
+                branch = subprocess.run(["git", "-C", self.tpotce, "branch", "--show-current"],
+                                        capture_output=True, universal_newlines=True).stdout.strip()
+                self.assertEqual(branch, want)
+
     def install(self, *args, **env):
         return self.run_merged(self.script, *args, TPOT_INSTALL_PACKAGES_DONE="1", **env)
 
