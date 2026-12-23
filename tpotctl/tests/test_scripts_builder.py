@@ -115,20 +115,20 @@ def at_terminal(args, env, answers="", timeout=90, cwd=None, script=None):
     typed ahead; rc, output. It ends with the script; the timeout only counts for one that hangs (a machine
     busy with other suites made 30 s too tight for the menu walks)."""
     script = script or BUILDER
-    master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 120, 0, 0))
-    proc = subprocess.Popen(["bash", script] + list(args), env=env, stdin=slave, stdout=slave, stderr=slave,
+    pty_fd, tty_fd = pty.openpty()
+    fcntl.ioctl(tty_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 120, 0, 0))
+    proc = subprocess.Popen(["bash", script] + list(args), env=env, stdin=tty_fd, stdout=tty_fd, stderr=tty_fd,
                             close_fds=True, cwd=cwd)
-    os.close(slave)
+    os.close(tty_fd)
     if answers:
-        os.write(master, answers.encode())
+        os.write(pty_fd, answers.encode())
     out = b""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        ready, _w, _x = select.select([master], [], [], 0.1)
+        ready, _w, _x = select.select([pty_fd], [], [], 0.1)
         if ready:
             try:
-                data = os.read(master, 65536)
+                data = os.read(pty_fd, 65536)
             except OSError:
                 break
             if not data:
@@ -139,7 +139,7 @@ def at_terminal(args, env, answers="", timeout=90, cwd=None, script=None):
     if proc.poll() is None:
         proc.kill()
     proc.wait(timeout=5)
-    os.close(master)
+    os.close(pty_fd)
     return proc.returncode, out.decode("utf-8", "replace").replace("\r\n", "\n")
 
 
@@ -2113,19 +2113,19 @@ class SettingsTest(BuilderHarness):
                     os.remove(local)
                 if case == "environment":
                     env.update(defaults)
-                master, slave = pty.openpty()
-                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 120, 0, 0))
-                proc = subprocess.Popen(["bash", builder], env=env, stdin=slave, stdout=slave, stderr=slave,
+                pty_fd, tty_fd = pty.openpty()
+                fcntl.ioctl(tty_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 120, 0, 0))
+                proc = subprocess.Popen(["bash", builder], env=env, stdin=tty_fd, stdout=tty_fd, stderr=tty_fd,
                                         close_fds=True)
-                os.close(slave)
-                os.write(master, ("3\n" + "1\n" * 5 + MenuTest.QUIT).encode())
+                os.close(tty_fd)
+                os.write(pty_fd, ("3\n" + "1\n" * 5 + MenuTest.QUIT).encode())
                 out = b""
                 deadline = time.time() + 30
                 while time.time() < deadline:
-                    ready, _w, _x = select.select([master], [], [], 0.1)
+                    ready, _w, _x = select.select([pty_fd], [], [], 0.1)
                     if ready:
                         try:
-                            data = os.read(master, 65536)
+                            data = os.read(pty_fd, 65536)
                         except OSError:
                             break
                         if not data:
@@ -2134,7 +2134,7 @@ class SettingsTest(BuilderHarness):
                     elif proc.poll() is not None:
                         break
                 proc.wait(timeout=5)
-                os.close(master)
+                os.close(pty_fd)
                 text = out.decode("utf-8", "replace").replace("\r\n", "\n")
                 self.assertEqual(proc.returncode, 0, text)
                 headers = re.findall(r"### ([^#\n]*\(TPOT_\w+\)[^\n]*)$", text, re.M)

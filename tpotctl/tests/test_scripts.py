@@ -638,13 +638,13 @@ class RestoreScriptHarness(Harness):
             return subprocess.run(["bash", "-c", text], cwd=REPO, capture_output=True, universal_newlines=True,
                                   env=self.environment(), stdin=subprocess.DEVNULL, timeout=60)
         import pty
-        primary, secondary = pty.openpty()
+        pty_fd, tty_fd = pty.openpty()
         try:
             return subprocess.run(["bash", "-c", text], cwd=REPO, capture_output=True, universal_newlines=True,
-                                  env=self.environment(), stdin=secondary, timeout=60)
+                                  env=self.environment(), stdin=tty_fd, timeout=60)
         finally:
-            os.close(primary)
-            os.close(secondary)
+            os.close(pty_fd)
+            os.close(tty_fd)
 
     def puts(self):
         try:

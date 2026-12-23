@@ -1664,8 +1664,8 @@ def interrupted(case, script, *args, **env):
     import struct
     import termios
     started = os.path.join(case.home, "pull-started")
-    master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 49, 120, 0, 0))
+    pty_fd, tty_fd = pty.openpty()
+    fcntl.ioctl(tty_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 49, 120, 0, 0))
 
     def terminal():
         # Ctrl+C as for a person: not ignored, even when the tests run as `... &` (SIG_IGN inherited)
@@ -1673,19 +1673,19 @@ def interrupted(case, script, *args, **env):
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-    proc = subprocess.Popen(["bash", script] + list(args), stdin=slave, stdout=slave, stderr=slave,
+    proc = subprocess.Popen(["bash", script] + list(args), stdin=tty_fd, stdout=tty_fd, stderr=tty_fd,
                             preexec_fn=terminal, env=case.env(**env), cwd=case.home)
-    os.close(slave)
+    os.close(tty_fd)
     out, typed = b"", False
     deadline = time.monotonic() + 60
     try:
         while time.monotonic() < deadline:
             if not typed and os.path.exists(started):
-                os.write(master, b"\x03")
+                os.write(pty_fd, b"\x03")
                 typed = True
-            if select.select([master], [], [], 0.1)[0]:
+            if select.select([pty_fd], [], [], 0.1)[0]:
                 try:
-                    data = os.read(master, 65536)
+                    data = os.read(pty_fd, 65536)
                 except OSError:                     # Linux: EIO once the terminal is closed
                     break
                 if not data:
@@ -1701,7 +1701,7 @@ def interrupted(case, script, *args, **env):
         except (ProcessLookupError, PermissionError):
             pass
         proc.wait(timeout=10)
-        os.close(master)
+        os.close(pty_fd)
     return out.decode("utf-8", "replace").replace("\r\n", "\n") + f"\nrc={code}\n"
 
 

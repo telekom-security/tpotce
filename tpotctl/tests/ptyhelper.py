@@ -26,27 +26,27 @@ def run(argv, env, cwd=None, size=None, onlcr=True, stdout_tty=True, answers=(),
     command that is gone leaves what it wrote last in the pty: it is read on, until the pty is quiet or
     closed; a child of the command may keep it open and write on, so this reading ends at the deadline
     (+2 s) at the latest."""
-    master, slave = pty.openpty()
+    pty_fd, tty_fd = pty.openpty()
     if size:
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", size[1], size[0], 0, 0))
+        fcntl.ioctl(tty_fd, termios.TIOCSWINSZ, struct.pack("HHHH", size[1], size[0], 0, 0))
     if not onlcr:
-        attrs = termios.tcgetattr(slave)
+        attrs = termios.tcgetattr(tty_fd)
         attrs[1] &= ~termios.ONLCR
-        termios.tcsetattr(slave, termios.TCSANOW, attrs)
-    proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=slave, stdout=slave if stdout_tty else subprocess.PIPE,
-                            stderr=slave, close_fds=True)
-    os.close(slave)
+        termios.tcsetattr(tty_fd, termios.TCSANOW, attrs)
+    proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=tty_fd, stdout=tty_fd if stdout_tty else subprocess.PIPE,
+                            stderr=tty_fd, close_fds=True)
+    os.close(tty_fd)
     out, seen, waiting = b"", 0, list(answers)
     started = time.time()
     deadline = started + timeout
 
     def chunk(wait):
         """What the pty has within wait seconds: bytes, b"" for nothing yet, None at its end (EOF, EIO)."""
-        ready, _w, _x = select.select([master], [], [], wait)
+        ready, _w, _x = select.select([pty_fd], [], [], wait)
         if not ready:
             return b""
         try:
-            data = os.read(master, 65536)
+            data = os.read(pty_fd, 65536)
         except OSError:                             # Linux: EIO once the command is gone
             return None
         return data or None
@@ -54,12 +54,12 @@ def run(argv, env, cwd=None, size=None, onlcr=True, stdout_tty=True, answers=(),
     try:
         while time.time() < deadline:
             if keys and time.time() >= started + keys_after:
-                os.write(master, keys)
+                os.write(pty_fd, keys)
                 keys = None
             if waiting and waiting[0][0].encode() in out[seen:]:
                 text, typed = waiting.pop(0)
                 seen = out.index(text.encode(), seen) + len(text.encode())
-                os.write(master, typed)
+                os.write(pty_fd, typed)
             data = chunk(0.1)
             if data is None:
                 break
@@ -86,4 +86,4 @@ def run(argv, env, cwd=None, size=None, onlcr=True, stdout_tty=True, answers=(),
             proc.wait(timeout=10)
         if proc.stdout:
             proc.stdout.close()
-        os.close(master)
+        os.close(pty_fd)

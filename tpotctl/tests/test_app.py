@@ -3569,27 +3569,27 @@ class RunnerPtyTest(unittest.TestCase):
             script, log = os.path.join(tmp, "menu.py"), os.path.join(tmp, "log")
             with open(script, "w", encoding="utf-8") as out:
                 out.write(RUNNER_APP)
-            master, slave = pty.openpty()
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            pty_fd, tty_fd = pty.openpty()
+            fcntl.ioctl(tty_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 
             def terminal():                         # the pty is the controlling terminal: \x03 is SIGINT
                 os.setsid()
                 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
             env = dict(os.environ, TERM="xterm-256color", TPOT_SPLASH="off")
-            proc = subprocess.Popen([sys.executable, script, repo, log], stdin=slave, stdout=slave, stderr=slave,
+            proc = subprocess.Popen([sys.executable, script, repo, log], stdin=tty_fd, stdout=tty_fd, stderr=tty_fd,
                                     env=env, preexec_fn=terminal, close_fds=True)
-            os.close(slave)
+            os.close(tty_fd)
             out, steps = b"", list(steps)
             deadline = time.time() + 20
             try:
                 while time.time() < deadline:
                     if steps and steps[0][0] in out:
                         time.sleep(0.2)
-                        os.write(master, steps.pop(0)[1])
-                    ready, _w, _x = select.select([master], [], [], 0.1)
+                        os.write(pty_fd, steps.pop(0)[1])
+                    ready, _w, _x = select.select([pty_fd], [], [], 0.1)
                     if ready:
                         try:
-                            data = os.read(master, 65536)
+                            data = os.read(pty_fd, 65536)
                         except OSError:
                             break
                         if not data:
@@ -3601,7 +3601,7 @@ class RunnerPtyTest(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait(timeout=5)
-                os.close(master)
+                os.close(pty_fd)
             with open(log, encoding="utf-8") as handle:
                 lines = handle.read().splitlines()
         self.assertEqual(steps, [], out.decode("utf-8", "replace")[-2000:])

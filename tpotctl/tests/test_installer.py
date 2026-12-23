@@ -915,8 +915,8 @@ else:
             marker = os.path.join(home, "pull-pids")
             env = dict(env, WAIT_FOR_INTERRUPT=marker, TPOT_MARKS="0", COLUMNS="80")
             script = "trap 'exit 130' INT TERM HUP\n" + script.replace("myMARKS=y", "myMARKS=")
-            master, slave = pty.openpty()
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            pty_fd, tty_fd = pty.openpty()
+            fcntl.ioctl(tty_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 
             def terminal():
                 # Ctrl+C as for a person: not ignored, even when the tests run as `... &` (SIG_IGN inherited)
@@ -924,16 +924,16 @@ else:
                 os.setsid()
                 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-            proc = subprocess.Popen(["bash", "-c", script], stdin=slave, stdout=slave, stderr=slave,
+            proc = subprocess.Popen(["bash", "-c", script], stdin=tty_fd, stdout=tty_fd, stderr=tty_fd,
                                     preexec_fn=terminal, env=env)
             output, interrupted = b"", False
             deadline = time.monotonic() + 10
             try:
                 while time.monotonic() < deadline:
-                    if select.select([master], [], [], 0.1)[0]:
-                        output += os.read(master, 8192)
+                    if select.select([pty_fd], [], [], 0.1)[0]:
+                        output += os.read(pty_fd, 8192)
                     if not interrupted and b"for interrupt" in output:
-                        os.write(master, b"\x03")
+                        os.write(pty_fd, b"\x03")
                         interrupted = True
                     if proc.poll() is not None:
                         break
@@ -949,8 +949,8 @@ else:
                 except ProcessLookupError:
                     pass
                 proc.wait(timeout=5)
-                os.close(slave)
-                os.close(master)
+                os.close(tty_fd)
+                os.close(pty_fd)
 
     def test_final_sudo_phase_preserves_progress_and_names_the_failure(self):
         progress = installer.Progress()

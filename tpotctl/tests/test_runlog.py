@@ -263,20 +263,20 @@ class ImagePullTest(unittest.TestCase):
         import select
         import struct
         import termios
-        master, slave = pty.openpty()
+        pty_fd, tty_fd = pty.openpty()
         try:
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            fcntl.ioctl(tty_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
             raw = '@@tpot image-plan {"first":"example/a:tag"}\nfirst Pulling\nfirst Pulled\n'
             with tempfile.TemporaryDirectory() as folder:
                 path = os.path.join(folder, "pull.log")
                 with subprocess.Popen([sys.executable, "-m", "tpotctl.runlog", "pull-output", path],
-                                      stdin=subprocess.PIPE, stdout=slave, stderr=subprocess.PIPE,
+                                      stdin=subprocess.PIPE, stdout=tty_fd, stderr=subprocess.PIPE,
                                       env=dict(os.environ, COLUMNS="80")) as child:
                     _out, error = child.communicate(raw.encode(), timeout=10)
                     self.assertEqual(child.returncode, 0, error)
                 output = b""
-                while select.select([master], [], [], 0.1)[0]:
-                    chunk = os.read(master, 8192)
+                while select.select([pty_fd], [], [], 0.1)[0]:
+                    chunk = os.read(pty_fd, 8192)
                     if not chunk:
                         break
                     output += chunk
@@ -286,9 +286,9 @@ class ImagePullTest(unittest.TestCase):
                 with open(path) as handle:
                     self.assertEqual(handle.read(), raw)
         finally:
-            if slave != -1:
-                os.close(slave)
-            os.close(master)
+            if tty_fd != -1:
+                os.close(tty_fd)
+            os.close(pty_fd)
 
     @unittest.skipIf(os.name == "nt", "a terminal is Unix-only")
     def test_ctrl_c_ends_the_status_line_without_a_traceback(self):
@@ -301,13 +301,13 @@ class ImagePullTest(unittest.TestCase):
         import struct
         import termios
         import time
-        master, slave = pty.openpty()
+        pty_fd, tty_fd = pty.openpty()
         try:
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            fcntl.ioctl(tty_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
             with tempfile.TemporaryDirectory() as folder:
                 path = os.path.join(folder, "pull.log")
                 with subprocess.Popen([sys.executable, "-m", "tpotctl.runlog", "pull-output", path],
-                                      stdin=subprocess.PIPE, stdout=slave, stderr=subprocess.PIPE,
+                                      stdin=subprocess.PIPE, stdout=tty_fd, stderr=subprocess.PIPE,
                                       env=dict(os.environ, COLUMNS="80"),
                                       # not ignored, even when the tests run as `... &` (SIG_IGN inherited)
                                       preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)) as child:
@@ -315,23 +315,23 @@ class ImagePullTest(unittest.TestCase):
                     child.stdin.flush()
                     output, deadline = b"", time.monotonic() + 10
                     while b"Pulling" not in output and time.monotonic() < deadline:
-                        if select.select([master], [], [], 0.1)[0]:
-                            output += os.read(master, 8192)
+                        if select.select([pty_fd], [], [], 0.1)[0]:
+                            output += os.read(pty_fd, 8192)
                     child.send_signal(signal.SIGINT)
                     self.assertEqual(child.wait(timeout=10), 130, output)
                     error = child.stderr.read()
                     child.stdin.close()
-                while select.select([master], [], [], 0.2)[0]:
-                    chunk = os.read(master, 8192)
+                while select.select([pty_fd], [], [], 0.2)[0]:
+                    chunk = os.read(pty_fd, 8192)
                     if not chunk:
                         break
                     output += chunk
                 self.assertNotIn(b"Traceback", error)
                 self.assertTrue(output.endswith(b"\n"), output)
         finally:
-            if slave != -1:
-                os.close(slave)
-            os.close(master)
+            if tty_fd != -1:
+                os.close(tty_fd)
+            os.close(pty_fd)
 
     def test_unwritable_log_stops_the_renderer_explicitly(self):
         with tempfile.TemporaryDirectory() as folder:
