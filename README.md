@@ -16,7 +16,7 @@ env bash -c '
   installer=$(mktemp) || exit
   cleanup() { result=$?; rm -f -- "$installer" || result=1; exit "$result"; }
   trap cleanup EXIT
-  curl -fsSL https://github.com/telekom-security/tpotce/raw/master/install.sh -o "$installer" &&
+  curl -fsSL https://github.com/telekom-security/tpotce/raw/main/install.sh -o "$installer" &&
     bash "$installer" "$@"
 ' --
 ```
@@ -55,6 +55,7 @@ env bash -c '
   - [Choose your distro](#choose-your-distro)
   - [Raspberry Pi 4 (8GB) Support](#raspberry-pi-4-8gb-support)
   - [Moving to a Supported Debian Host](#moving-to-a-supported-debian-host)
+  - [Coming From T-Pot 24.04](#coming-from-t-pot-24-04)
   - [T-Pot ISO (preview)](#t-pot-iso-preview)
   - [Get and install T-Pot](#get-and-install-t-pot)
   - [Unattended Installation](#unattended-installation)
@@ -94,14 +95,12 @@ env bash -c '
   - [General Updates](#general-updates)
   - [Automatic Updates (Debian)](#automatic-updates-debian)
   - [Update Script](#update-script)
-  - [Updating From an Older Release](#updating-from-an-older-release)
   - [Restore Script](#restore-script)
   - [Build the Images Yourself](#build-the-images-yourself)
   - [Daily Reboot](#daily-reboot)
   - [Known Issues](#known-issues)
     - [Docker Images Fail to Download](#docker-images-fail-to-download)
     - [T-Pot Networking Fails](#t-pot-networking-fails)
-    - [Update Script Loops](#update-script-loops)
   - [Start T-Pot](#start-t-pot)
   - [Stop T-Pot](#stop-t-pot)
   - [T-Pot Data Folder](#t-pot-data-folder)
@@ -192,7 +191,7 @@ Alongside the following tools:
 
 The source code and configuration files are fully stored in the T-Pot GitHub repository. The docker images are built and preconfigured for the T-Pot environment. 
 
-The individual Dockerfiles and configurations are located in the [docker folder](https://github.com/telekom-security/tpotce/tree/master/docker).
+The individual Dockerfiles and configurations are located in the [docker folder](https://github.com/telekom-security/tpotce/tree/main/docker).
 <br><br>
 
 ## Services
@@ -506,7 +505,7 @@ Starting with T-Pot 24.04.2, the only supported hosts are:
 - **Debian GNU/Linux 13**, on x86-64 or arm64, for T-Pot editions.
 - **Raspberry Pi OS Lite (64-bit, Debian 13 / Trixie)** for the built-in T-Pot Mobile edition only.
 
-Other operating systems are unsupported from 24.04.2; the installer and updater reject them. An existing T-Pot 24.04.1 installation on Debian can be updated normally. A host on Debian 12 (Bookworm, Raspberry Pi OS Bookworm included) needs Debian 13: install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile) on a new host and install T-Pot there anew, see [Moving to a Supported Debian Host](#moving-to-a-supported-debian-host). The same holds for an existing installation on another operating system; no data is carried over. Every supported host needs a **64-bit** userland (x86-64 or arm64); a 64-bit kernel does not make a 32-bit Raspberry Pi OS supported. A [T-Pot ISO](#t-pot-iso-preview) based on Debian's netinst is available as a preview to build from source, not as a released download.
+Other operating systems are unsupported from 24.04.2; the installer and updater reject them. Before moving an installation of T-Pot 24.04 to this release, see [Coming From T-Pot 24.04](#coming-from-t-pot-24-04). A host on Debian 12 (Bookworm, Raspberry Pi OS Bookworm included) needs Debian 13: install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile) on a new host and install T-Pot there anew, see [Moving to a Supported Debian Host](#moving-to-a-supported-debian-host). The same holds for an existing installation on another operating system; no data is carried over. Every supported host needs a **64-bit** userland (x86-64 or arm64); a 64-bit kernel does not make a 32-bit Raspberry Pi OS supported. A [T-Pot ISO](#t-pot-iso-preview) based on Debian's netinst is available as a preview to build from source, not as a released download.
 
 **Steps to Follow:**
 
@@ -536,8 +535,9 @@ The Mobile edition includes Honeytrap, so the Pi kernel must provide its NFQUEUE
 
 ## Moving to a Supported Debian Host
 
-Updates from T-Pot 24.04.1 continue normally on Debian. An existing T-Pot installation on a
-non-Debian host is not updated in place by 24.04.2: install Debian 13 (Raspberry Pi OS Lite
+See [Coming From T-Pot 24.04](#coming-from-t-pot-24-04) before updating an existing T-Pot 24.04
+installation. An existing T-Pot installation on a non-Debian host is not updated in place by
+24.04.2: install Debian 13 (Raspberry Pi OS Lite
 64-bit / Trixie for T-Pot Mobile) on a new host and install T-Pot there anew; no data is carried
 over. A sensor on another system: add a new sensor on Debian with `tpot sensors add`.
 
@@ -545,7 +545,7 @@ over. A sensor on another system: add a new sensor on Debian with `tpot sensors 
 
 Do not run `update.sh` on a host 24.04.2 does not support. The updater of the installed release runs
 first: it stops T-Pot, writes its backup and pulls 24.04.2 before any new code runs, and only then
-does 24.04.2 refuse the host. On its way, the updater of 24.04.1 (the tag and the later master
+does 24.04.2 refuse the host. On its way, the updater of 24.04.1 (the tag and the later release-branch
 checkouts) stops **all** containers of the host and removes the stopped containers, dangling images
 and unused volumes (`docker container prune`, `image prune`, `volume prune`; with Docker 23 and
 later only anonymous volumes), those of other projects too. This cannot be undone. The tagged images
@@ -553,7 +553,7 @@ of 24.04.1 stay.
 
 After the refusal, `update.sh` puts the checkout, `.env` and `docker-compose.yml` back to the release
 before: with the `rollback.txt` of its backup archive (`restore.sh -c`), or, for the tgz backup the
-24.04.1 tag and early master checkouts write, with the commit before their `git pull` in the reflog
+24.04.1 tag and early release-branch checkouts write, with the commit before their `git pull` in the reflog
 of `~/tpotce`. It then starts T-Pot again where `tpot.service` is enabled or `-s` was given, and
 still exits with 1. Where it cannot name the release before for certain (an emptied reflog, a
 checkout of another branch, another version in the backup), it changes nothing more: T-Pot stays
@@ -566,6 +566,14 @@ Running `update.sh` again repeats the stop, the backup, the refusal and the way 
 updaters write a full tgz of `~/tpotce`, including `data/`, into your home directory every time:
 watch the free space and remove the extra tgz files.
 
+### Coming From T-Pot 24.04
+
+T-Pot 24.04 is not updated to this release. `update.sh` refuses the upgrade and restores the
+checkout and configuration to the earlier release; see [When `update.sh` refuses the host](#when-updatesh-refuses-the-host).
+For a fresh installation, follow [Get and install T-Pot](#get-and-install-t-pot).
+An installation of T-Pot 24.04.1 continues to receive updates from its release branch until
+27.03 is released.
+
 <br>
 
 ## T-Pot ISO (preview)
@@ -576,13 +584,13 @@ The T-Pot ISO is a **preview you build from source**; there is no released ISO d
 git clone https://github.com/telekom-security/tpotce
 cd tpotce
 installer/iso/build.sh                       # the menu: build an ISO, write one to a USB stick
-installer/iso/build.sh -a amd64 -b master    # the same without the menu (-a arm64, -h lists all options)
+installer/iso/build.sh -a amd64 -b main      # the same without the menu (-a arm64, -h lists all options)
 ```
 
 - **Build host:** Linux with `xorriso`, `python3` with `pip`, `git`, `gpg` and `curl`, or Docker (`-D`, the default outside Linux; macOS needs `bash` 4 or newer, e.g. `brew install bash`). The menu (and its [gum](https://github.com/charmbracelet/gum) look) needs a terminal; every choice it makes is also shown as the command line that does the same. Each ISO is written to `installer/iso/out/` with its `.sha256`, `.sha512` and a `.buildinfo` (source and its commit, Debian netinst and its checksum, gum, the Python and the glibc of the wheels, build tool versions).
 - **Netinst cache:** downloads stay in `installer/iso/out/cache` (`TPOT_ISO_CACHE`). Every build asks Debian for its signed `SHA512SUMS`: a new point release replaces the cached netinst, a damaged one is downloaded again, a cut-off download is resumed. The Python of the netinst's Debian release is asked once from Debian's archive (`api.ftp-master.debian.org`) and kept there too.
 - **Trust:** the netinst is downloaded from `cdimage.debian.org` (or taken from disk with `-i`) and checked against Debian's `SHA512SUMS` and its signature by the [Debian CD signing key](https://www.debian.org/CD/verify) (pinned fingerprint). Debian's kernels, initrds and signed boot loaders stay untouched and its boot records are replayed, preserving Debian's BIOS, UEFI and Secure Boot chain. Like Debian's arm64 netinst, the arm64 ISO boots via UEFI only. A self-built ISO has checksums and build provenance; only the `SHA256SUMS` / `SHA512SUMS` of a release can carry a T-Pot GPG signature.
-- **Source:** `-b` and `-r` select the branch and the repository the ISO installs T-Pot from (default: the branch and origin of your checkout, otherwise `master` of this repository). The ISO carries that T-Pot: for the branch and origin of your checkout its last commit (uncommitted changes are not in it, the build warns), otherwise the branch as that repository has it, so it must be pushed there. In the menu, *Source* lists the branches of the repository (`master`, the release, and `dev` first); with gum, type to filter the list. It also takes another repository, e.g. your fork, with its branches. A tag or a commit works too, with a warning: such a T-Pot is not on a branch and `update.sh` cannot update it until it is moved to one (`./update.sh -y -b master`).
+- **Source:** `-b` and `-r` select the branch and the repository the ISO installs T-Pot from (default: the branch and origin of your checkout, otherwise `main` of this repository). The ISO carries that T-Pot: for the branch and origin of your checkout its last commit (uncommitted changes are not in it, the build warns), otherwise the branch as that repository has it, so it must be pushed there. In the menu, *Source* lists the branches of the repository (`main` first, then `dev-*` in descending order); with gum, type to filter the list. The newest `dev-*` is labelled as the next release. It also takes another repository, e.g. your fork, with its branches. A tag or a commit works too, with a warning: such a T-Pot is not on a branch and `update.sh` cannot update it until it is moved to one (`./update.sh -y -b main`).
 - **Changing the source at first start:** when the installer replaces the prepared ISO checkout, it keeps the previous checkout, including local and ignored files, as `~/tpotce.iso-<PID>` and prints that path. A failed clone puts the previous checkout back. Remove the saved copy only after checking that it holds nothing you still need.
 - **Offline start:** the ISO carries what the T-Pot installer needs before its first question: T-Pot itself (one commit of its git repository, `update.sh` updates it like a clone), [gum](https://github.com/charmbracelet/gum) for its look and the Python wheels of the T-Pot Manager for the Python and the glibc of the ISO's Debian (3.13 and 2.41 on Debian 13, read from the netinst and Debian's archive at build time), each for the architecture of the ISO; git, Ansible and the other packages of the installer come with the base system from the Debian installer. At the end of the Debian installation T-Pot is put into `~/tpotce` of the user you created, gum and the T-Pot Manager are set up (log: `/var/log/tpot-iso.log`), so the installer starts with its assistant right away. This makes the ISO about 85 MB larger than Debian's netinst; Docker and the T-Pot images still come from the network.
 
@@ -596,7 +604,7 @@ installer/iso/build.sh -a amd64 -d /dev/sdb                # build and write in 
 
 Only USB and removable drives are offered, each with its vendor, model, size, bus and volume names; the disk of the running system, of your home folder and of the ISOs never is. The ISO is checked against its `.sha256` first, written with `dd` (`sudo` only where your user may not write to the stick), read back and compared, then the stick is ejected. On Windows, write the ISO with [Rufus](https://rufus.ie) (DD image mode) or [balenaEtcher](https://etcher.balena.io).
 
-**Release ISOs (maintainers):** `installer/iso/build.sh -R [-s <gpg-key>] [-U <tag>]` (or *Build the ISOs of a release* in the menu) builds `tpot-<version>-debian-<x.y.z>-<arch>.iso` for amd64 and arm64 into `installer/iso/out/release-<version>/`, each with `.sha256`, `.sha512` and `.buildinfo`, plus `SHA256SUMS` and `SHA512SUMS`. The checkout must be clean and its branch (usually `master`) pushed; release ISOs install that branch, because the T-Pot updater needs a branch, not a tag. `-s` signs both SUMS files (`.asc`, detached and armored) and verifies the signatures; `-U` uploads all files to the existing GitHub release of that tag with `gh release upload --clobber`. To verify a download:
+**Release ISOs (maintainers):** `installer/iso/build.sh -R [-s <gpg-key>] [-U <tag>]` (or *Build the ISOs of a release* in the menu) builds `tpot-<version>-debian-<x.y.z>-<arch>.iso` for amd64 and arm64 into `installer/iso/out/release-<version>/`, each with `.sha256`, `.sha512` and `.buildinfo`, plus `SHA256SUMS` and `SHA512SUMS`. The checkout must be clean and its branch (usually `main`) pushed; release ISOs install that branch, because the T-Pot updater needs a branch, not a tag. `-s` signs both SUMS files (`.asc`, detached and armored) and verifies the signatures; `-U` uploads all files to the existing GitHub release of that tag with `gh release upload --clobber`. To verify a download:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS        # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
@@ -737,7 +745,7 @@ changes run only on request; the Sensors table does not poll SSH for sudo access
 <br><br>
 
 ## Testing a Branch
-By default T-Pot installs from `master`. To test changes to the installer itself, the installer, the Ansible playbook and the T-Pot repository can be taken from any branch, tag or commit - and from a fork:
+By default T-Pot installs from `main`. To test changes to the installer itself, the installer, the Ansible playbook and the T-Pot repository can be taken from any branch, tag or commit - and from a fork:
 ```
 # from a local clone, the checked out branch is used automatically
 git clone -b my-feature https://github.com/telekom-security/tpotce ~/tpotce
@@ -763,7 +771,7 @@ bash /usr/local/share/tpot-iso/start.sh -b my-feature -r https://github.com/some
 | `-b` | `TPOT_BRANCH` | Branch, tag or commit to install from |
 | `-r` | `TPOT_REPO_URL` | Repository to install from, https URL |
 
-The installer takes the first of these it finds: the options, the environment variables, the branch and `origin` of the local clone it runs from, and finally `master` of `https://github.com/telekom-security/tpotce`. It prints what it settled on before it changes anything. Two things to keep in mind:
+The installer takes the first of these it finds: the options, the environment variables, the branch and `origin` of the local clone it runs from, and finally `main` of `https://github.com/telekom-security/tpotce`. It prints what it settled on before it changes anything. Two things to keep in mind:
 * With the one-liner the branch appears twice, in the URL you download `install.sh` from and in `TPOT_BRANCH` - they have to match, the script cannot tell where it was downloaded from.
 * An existing `~/tpotce` is always used as it is, so the installer stops if it is on a different repository or branch than the one requested. Remove it (`sudo rm -rf ~/tpotce`) and run the installer again.
 
@@ -776,12 +784,12 @@ The installer takes the first of these it finds: the options, the environment va
 ~/tpotce/update.sh -y -b my-feature -r https://github.com/someuser/tpotce
 
 # back to the released version
-~/tpotce/update.sh -y -b master
+~/tpotce/update.sh -y -b main
 ```
 The branch is checked out for good, so every following `update.sh -y` keeps updating from it. Here `-b` names a branch, not a tag or commit, and there are more differences to the installer:
 * Without `-b` and `-r` nothing changes, the branch and `origin` of `~/tpotce` are kept - a plain `update.sh -y` behaves as it always has.
-* Before it stops T-Pot, `update.sh` asks the repository for that branch. A branch that is gone (e.g. a merged and deleted test branch), a repository out of reach or a checkout that follows no branch (a tag or a commit) stop the update with nothing changed; `update.sh -y -b master` moves such an installation back to the release.
-* As long as `~/tpotce` follows another branch than `master` of `https://github.com/telekom-security/tpotce`, every update says so, in its output and in its summary, together with the way back.
+* Before it stops T-Pot, `update.sh` asks the repository for that branch. A branch that is gone (e.g. a merged and deleted test branch), a repository out of reach or a checkout that follows no branch (a tag or a commit) stop the update with nothing changed; `update.sh -y -b main` moves such an installation back to the release.
+* As long as `~/tpotce` follows another branch than `main` of `https://github.com/telekom-security/tpotce`, every update says so, in its output and in its summary, together with the way back.
 * If a branch has moved the version tag on, `update.sh` only warns about it as long as `-b` or `-r` is given. On such an installation keep passing the option, a plain `update.sh -y` refuses to update a version it does not know.
 <br><br>
 
@@ -1013,7 +1021,7 @@ the protected password files. The host `tpot` group (GID 2000) is trusted for ad
 keep membership restricted. The nginx directories must not carry custom access/default ACLs.
 The two live password files remain individual read-only binds and are rewritten in place.
 If either was manually removed or replaced, recreate nginx: HUP cannot rebind a file.
-The root nginx master reads the certificate directory on start/reload;
+The root nginx main process reads the certificate directory on start/reload;
 the worker cannot open the key. Other services mounting all of `/data` must retain the compose
 tmpfs masks on `nginx/conf` and `nginx/cert`. If a previous installation exposed credentials,
 tightening modes does not revoke copies: rotate affected passwords and the key.
@@ -1441,7 +1449,7 @@ releases the lock when its holders exit. Do not delete the file to unlock it.
 Help and `--check-data-loss` do not acquire a lock or create its directory.
 
 The update script will ...
- - ***mercilessly*** overwrite local changes to be in sync with the branch the installation follows, `master` by default
+ - ***mercilessly*** overwrite local changes to be in sync with the branch the installation follows, `main` by default
  - write a backup to `~/tpot_backups/<date>_tpot_backup.tar` before it touches anything
  - update all files in `~/tpotce` to be in sync with that branch
  - restore the T-Pot configuration (`~/tpotce/.env`) from that backup and carry its image tag
@@ -1501,62 +1509,6 @@ If you decline (or cannot answer):
  - images that cannot be pulled again are kept, and the update goes on. An image the registry can supply again (it has an image with the same digest) is removed without a question. One built here (no digest, or another one) and one the registry does not confirm within 90 seconds for all images together (not reachable, too slow) are kept unless you confirm their removal.
 
 `update.sh --check-data-loss` lists what the run would lose and changes nothing (a `git fetch` at most); exit code 0 means nothing found, 3 found, 1 it cannot tell. The T-Pot Manager runs this check before an update from its menu and asks first; a yes there confirms the findings it showed and nothing else (`--accept-data-loss-file`), if the check cannot tell it says why.
-
-### Updating From an Older Release
-When `update.sh` finds a newer version of itself it pulls, restarts, and the new script finishes the
-job. Scripts older than this release do not hand anything over when they restart, so the new script
-starts from a checkout that has already been reset - your `.env` and your edition are gone by then,
-and it will happily restore the upstream defaults instead. Fetch the current `update.sh` first and
-run it with `-b master`, then the backup is taken before anything is reset and everything survives.
-```
-cd ~/tpotce
-curl -fsSL -o update.sh https://raw.githubusercontent.com/telekom-security/tpotce/master/update.sh
-chmod +x update.sh
-./update.sh -y -b master
-```
-`-b master` is what makes this work, and switching the branch by hand beforehand is not an
-alternative: `.env` is tracked, so git refuses to leave a branch while your configuration differs
-from it. The script does the switch itself, after the backup has been written, and puts your
-configuration back afterwards. It is also what keeps the `update.sh` you just fetched in place -
-that file is tracked as well, so resetting the checkout discards it, and only a switch to `master`
-brings the very same file back.
-
-Without `-b master` the run stops after restoring your configuration and says so. It has to: your
-checkout would still be on the older release, and finishing there would pull that release's images
-and remove the ones your installation is running on.
-
-This is only needed once, coming from a release that predates this behaviour. Afterwards a plain
-`./update.sh -y` carries everything across on its own.
-
-If the `update.sh` of the tag 24.04.1 already restarted into the new one, its checkout is the new release
-before the new script writes its backup, so a rollback is no longer possible. That old script also
-reset `.env` and `docker-compose.yml` to the files of the release: the new one takes both back from
-the archive the old one wrote to `~/*_tpot_backup.tgz` before it checks or writes anything (only if
-the archive is younger than 24 hours, its `.env` names an older version and the `.env` in `~/tpotce`
-is still the one of the release, or already the one of the archive after a run that stopped in
-between; each file only while it is the one of the release) and says so. It reads both files from
-the archive before it writes either; if a write fails, it puts the files of the release back and
-stops, the next run takes both. Otherwise it leaves them, and if `.env` is the one of the release
-without a web user, it names the archive and the command to take your `.env` from it.
-The `update.sh` of `master` of 2026-08-24 restarted the same way, without handing anything
-over, after it wrote its backup to `~/tpot_backups/*_tpot_backup*.tar` (there `.env` is the
-member `env`): the new script takes `.env` and `docker-compose.yml` from the newer of that
-archive and `~/*_tpot_backup.tgz`, under the same conditions. A tar there that is older than
-24 hours is not opened at all.
-
-From 2026-08-25 on, the `update.sh` of `master` (what installed T-Pots of 24.04.1 run) hands
-over to the new one: it stops T-Pot, writes its backup, resets the checkout and pulls, then
-starts the new `update.sh`, which goes on from there and restores from that backup. Its archive
-in `~/tpot_backups` holds `MANIFEST`, `rollback.txt`, `tracked.patch`, `env`,
-`docker-compose.yml`, `untracked/` and the Kibana objects and ILM policy in `elastic/` where
-there are any, and the files of `data/` that T-Pot keeps, always from `~/tpotce/data`, whatever
-`TPOT_DATA_PATH` says; `data/elk/data` only with `--full`. Its `tracked.patch` has no binary changes: a changed binary file in
-`~/tpotce` is not in it, copy it yourself first. The warnings of that first pass are not in the
-summary of the new script, read them in its output above. If it handed over no edition
-(`TPOT_DOCKER_COMPOSE` names another file, or there was no `docker-compose.yml`), the edition
-counts as unknown: it is not read from the reset checkout. The old script rejects the options it
-does not know; give the options of this release after `--`, it passes them on, e.g.
-`./update.sh -y -- --accept-data-loss`.
 
 To update from a different branch or fork, i.e. to test changes before they are merged, see [Testing a Branch](#testing-a-branch).
 
@@ -1669,32 +1621,6 @@ docker login
 
 ### T-Pot Networking Fails
 T-Pot is designed to only run on machines with a single NIC. T-Pot will try to grab the interface with the default route, however it is not guaranteed that this will always succeed. At best use T-Pot on machines with only a single NIC.
-
-### Update Script Loops
-The `update.sh` shipped with 24.04.0 decides whether to restart itself by comparing its own file
-against `origin/master`. That comparison only ever clears on `master`: on any other branch, and on a
-detached HEAD after a `git checkout <tag>`, its `update.sh` differs from the one on `master` no
-matter how often it pulls, so it keeps restarting itself and writes a backup on every pass. Current
-versions restart on a checksum of their own file instead, stop on a detached HEAD before anything is
-touched, and never restart into an older script.
-
-Interrupt the loop with `CTRL-C`. Every pass resets the checkout before it restarts, so your `.env`
-is back at the branch default by now, and the pass that still had your configuration is the
-**first** one. Recover it before doing anything else:
-```
-ls -ltr ~/*_tpot_backup.tgz
-tar xOf ~/<the oldest archive of this run>_tpot_backup.tgz .env > ~/tpotce/.env
-grep -E "^(WEB_USER|TPOT_TYPE)=" ~/tpotce/.env
-```
-Those archive names carry the time down to the minute only, so a loop that stayed within one minute
-wrote every pass to the same file and the last one won - if `WEB_USER` comes back empty, the login
-has to be created again with `tpot users add`. Then update with the current script, which stops
-rather than loops:
-```
-curl -fsSL -o update.sh https://raw.githubusercontent.com/telekom-security/tpotce/master/update.sh
-chmod +x update.sh
-./update.sh -y -b master
-```
 
 ## Start T-Pot
 The T-Pot service automatically starts and stops on each reboot (which occurs once on a daily basis as setup in `sudo crontab -l` during installation).
