@@ -1370,8 +1370,9 @@ function fuCHECK_VERSION () {
 # Trixie for T-Pot Mobile).
 function fuCHECK_PLATFORM () {   # operation, OS id/major, machine, userland bits, Pi OS, edition, installed release
 	local myOP="$1" myOS_ID="$2" myOS_MAJOR="$3" myMACHINE="$4" myBITS="$5"
-	local myPI_OS="$6" myEDITION="$7" myWHY=""
+	local myPI_OS="$6" myEDITION="$7" myINSTALLED="${8:-}" myTARGET="" myWHY=""
 	[ "${myOP}" == "backup" ] && return 0
+	myTARGET=$(tr -d "[:space:]" < "${myHERE}/version" 2>/dev/null)
 	if [ "${myOP}" != "update" ];
 	  then
 	    myWHY="This updater only checks a regular update or a backup."
@@ -1385,6 +1386,14 @@ function fuCHECK_PLATFORM () {   # operation, OS id/major, machine, userland bit
 	elif [ "${myPI_OS}" == "1" ] && [ "${myEDITION}" != "MOBILE" ] && [ "${myEDITION}" != "mobile" ];
 	  then
 	    myWHY="Raspberry Pi OS is supported for T-Pot Mobile only."
+	elif ! [[ "${myINSTALLED}" =~ ^[0-9]{2}\.(0[1-9]|1[0-2])$ ]];
+	  then
+	    myWHY="T-Pot ${myTARGET} is available only as a fresh install; the installed release (${myINSTALLED:-unknown}) cannot be updated to it."
+	    fuUI_ERROR "${myWHY}"
+	    fuUI_HINT "Install T-Pot ${myTARGET} fresh on a host of its own, as the README of the branch main describes."
+	    fuDID fail "${myWHY}"
+	    fuDID next "Install T-Pot ${myTARGET} fresh on a host of its own, as the README of the branch main describes."
+	    return 2
 	elif [ "${myOS_MAJOR}" == "13" ];
 	  then
 	    return 0
@@ -1420,14 +1429,18 @@ function fuCHECK_HOST_PLATFORM () {   # update or backup
 	myMACHINE=$(uname -m 2>/dev/null)
 	myBITS=$(getconf LONG_BIT 2>/dev/null)
 	[ ! -f /etc/rpi-issue ] || myPI_OS="1"
-	if [ -n "${myPREPARED}" ] && [ -n "${myARCHIVE}" ];
+	if [ -n "${myPREPARED}" ];
 	  then
-	    fuTMPDIR
-	    if fuOLD_UPDATER_READ "${myARCHIVE}";
+	    if [ -n "${myARCHIVE}" ];
 	      then
-	        myINSTALLED=$(fuARCHIVE_ENV "${myARCHIVE}" TPOT_VERSION)
-	        myOLD_COMPOSE=$(fuOLD_UPDATER_FILE docker-compose.yml)
-	        myEDITION="${myEDITION:-$(fuEDITION_LINE "${myOLD_COMPOSE}" | cut -d " " -f2-)}"
+	        fuTMPDIR
+	        if fuOLD_UPDATER_READ "${myARCHIVE}";
+	          then
+	            myINSTALLED=$(fuARCHIVE_RELEASE "${myARCHIVE}")
+	            [ -n "${myINSTALLED}" ] || myINSTALLED=$(fuARCHIVE_ENV "${myARCHIVE}" TPOT_VERSION)
+	            myOLD_COMPOSE=$(fuOLD_UPDATER_FILE docker-compose.yml)
+	            myEDITION="${myEDITION:-$(fuEDITION_LINE "${myOLD_COMPOSE}" | cut -d " " -f2-)}"
+	        fi
 	    fi
 	else
 	  myCOMPOSE=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_DOCKER_COMPOSE)
@@ -1437,7 +1450,10 @@ function fuCHECK_HOST_PLATFORM () {   # update or backup
 	    *) myCOMPOSE="$HOME/tpotce/${myCOMPOSE#./}" ;;
 	  esac
 	  myEDITION="${myEDITION:-$(fuEDITION_LINE "${myCOMPOSE}" | cut -d " " -f2-)}"
-	  myINSTALLED=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_VERSION)
+	  if [ -n "${myOLD_UPDATER_RAN}" ];
+	    then myINSTALLED=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_VERSION)
+	    else myINSTALLED=$(tr -d "[:space:]" < "$HOME/tpotce/version" 2>/dev/null)
+	  fi
 	fi
 	fuCHECK_PLATFORM "${myOP}" "${myOS_ID}" "${myOS_MAJOR}" "${myMACHINE}" "${myBITS}" \
 	  "${myPI_OS}" "${myEDITION}" "${myINSTALLED}"
@@ -2048,7 +2064,7 @@ function fuROLLBACK_OLD_TGZ () {   # $1 = tgz, $2 = commit
 # the tgz of the tag 24.04.1). T-Pot then runs again where fuRESTART_AFTER_REFUSAL says so. Without a
 # safe way back nothing more is changed and the hints name the commands. Always exit 1.
 function fuPLATFORM_REFUSED () {
-	local myBACKUP="${myOLD_UPDATER_RAN}" myCOMMIT="" myBACK="" myTGZ="" myRESCUE=""
+	local myWHY="${1:-platform}" myBACKUP="${myOLD_UPDATER_RAN}" myCOMMIT="" myBACK="" myTGZ="" myRESCUE=""
 	local myNEW_HOST="Install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile) on a new host and install T-Pot there anew; no data is carried over."
 	local myHINTS=()
 	[ -n "${myPREPARED}${myOLD_UPDATER_RAN}" ] || exit 1
@@ -2071,7 +2087,7 @@ function fuPLATFORM_REFUSED () {
 	  then
 	    fuRESTART_AFTER_REFUSAL
 	    fuDID warn "Running update.sh again repeats the stop, the backup${myTGZ}, the refusal and the way back."
-	    fuDID next "${myNEW_HOST}"
+	    [ "${myWHY}" != "platform" ] || fuDID next "${myNEW_HOST}"
 	    exit 1
 	fi
 	fuUI_WARN "The earlier updater already stopped T-Pot; this refused run has not restarted it."
@@ -2100,7 +2116,7 @@ function fuPLATFORM_REFUSED () {
 	  *)
 	    fuDID warn "No backup of the updater before names the release to go back to." ;;
 	esac
-	fuDID next "${myNEW_HOST}"
+	[ "${myWHY}" != "platform" ] || fuDID next "${myNEW_HOST}"
 	exit 1
 }
 
@@ -3649,7 +3665,13 @@ fuMARK phase check Checking the version and the source
 # the update.sh of the tag 24.04.1 and the one of the branch master of 2026-08-24 reset .env and
 # docker-compose.yml before they restarted into this one without a handover
 fuOLD_UPDATER_CONFIG
-fuCHECK_HOST_PLATFORM update || fuPLATFORM_REFUSED
+fuCHECK_HOST_PLATFORM update
+myPLATFORM_RESULT=$?
+case "${myPLATFORM_RESULT}" in
+  0) ;;
+  2) fuPLATFORM_REFUSED release ;;
+  *) fuPLATFORM_REFUSED platform ;;
+esac
 # The service state is read only after the platform gate, so an unsupported host
 # is refused before the update's operational probes.
 [ -n "${myPREPARED}" ] || myWAS_ACTIVE=$(systemctl is-active tpot 2>/dev/null)

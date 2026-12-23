@@ -521,9 +521,11 @@ UPDATE_REFUSALS = (
     "Regular T-Pot updates are supported only on Debian; this host reports {os_id}.",
     "T-Pot updates require a 64-bit Debian userland on amd64 or arm64.",
     "Raspberry Pi OS is supported for T-Pot Mobile only.",
+    "T-Pot {target} is available only as a fresh install; the installed release ({installed}) cannot be updated to it.",
     "T-Pot updates are supported on Debian 13.",
 )
 UPDATE_BACKUP_HINT = "On an unsupported host, update.sh --backup-only remains available to prepare a move to Debian."
+FRESH_INSTALL_HINT = "Install T-Pot {target} fresh on a host of its own, as the README of the branch main describes."
 # the way to a supported host, the same text as update.sh (fuPLATFORM_REFUSED)
 NEW_HOST = ("Install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile) on a new host and install "
             "T-Pot there anew; no data is carried over.")
@@ -540,17 +542,19 @@ class UpdatePlatform:
 def update_refusal(os_id: str, os_major: str, machine: str, bits: str, raspberry_pi_os: bool, edition: str,
                    installed: str, target: str) -> str:
     """The refusal of update.sh (fuCHECK_PLATFORM) for an update, "" when it takes it: the same order and
-    the same plain comparisons of strings. installed (TPOT_VERSION of the installation) and target (the
-    release of the updater) are not read: Debian 13 is the one platform an update takes."""
+    the same checks. installed is the release in the installed checkout's version file; target is the release
+    of the updater."""
     if os_id != "debian":
         return UPDATE_REFUSALS[1].format(os_id=os_id or "an unknown OS")
     if bits != "64" or machine not in _UPDATE_MACHINES:
         return UPDATE_REFUSALS[2]
     if raspberry_pi_os and edition not in ("MOBILE", "mobile"):
         return UPDATE_REFUSALS[3]
+    if re.fullmatch(MONTH_RELEASE, installed) is None:
+        return UPDATE_REFUSALS[4].format(target=target, installed=installed or "unknown")
     if os_major == "13":
         return ""
-    return UPDATE_REFUSALS[4]
+    return UPDATE_REFUSALS[5]
 
 
 def _os_release(path: str) -> Dict[str, str]:
@@ -581,9 +585,9 @@ def update_platform(repo_dir: str = REPO_DIR, os_release: str = "/etc/os-release
                     bits: Optional[int] = None, installed_dir: Optional[str] = None) -> UpdatePlatform:
     """update.sh fuCHECK_HOST_PLATFORM for an update by the update.sh of repo_dir, from what it reads:
     os-release, the machine and the bits of the userland (this Python's, machine and bits replace them), the
-    marker of Raspberry Pi OS (there, empty or not), the edition of the compose file in use and TPOT_VERSION
-    of .env (the installed release) of the installation installed_dir (repo_dir when None) and the file
-    version of repo_dir as the target."""
+    marker of Raspberry Pi OS (there, empty or not), the edition of the compose file in use and the file
+    version of the installation installed_dir (repo_dir when None) as its release, and the file version of
+    repo_dir as the target."""
     values = _os_release(os_release)
     os_major = values.get("VERSION_ID", "").split(".", 1)[0]
     machine = platform.machine() if machine is None else machine
@@ -599,8 +603,13 @@ def update_platform(repo_dir: str = REPO_DIR, os_release: str = "/etc/os-release
             target = "".join(handle.read().split())
     except (OSError, UnicodeDecodeError):
         target = ""
+    try:
+        with open(os.path.join(installed_dir, "version"), encoding="utf-8") as handle:
+            installed = "".join(handle.read().split())
+    except (OSError, UnicodeDecodeError):
+        installed = ""
     refusal = update_refusal(values.get("ID", ""), os_major, machine, str(bits), os.path.isfile(rpi_issue),
-                             name, env.get("TPOT_VERSION", ""), target)
+                             name, installed, target)
     return UpdatePlatform(refusal)
 
 

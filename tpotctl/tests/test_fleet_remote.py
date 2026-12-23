@@ -129,7 +129,7 @@ class PrepareTest(SensorHome):
         shutil.copyfile(source / "compose/sensor.yml", self.origin / "compose/sensor.yml")
         self.git(self.origin, "add", "env.example", "compose/sensor.yml")
         self.commit(self.origin)
-        (self.checkout / "version").write_text("24.04.0\n")
+        (self.checkout / "version").write_text("26.12\n")
         (self.checkout / "docker-compose.yml").write_text("# T-Pot: SENSOR\nservices: {}\n")
         with (self.checkout / ".env").open("a") as stream:
             stream.write("TPOT_VERSION=24.04.0\nTPOT_REPO=ghcr.io/telekom-security\nTPOT_DATA_PATH=./data\n")
@@ -145,7 +145,7 @@ class PrepareTest(SensorHome):
         code, reply = self.prepare(version=current_version)
         self.assertEqual(code, 0, reply)
         self.assertEqual(reply["result"]["version"], current_version)
-        self.assertEqual((self.checkout / "version").read_text(), "24.04.0\n")
+        self.assertEqual((self.checkout / "version").read_text(), "26.12\n")
         self.assertFalse((self.home / "old-ran").exists())
         self.assertFalse((self.home / "unit-started").exists())
 

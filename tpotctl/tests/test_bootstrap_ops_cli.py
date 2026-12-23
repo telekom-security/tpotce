@@ -21,7 +21,7 @@ from tpotctl.tests import isolate  # noqa: E402
 
 isolate()   # keeps the user's config out of the tests
 
-from tpotctl import bootstrap, cli, ops  # noqa: E402
+from tpotctl import bootstrap, cli, ops, release  # noqa: E402
 
 try:
     import yaml
@@ -533,23 +533,34 @@ class UpdatePlatformTest(unittest.TestCase):
                                              case["edition"], case["installed_release"], target)
                 if case["expected"] == "allow":
                     self.assertEqual(refusal, "")
+                elif case.get("refused_by") == "release":
+                    self.assertEqual(
+                        refusal,
+                        "T-Pot {target} is available only as a fresh install; the installed release "
+                        "({installed}) cannot be updated to it.".format(
+                            target=target, installed=case["installed_release"] or "unknown"))
                 else:
-                    self.assertIn(refusal, [text.format(os_id=case["os_id"]) for text in ops.UPDATE_REFUSALS])
+                    self.assertIn(refusal, [text.format(os_id=case["os_id"], target=target,
+                                                        installed=case["installed_release"] or "unknown")
+                                             for text in ops.UPDATE_REFUSALS])
 
     def test_update_refusal_texts_are_those_of_update_sh(self):
         script = self.update_sh()
-        for text in ops.UPDATE_REFUSALS:
+        for text in (*ops.UPDATE_REFUSALS[:4], ops.UPDATE_REFUSALS[-1]):
             with self.subTest(text=text):
                 self.assertIn(f'myWHY="{text.format(os_id="${myOS_ID:-an unknown OS}")}"', script)
+        self.assertIn('myWHY="T-Pot ${myTARGET} is available only as a fresh install; the installed release '
+                      '(${myINSTALLED:-unknown}) cannot be updated to it."', script)
         self.assertIn(f'fuUI_HINT "{ops.UPDATE_BACKUP_HINT}"', script)
+        self.assertIn(f'fuUI_HINT "{ops.FRESH_INSTALL_HINT.format(target="${myTARGET}")}"', script)
         self.assertIn(f'local myNEW_HOST="{ops.NEW_HOST}"', script)
-        self.assertEqual(ops.update_refusal("", "13", "x86_64", "64", False, "STANDARD", "24.04.1", "24.04.2"),
+        self.assertEqual(ops.update_refusal("", "13", "x86_64", "64", False, "STANDARD", "26.12", "27.01"),
                          "Regular T-Pot updates are supported only on Debian; this host reports an unknown OS.")
-        self.assertEqual(ops.update_refusal("debian", "14", "x86_64", "64", False, "STANDARD", "24.04.1", "24.04.2"),
+        self.assertEqual(ops.update_refusal("debian", "14", "x86_64", "64", False, "STANDARD", "26.12", "27.01"),
                          ops.UPDATE_REFUSALS[-1])
 
     def test_debian_12_is_refused_with_one_text(self):
-        self.assertEqual(ops.update_refusal("debian", "12", "x86_64", "64", False, "STANDARD", "24.04.1", "24.04.2"),
+        self.assertEqual(ops.update_refusal("debian", "12", "x86_64", "64", False, "STANDARD", "26.12", "27.01"),
                          "T-Pot updates are supported on Debian 13.")
 
     def write(self, name, text):
@@ -561,7 +572,7 @@ class UpdatePlatformTest(unittest.TestCase):
 
     def test_update_platform_reads_the_host(self):
         repo = os.path.join(self.root, "tpotce")
-        self.write("tpotce/version", " 24.04.2\n")
+        self.write("tpotce/version", " 26.12\n")
         self.write("tpotce/.env", "TPOT_VERSION=24.04.1\nTPOT_DOCKER_COMPOSE=./compose/mine.yml\n")
         self.write("tpotce/compose/mine.yml", "# my own comment\n# T-Pot: MOBILE\nservices: {}\n")
         quoted = self.write("quoted", "NAME=\"Debian GNU/Linux\"\nID=\"debian\"\nVERSION_ID='13'\n")
@@ -602,8 +613,8 @@ class UpdatePlatformTest(unittest.TestCase):
         # .env and the compose file of $HOME/tpotce
         tools = os.path.join(self.root, "tools")
         installed = os.path.join(self.root, "tpotce")
-        self.write("tools/version", "24.04.2\n")
-        self.write("tpotce/version", "24.04.1\n")
+        self.write("tools/version", "27.01\n")
+        self.write("tpotce/version", "26.12\n")
         self.write("tpotce/.env", "TPOT_VERSION=24.04.1\n")
         self.write("tpotce/docker-compose.yml", "# T-Pot: MOBILE\nservices: {}\n")
         trixie = self.write("trixie", "ID=debian\nVERSION_ID=13\n")
@@ -617,6 +628,29 @@ class UpdatePlatformTest(unittest.TestCase):
                          "Raspberry Pi OS is supported for T-Pot Mobile only.")
         with mock.patch.dict(os.environ, {"HOME": self.root}):
             self.assertEqual(ops.installation(), installed)
+
+    def test_update_platform_reads_the_installed_release_from_version(self):
+        tools, installed = os.path.join(self.root, "tools"), os.path.join(self.root, "tpotce")
+        self.write("tools/version", "26.12\n")
+        self.write("tpotce/.env", "TPOT_VERSION=24.04.2\n")
+        trixie = self.write("trixie", 'ID=debian\nVERSION_ID="13"\n')
+
+        def refusal():
+            return ops.update_platform(tools, os_release=trixie, rpi_issue=os.path.join(self.root, "none"),
+                                       machine="x86_64", bits=64, installed_dir=installed).refusal
+
+        self.write("tpotce/version", " 26.12\n")
+        self.assertEqual(refusal(), "")
+        self.write("tpotce/version", "24.04.2\n")
+        self.assertEqual(
+            refusal(),
+            "T-Pot 26.12 is available only as a fresh install; the installed release (24.04.2) "
+            "cannot be updated to it.")
+        os.unlink(os.path.join(installed, "version"))
+        self.assertEqual(
+            refusal(),
+            "T-Pot 26.12 is available only as a fresh install; the installed release (unknown) "
+            "cannot be updated to it.")
 
 
 class ServiceStartTest(unittest.TestCase):

@@ -296,6 +296,7 @@ def make_backup(home, members, name="20261005101010_tpot_backup.tar"):
 
 
 MANIFEST = "T-Pot backup\nwritten: 2026-10-05 10:10\nversion: 24.04.2\nedition: STANDARD\n"
+OLD_MANIFEST = MANIFEST
 
 
 class RestoreShTest(Harness):

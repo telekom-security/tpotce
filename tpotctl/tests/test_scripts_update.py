@@ -24,7 +24,7 @@ import unittest
 
 from tpotctl.tests import test_scripts as base
 from tpotctl.tests import test_ui as ui
-from tpotctl import generated
+from tpotctl import generated, ops, release
 
 REPO = base.REPO
 UPDATE_SH = os.path.join(REPO, "update.sh")
@@ -55,6 +55,7 @@ class Scripts(base.Harness):
         os.makedirs(self.tpotce)
         self.os_release = Path(self.home) / "os-release"
         self.os_release.write_text('ID=debian\nVERSION_ID="13"\n', encoding="utf-8")
+        Path(self.tpotce, "version").write_text(release.read_version() + "\n", encoding="utf-8")
         real_grep = shutil.which("grep") or "/usr/bin/grep"
         self.stub("grep", f'''#!/bin/bash
 if [ "$#" -eq 3 ] && [ "$1" = "-E" ] && [ "$2" = '^(ID|VERSION_ID)=' ] && [ "$3" = "/etc/os-release" ]; then
@@ -454,19 +455,19 @@ class VersionTest(Scripts):
         return path
 
     def test_the_version_of_the_checkout_is_the_newest_it_knows(self):
-        checkout = self.checkout("tpotce", "99.1.0")
+        checkout = self.checkout("tpotce", "99.12")
         result = self.run_plain(os.path.join(checkout, "update.sh"), "-y", cwd=checkout)
         out = result.stdout + result.stderr
-        self.assertIn("99.1.0 is eligible for the update procedure.", out)
+        self.assertIn("99.12 is eligible for the update procedure.", out)
         self.assertIn("cannot be reached", out)                       # the curl stub, nothing went out
         self.assertEqual(result.returncode, 1)
 
     def test_a_checkout_newer_than_the_update_sh_is_refused(self):
-        script = self.checkout("script", "25.0.0")
-        checkout = self.checkout("tpotce", "99.1.0", with_script=False)
+        script = self.checkout("script", "26.12")
+        checkout = self.checkout("tpotce", "99.12", with_script=False)
         result = self.run_plain(os.path.join(script, "update.sh"), "-y", cwd=checkout)
         out = result.stdout + result.stderr
-        self.assertIn("99.1.0 cannot be upgraded automatically", out)
+        self.assertIn("99.12 cannot be upgraded automatically", out)
         self.assertEqual(result.returncode, 1, out[-400:])
         self.assertNotIn("cannot be reached", out)
 
@@ -477,25 +478,24 @@ class VersionTest(Scripts):
         result = self.run_plain(os.path.join(script, "update.sh"), "-y", cwd=checkout)
         return result.stdout + result.stderr
 
-    def test_versions_compare_as_numbers(self):
-        """24.04.10 is newer than 24.04.9: number by number, not letter by letter (fuUI_VERSION_GE)."""
-        out = self.compare("24.04.9", "24.04.10")
-        self.assertIn("24.04.9 is eligible for the update procedure.", out)
+    def test_a_month_of_the_year_before_is_older(self):
+        out = self.compare("26.12", "27.01")
+        self.assertIn("26.12 is eligible for the update procedure.", out)
         self.assertIn("cannot be reached", out)                       # it went on to the internet check
 
-    def test_a_newer_checkout_is_refused_by_number(self):
-        out = self.compare("24.04.10", "24.04.9")
-        self.assertIn("24.04.10 cannot be upgraded automatically", out)
+    def test_a_newer_month_is_refused(self):
+        out = self.compare("27.01", "26.12")
+        self.assertIn("27.01 cannot be upgraded automatically", out)
         self.assertNotIn("is eligible", out)
         self.assertNotIn("cannot be reached", out)
 
     def test_spaces_and_crlf_in_the_version_files(self):
         """A version file written on Windows (CRLF) or with spaces is the same version."""
-        script = self.checkout("script", " 24.04.10\r")
-        checkout = self.checkout("tpotce", "24.04.2 \r", with_script=False)
+        script = self.checkout("script", " 27.01\r")
+        checkout = self.checkout("tpotce", "26.12 \r", with_script=False)
         result = self.run_plain(os.path.join(script, "update.sh"), "-y", cwd=checkout)
         out = result.stdout + result.stderr
-        self.assertIn("### [OK] - 24.04.2 is eligible for the update procedure.", out)
+        self.assertIn("### [OK] - 26.12 is eligible for the update procedure.", out)
         self.assertNotIn("\r", out)
 
     def test_no_version_written_into_update_sh(self):
@@ -520,13 +520,24 @@ class UpdatePlatformTest(Scripts):
                     case["installed_release"],
                 ]
                 result = self.source_update(f"fuCHECK_PLATFORM {shlex.join(args)}")
-                self.assertEqual(result.returncode, 0 if case["expected"] == "allow" else 1,
+                expected_rc = 0 if case["expected"] == "allow" else (
+                    2 if case.get("refused_by") == "release" else 1)
+                self.assertEqual(result.returncode, expected_rc,
                                  result.stdout + result.stderr)
                 if case["expected"] == "deny":
                     self.assertIn("### [ERROR]", result.stdout + result.stderr)
 
+    def test_the_image_version_in_env_is_not_the_installed_release(self):
+        Path(self.tpotce, ".env").write_text("TPOT_TYPE=HIVE\nTPOT_VERSION=24.04.2\n", encoding="utf-8")
+        result = self.source_update("fuCHECK_HOST_PLATFORM update")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        Path(self.tpotce, "version").write_text("24.04.2\n", encoding="utf-8")
+        result = self.source_update("fuCHECK_HOST_PLATFORM update")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(ops.FRESH_INSTALL_HINT.format(target=release.read_version()), result.stdout + result.stderr)
+
     def test_debian_12_is_refused_with_one_text(self):
-        args = ["update", "debian", "12", "x86_64", "64", "0", "STANDARD", "24.04.1"]
+        args = ["update", "debian", "12", "x86_64", "64", "0", "STANDARD", "26.12"]
         result = self.source_update(f"fuCHECK_PLATFORM {shlex.join(args)}")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("T-Pot updates are supported on Debian 13.", result.stdout + result.stderr)
@@ -558,6 +569,18 @@ class UpdatePlatformTest(Scripts):
         self.assertIn("Checking the space for the backup", result.stdout)
 
 
+class EsStepTest(Scripts):
+
+    def test_a_wrong_step_wait_in_a_handover_falls_back_to_1200(self):
+        Path(self.tpotce, ".env").write_text("TPOT_VERSION=20.06.0\n", encoding="utf-8")
+        result = self.source_update("fuCHECK_HOST_PLATFORM update", TPOT_UPDATE_PREPARED="1",
+                                    TPOT_UPDATE_ARCHIVE=None)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 2, output)
+        self.assertIn(ops.UPDATE_REFUSALS[4].format(target=release.read_version(), installed="unknown"), output)
+        self.assertNotIn("20.06.0 cannot be upgraded automatically", output)
+
+
 class RefusalRollbackTest(Scripts):
     """An earlier updater stopped T-Pot and put the checkout on the new release before this one refused
     the host: the checkout goes back to the release before, where that is safe."""
@@ -583,7 +606,7 @@ class RefusalRollbackTest(Scripts):
         self.git("commit", "-q", "-m", "before", cwd=origin)
         self.before = self.git("rev-parse", "HEAD", cwd=origin)
         # 24.04.2 no longer tracks the configuration
-        Path(origin, "version").write_text("24.04.2\n", encoding="utf-8")
+        Path(origin, "version").write_text(release.read_version() + "\n", encoding="utf-8")
         self.git("rm", "-q", "--cached", ".env", "docker-compose.yml", cwd=origin)
         self.git("add", "version", cwd=origin)
         self.git("commit", "-q", "-m", "release", cwd=origin)
@@ -608,10 +631,14 @@ class RefusalRollbackTest(Scripts):
                                '  start) rm -f "$HOME/tpot_inactive" ;;\n'
                                '  stop) : > "$HOME/tpot_inactive" ;;\nesac\nexit 0\n')
 
-    def restore_sh(self, rc):
+    def restore_sh(self, rc, rollback=False):
         path = os.path.join(self.tpotce, "restore.sh")
         with open(path, "w", encoding="utf-8") as out:
-            out.write(f'#!/bin/sh\necho "restore.sh $*" >> "$HOME/calls"\nexit {rc}\n')
+            out.write('#!/bin/sh\necho "restore.sh $*" >> "$HOME/calls"\n')
+            if rollback:
+                out.write('commit=$(tar xOf "$2" rollback.txt 2>/dev/null)\n'
+                          'git -C "$HOME/tpotce" reset --hard "$commit" >/dev/null 2>&1 || exit 1\n')
+            out.write(f"exit {rc}\n")
         os.chmod(path, 0o755)
 
     def mine(self):
@@ -626,7 +653,7 @@ class RefusalRollbackTest(Scripts):
     def archive(self, commit=None):
         """The .tar of an update.sh with rollback.txt (a handover, or the branch master without one)."""
         return base.make_backup(self.home, {
-            "MANIFEST": base.MANIFEST.replace("24.04.2", "24.04.1"),
+            "MANIFEST": base.OLD_MANIFEST,
             "rollback.txt": (commit or self.before) + "\n",
             "env": self.MINE_ENV, "docker-compose.yml": self.MINE_COMPOSE})
 
@@ -653,8 +680,9 @@ class RefusalRollbackTest(Scripts):
         self.assertEqual(self.git("rev-parse", "HEAD"), self.release)
         self.mine()
 
-    def refuse(self, setup, **extra):
-        return self.source_update(f"myRUNNING=1 {setup}\nfuCHECK_HOST_PLATFORM update || fuPLATFORM_REFUSED\n"
+    def refuse(self, why, setup, **extra):
+        return self.source_update(f"myRUNNING=1 {setup}\nfuCHECK_HOST_PLATFORM update || "
+                                  f"fuPLATFORM_REFUSED {why}\n"
                                   "echo NOT-REACHED", **extra)
 
     def rescues(self):
@@ -696,9 +724,31 @@ class RefusalRollbackTest(Scripts):
         self.assertIn("T-Pot runs again, on the release from before this update.", output)
         self.assert_back_and_warned(result, self.git("rev-parse", "--short", "HEAD"))
 
+    def test_a_handover_from_24_04_goes_back_with_the_fresh_install_hint(self):
+        self.os_release.write_text('ID=debian\nVERSION_ID="13"\n', encoding="utf-8")
+        self.restore_sh(0, rollback=True)
+        archive = self.archive()
+        result = self.run_plain(UPDATE_SH, "-y", TPOT_UPDATE_PREPARED="1", TPOT_UPDATE_ARCHIVE=archive)
+        output, summary = result.stdout + result.stderr, self.summary(result.stdout)
+        self.assertEqual(result.returncode, 1, output)
+        self.assertIn(ops.UPDATE_REFUSALS[4].format(target=release.read_version(), installed="24.04.1"), output)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.before, output)
+        self.assertIn("systemctl start tpot.service", self.calls())
+        self.assertIn(ops.FRESH_INSTALL_HINT.format(target=release.read_version()), summary)
+        self.assertNotIn("Migrating to a Supported Debian Host", summary)
+
+    def test_an_old_updater_on_debian_13_goes_back(self):
+        self.os_release.write_text('ID=debian\nVERSION_ID="13"\n', encoding="utf-8")
+        tgz = self.tgz()
+        self.old_updater()
+        result = self.refuse("release", f"myOLD_UPDATER_RAN={shlex.quote(tgz)}")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.before)
+        self.assertIn("systemctl start tpot.service", self.calls())
+
     def test_the_tar_of_an_updater_without_a_handover_goes_back(self):
         archive = self.archive()
-        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(archive)}")
+        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(archive)}")
         calls = self.calls()
         self.assertIn(f"restore.sh -f {archive} -c", calls, result.stdout + result.stderr)
         self.assertIn("systemctl start tpot.service", calls)
@@ -708,7 +758,7 @@ class RefusalRollbackTest(Scripts):
     def test_the_tgz_of_the_tag_goes_back_to_the_commit_before_its_pull(self):
         tgz = self.tgz()
         self.old_updater()
-        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(tgz)}")
+        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(tgz)}")
         output = result.stdout + result.stderr
         self.assertEqual(self.git("rev-parse", "HEAD"), self.before, output)
         env = Path(self.tpotce, ".env")
@@ -754,7 +804,7 @@ class RefusalRollbackTest(Scripts):
                  ("a tgz newer than the pull", self.old_updater, {"age": -3600}),
                  ("the newest entry is no pull", no_pull, {}),
                  # the version of HEAD itself, so that only the check for HEAD refuses it
-                 ("the commit before is HEAD", head_itself, {"version": "24.04.2"}),
+                 ("the commit before is HEAD", head_itself, {"version": release.read_version()}),
                  ("the commit before is no ancestor", no_ancestor, {}))
         for name, history, tgz_args in cases:
             with self.subTest(name):
@@ -763,7 +813,7 @@ class RefusalRollbackTest(Scripts):
                 self.mine()
                 tgz = self.tgz(**tgz_args)
                 history()
-                result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(tgz)}")
+                result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(tgz)}")
                 self.assert_left_alone(result, ("git -C ~/tpotce reflog", "git -C ~/tpotce reset --hard",
                                                 f"tar xOf {tgz} .env > ~/tpotce/.env",
                                                 f"tar xOf {tgz} docker-compose.yml > ~/tpotce/docker-compose.yml",
@@ -780,7 +830,7 @@ class RefusalRollbackTest(Scripts):
         self.stub("chmod", f'#!/bin/sh\ncase "$*" in *"/tpotce/.env") exit 1 ;; esac\nexec {real} "$@"\n')
         tgz = self.tgz()
         self.old_updater()
-        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(tgz)}", TPOT_MARKS="1")
+        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(tgz)}", TPOT_MARKS="1")
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 1, output)
         # the checkout is back, the files are tried one after the other
@@ -804,7 +854,7 @@ class RefusalRollbackTest(Scripts):
         tgz = self.tgz()
         self.old_updater()
         Path(self.tpotce, ".git", "index.lock").touch()
-        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(tgz)}", TPOT_MARKS="1")
+        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(tgz)}", TPOT_MARKS="1")
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 1, output)
         self.assertIn("index.lock", output)
@@ -823,18 +873,18 @@ class RefusalRollbackTest(Scripts):
                 archive = self.archive(self.release if commit else None)
                 for setup in (f"myOLD_UPDATER_RAN={shlex.quote(archive)}",
                               f"myPREPARED=1 myARCHIVE={shlex.quote(archive)}"):
-                    result = self.refuse(setup)
+                    result = self.refuse("platform", setup)
                     self.assert_left_alone(result, (f"~/tpotce/restore.sh -f {archive} -c",))
 
     def test_a_disabled_service_stays_stopped_unless_s_asks(self):
         self.systemctl("disabled")
         archive = self.archive()
-        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(archive)}")
+        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(archive)}")
         self.assertIn(f"restore.sh -f {archive} -c", self.calls(), result.stdout + result.stderr)
         self.assertNotIn("systemctl start", self.calls())
         self.assertIn("'sudo systemctl start tpot' brings it back", self.summary(result.stdout))
         Path(self.home, "calls").unlink()
-        result = self.refuse(f"myOLD_UPDATER_RAN={shlex.quote(archive)} mySTART=1")
+        result = self.refuse("platform", f"myOLD_UPDATER_RAN={shlex.quote(archive)} mySTART=1")
         self.assertIn("systemctl start tpot.service", self.calls(), result.stdout + result.stderr)
 
     def test_a_run_of_its_own_changes_nothing(self):
@@ -866,7 +916,9 @@ class SummaryTest(Scripts):
         result = self.run_plain(UPDATE_SH, "-y", cwd=self.tpotce)
         self.assertEqual(result.returncode, 1)
         tail = result.stdout[result.stdout.index("### The update did not finish"):]
-        self.assertIn("### [FAILED] - 20.06.0 cannot be upgraded automatically", tail)
+        self.assertIn("### [FAILED] - " + ops.UPDATE_REFUSALS[4].format(
+            target=release.read_version(), installed="20.06.0"), tail)
+        self.assertIn("### [NEXT] - " + ops.FRESH_INSTALL_HINT.format(target=release.read_version()), tail)
 
     def test_the_summary_keeps_the_exit_code(self):
         cases = (('fuDID ok "Pulled."; exit 0', 0, ["### T-Pot is updated", "### [OK] - Pulled."]),
