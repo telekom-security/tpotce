@@ -27,6 +27,7 @@ from tpotctl.tests import test_scripts as base
 
 REPO = base.REPO
 BUILDER = os.path.join(REPO, "docker", "_builder", "builder.sh")
+SOURCE_BUILDER = BUILDER
 SETUP = os.path.join(REPO, "docker", "_builder", "setup_builder.sh")
 ENVFILE = os.path.join(REPO, "docker", "_builder", "builder.defaults.env")
 LOCAL = os.path.join(REPO, "docker", "_builder", "builder.settings.conf")
@@ -35,6 +36,12 @@ VERSION = release.IMAGE_VERSION
 # the platforms buildx lists on an arm64 host with the QEMU emulators of tonistiigi/binfmt --install all
 THIRTEEN = ("linux/arm64, linux/amd64, linux/amd64/v2, linux/amd64/v3, linux/riscv64, linux/ppc64le, linux/s390x, "
             "linux/386, linux/mips64le, linux/mips64, linux/loong64, linux/arm/v7, linux/arm/v6")
+
+
+def restore_builder(path):
+    global BUILDER
+    BUILDER = path
+
 
 DOCKER = r"""#!/bin/sh
 echo "docker $* | TPOT_VERSION=${TPOT_VERSION:-} TPOT_DOCKER_REPO=${TPOT_DOCKER_REPO:-} TPOT_GHCR_REPO=${TPOT_GHCR_REPO:-}" >> "$HOME/calls"
@@ -103,10 +110,11 @@ STUBS = {
 }
 
 
-def at_terminal(args, env, answers="", timeout=90, cwd=None, script=BUILDER):
+def at_terminal(args, env, answers="", timeout=90, cwd=None, script=None):
     """Runs builder.sh (as script names it, from cwd) in a pty (stdin, stdout and stderr) with the answers
     typed ahead; rc, output. It ends with the script; the timeout only counts for one that hangs (a machine
     busy with other suites made 30 s too tight for the menu walks)."""
+    script = script or BUILDER
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 120, 0, 0))
     proc = subprocess.Popen(["bash", script] + list(args), env=env, stdin=slave, stdout=slave, stderr=slave,
@@ -139,6 +147,27 @@ class BuilderHarness(base.Harness):
 
     def setUp(self):
         super().setUp()
+        global BUILDER
+        self.source_builder = BUILDER
+        self.checkout = os.path.join(self.home, "checkout")
+        builder_dir = os.path.join(self.checkout, "docker", "_builder")
+        os.makedirs(builder_dir)
+        os.makedirs(os.path.join(self.checkout, "docker", "_tests"))
+        os.makedirs(os.path.join(self.checkout, "installer", "lib"))
+        self.test_builder = os.path.join(builder_dir, "builder.sh")
+        real_builder_dir = os.path.realpath(builder_dir)
+        self.test_envfile = os.path.join(real_builder_dir, "builder.defaults.env")
+        self.test_compose = os.path.join(real_builder_dir, "docker-compose.yml")
+        shutil.copy2(SOURCE_BUILDER, self.test_builder)
+        shutil.copy2(ENVFILE, self.test_envfile)
+        shutil.copy2(COMPOSE, self.test_compose)
+        os.symlink(os.path.join(REPO, "docker", "_tests", "tests"),
+                   os.path.join(self.checkout, "docker", "_tests", "tests"))
+        shutil.copy2(os.path.join(REPO, "installer", "lib", "ui.sh"),
+                     os.path.join(self.checkout, "installer", "lib", "ui.sh"))
+        self.checkout_version_file(release.IMAGE_VERSION)
+        BUILDER = os.path.realpath(self.test_builder)
+        self.addCleanup(restore_builder, self.source_builder)
         for name, text in STUBS.items():
             self.stub(name, text)
         self.log = os.path.join(self.home, "log")
@@ -152,6 +181,12 @@ class BuilderHarness(base.Harness):
 
     def version_file(self, text):
         path = os.path.join(self.home, "version")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+        return path
+
+    def checkout_version_file(self, text):
+        path = os.path.join(self.checkout, "version")
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text + "\n")
         return path
@@ -254,7 +289,7 @@ class CliTest(BuilderHarness):
                     self.assertIn("/", argv[0], command)
                     folder = os.path.dirname(script)
                     self.assertEqual(os.path.realpath(os.path.join(folder, argv[0])),
-                                     os.path.realpath(BUILDER))
+                                     os.path.realpath(script))
                     check = subprocess.run([argv[0], "-h"], cwd=folder, env=self.terminal_env(),
                                            capture_output=True, text=True, timeout=60)
                     self.assertEqual(check.returncode, 0, check.stderr)
@@ -783,7 +818,7 @@ class BuildTest(BuilderHarness):
         build = [line for line in self.calls() if " build cowrie" in line]
         self.assertEqual(len(build), 1, self.calls())
         # the compose file of the builder from any folder, its defaults file, and the builder by name
-        self.assertIn(f"compose --env-file {ENVFILE} -f {COMPOSE} --progress plain "
+        self.assertIn(f"compose --env-file {self.test_envfile} -f {self.test_compose} --progress plain "
                       "build cowrie --builder mybuilder", build[0])
         self.assertNotIn("--push", build[0])
         self.assertFalse(os.path.exists(os.path.join(self.log, "override.yml")))
@@ -911,6 +946,7 @@ class PushTest(BuilderHarness):
         return [line.split(" | ")[0] for line in self.calls() if line.startswith("docker login")]
 
     def test_a_push_of_a_month_release_is_refused(self):
+        self.checkout_version_file("26.12")
         month = self.version_file("26.12")
         for args in (["-p"], ["--push-hub"], ["--push-ghcr"],
                      ["-a", "amd64", "-p", "-t", "26.12-amd64"]):
@@ -926,6 +962,15 @@ class PushTest(BuilderHarness):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.builds(), ["tpotinit"])
         self.assertTrue(any("TPOT_VERSION=26.12 " in line for line in self.calls() if " build " in line), self.calls())
+
+    def test_actual_monthly_checkout_refuses_push_with_non_month_override(self):
+        self.assertTrue(release.is_month_release(base.read("version").strip()))
+        result = self.run_script(SOURCE_BUILDER, "-p", "-y",
+                                 env=self.env(TPOT_BUILDER_VERSION_FILE=self.version_file(release.IMAGE_VERSION)))
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 2, out)
+        self.assertIn("T-Pot 26.12 images are built locally only", out)
+        self.assertEqual(self.builds(), [])
 
     def test_push_needs_login_noninteractive(self):
         rc, out = self.builder("-p", "-l", "off", STUB_LOGIN_RC="1")
@@ -1500,7 +1545,7 @@ class SetupTest(BuilderHarness):
     def test_setup_manual_build_command_names_both_compose_files(self):
         rc, out = self.builder("--setup")
         self.assertEqual(rc, 0, out)
-        self.assertIn(f"docker compose --env-file {ENVFILE} -f {COMPOSE} build tpotinit", out)
+        self.assertIn(f"docker compose --env-file {self.test_envfile} -f {self.test_compose} build tpotinit", out)
 
     def test_check_with_a_ready_builder(self):
         rc, out = self.builder("--check")
@@ -2120,6 +2165,7 @@ class MenuTest(BuilderHarness):
     QUIT = "4\n"
 
     def test_menu_does_not_offer_a_push_of_a_month_release(self):
+        self.checkout_version_file("26.12")
         answers = "1\n1\n1\n" + "n\n2\nn\nn\n" + "2\n" + self.QUIT
         rc, out = at_terminal([], self.terminal_env(TPOT_BUILDER_VERSION_FILE=self.version_file("26.12")),
                               answers=answers)

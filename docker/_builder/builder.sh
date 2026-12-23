@@ -941,7 +941,13 @@ fuPLATFORMS () {
 }
 
 fuPUSHING () { [ -n "${myPUSH_HUB}${myPUSH_GHCR}" ]; }
-fuPUSH_LOCKED () { [[ "$(fuRELEASE)" =~ ^[0-9]{2}\.(0[1-9]|1[0-2])$ ]]; }
+fuPUSH_RELEASE () {
+  local myV=""
+  [ -r "${myREPO}/version" ] && { IFS= read -r myV < "${myREPO}/version" || true; }
+  myV="${myV//[[:space:]]/}"
+  echo "${myV}"
+}
+fuPUSH_LOCKED () { [[ "$(fuPUSH_RELEASE)" =~ ^[0-9]{2}\.(0[1-9]|1[0-2])$ ]]; }
 fuLIMITED () { fuPUSHING && [ "${myLIMIT}" != "off" ]; }
 fuONE_REGISTRY () { fuPUSHING && [ "${myPUSH_HUB}" != "${myPUSH_GHCR}" ]; }
 fuOVERRIDE_NEEDED () { [ "${myARCH}" != "both" ] || fuONE_REGISTRY; }
@@ -1583,7 +1589,7 @@ fuRUN () {
   mySUMMARY=()
   fuSETTINGS
   if fuPUSHING && fuPUSH_LOCKED; then
-    myREL=$(fuRELEASE)
+    myREL=$(fuPUSH_RELEASE)
     fuUI_ERROR "T-Pot ${myREL} images are built locally only for now; leave out -p, --push-hub and --push-ghcr."
     return 2
   fi
@@ -1915,7 +1921,7 @@ fuMENU_OPTIONS () {
   myMENU_ARCH=1
   myPUSH_HUB="" myPUSH_GHCR=""
   if fuPUSH_LOCKED; then
-    fuUI_WARN "T-Pot $(fuRELEASE) images are built locally only for now; leave out -p, --push-hub and --push-ghcr."
+    fuUI_WARN "T-Pot $(fuPUSH_RELEASE) images are built locally only for now; leave out -p, --push-hub and --push-ghcr."
   else
     if fuYES --default no "Push the images to Docker Hub (${myHUB})?" "Push" "No"; then myPUSH_HUB=1; fi
     if fuYES --default no "Push the images to GHCR (${myGHCR})?" "Push" "No"; then myPUSH_GHCR=1; fi
