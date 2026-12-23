@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "opensearch": null,
+  "data_schema": null,
+  "host_version": null,
+  "one_way": null,
+  "sensor_contract": null,
+  "hive_accepts": null,
+  "min_from_build": null,
+  "requires": {"debian": ["13"], "docker": "28.0", "compose": "2.24.4"},
+  "services": {"removed": [], "renamed": {}}
+}
