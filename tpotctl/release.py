@@ -90,11 +90,12 @@ SMOKE_HELP = tuple(f"docker/_tests/tests/{name}.sh" for name in
 PLACES = (
     Place(("env.example",), r"^TPOT_VERSION=" + V + r"\s*$", "TPOT_VERSION of the defaults (image tag)",
           follows="image"),
-    Place(("docker/_builder/.env",), r"^TPOT_VERSION=" + V + r"\s*$", "the tag the builder builds and pushes",
+    Place(("docker/_builder/builder.defaults.env",), r"^TPOT_VERSION=" + V + r"\s*$",
+          "the tag the builder builds and pushes",
           follows="image"),
     Place(("docker/*/docker-compose.yml", "docker/*/*/docker-compose.yml"),
           r'^\s*image:\s*"?' + IMAGE + r'"?\s*$', "image tags of the standalone compose file of each service",
-          skip=("docker/_builder/docker-compose.yml",           # takes ${TPOT_VERSION} of docker/_builder/.env
+          skip=("docker/_builder/docker-compose.yml",           # takes ${TPOT_VERSION} of builder.defaults.env
                 "docker/deprecated/*/docker-compose.yml"),      # see EXCLUDED
           follows="image"),
     Place(("CITATION.cff",), r"^title: T-Pot " + V + r"\s*$", "CITATION.cff title", follows="image"),
@@ -430,7 +431,7 @@ def unlisted(root=ROOT, version=None, image=IMAGE_VERSION) -> List[str]:
     out = []
     for literal in dict.fromkeys((version, image)):
         done = subprocess.run(["git", "-C", str(root), "grep", "-I", "-l", "-F", "-e", literal,
-                               "--", ".", ":(exclude).env"],
+                               "--", ".", ":(exclude).env", ":(exclude)docker/_builder/.env"],
                               capture_output=True, text=True, timeout=60)
         if done.returncode not in (0, 1):
             raise ReleaseError("git grep failed: " + done.stderr.strip())

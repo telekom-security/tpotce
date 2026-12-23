@@ -107,6 +107,23 @@ class CheckTest(unittest.TestCase):
     def test_runtime_env_is_not_a_release_place(self):
         self.assertFalse(any(".env" in place.paths for place in release.PLACES))
 
+    def test_builder_defaults_are_an_image_place_not_a_dotenv(self):
+        places = tuple(place for place in release.PLACES
+                       if "docker/_builder/builder.defaults.env" in place.paths)
+        self.assertEqual(len(places), 1)
+        self.assertEqual(places[0].follows, "image")
+        self.assertFalse(any("docker/_builder/.env" in place.paths for place in release.PLACES))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "docker/_builder/builder.defaults.env")
+            path.parent.mkdir(parents=True)
+            path.write_text("TPOT_VERSION=24.04.2\n")
+            self.assertEqual(release.check(Path(tmp), places=places, pending=(), version="27.03"), [])
+            path.write_text("TPOT_VERSION=27.03\n")
+            problems = release.check(Path(tmp), places=places, pending=(), version="27.03")
+            self.assertTrue(any("builder.defaults.env" in problem and "27.03" in problem
+                                for problem in problems), problems)
+
     def test_every_place_has_the_version(self):
         self.assertEqual(release.check(ROOT), [])
         result = run("check")
@@ -131,17 +148,18 @@ class CheckTest(unittest.TestCase):
     def test_a_wrong_or_lost_place_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             copy_of_the_places(tmp)
-            env = Path(tmp, "docker/_builder/.env")
+            env = Path(tmp, "docker/_builder/builder.defaults.env")
             env.write_text(env.read_text().replace("TPOT_VERSION=" + release.IMAGE_VERSION, "TPOT_VERSION=1.0.0"))
             html = Path(tmp, "docker/nginx/dist/html/index.html")
             html.write_text(html.read_text().replace('class="version"', 'class="other-text"'))
             problems = release.check(Path(tmp))
             self.assertEqual(len(problems), 2, problems)
-            self.assertTrue(any("docker/_builder/.env" in p and "1.0.0" in p for p in problems), problems)
+            self.assertTrue(any("docker/_builder/builder.defaults.env" in p and "1.0.0" in p
+                                for p in problems), problems)
             self.assertTrue(any("index.html" in p and "not found" in p for p in problems), problems)
             result = run("check", "--root", tmp)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("docker/_builder/.env", result.stdout + result.stderr)
+            self.assertIn("docker/_builder/builder.defaults.env", result.stdout + result.stderr)
 
 
 class SetVersionTest(unittest.TestCase):
@@ -444,7 +462,9 @@ class HardCodedTest(unittest.TestCase):
         root = tempfile.mkdtemp(prefix="tpot-release-")
         self.addCleanup(shutil.rmtree, root, True)
         for name, text in files.items():
-            Path(root, name).write_text(text)
+            path = Path(root, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
         subprocess.run(["git", "init", "-q", root], check=True, timeout=30)
         subprocess.run(["git", "-C", root, "add", *files], check=True, timeout=30)
         return root
@@ -497,6 +517,13 @@ class HardCodedTest(unittest.TestCase):
             subprocess.run(["git", "-C", tmp, "add", "version", "env.example", ".env"], check=True, timeout=30)
 
             self.assertEqual(release.unlisted(Path(tmp)), [])
+
+    def test_legacy_builder_dotenv_is_not_scanned(self):
+        root = self.git_repo({
+            "version": "27.03\n",
+            "docker/_builder/.env": "TPOT_VERSION=24.04.2\n",
+        })
+        self.assertEqual(release.unlisted(Path(root)), [])
 
     def test_scripts_read_the_version_centrally(self):
         found = release.literals_in_scripts(ROOT)

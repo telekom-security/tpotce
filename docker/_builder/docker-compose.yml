@@ -1,5 +1,5 @@
 # T-Pot Docker Compose Image Builder (use only for building docker images)
-# Settings in .env
+# Non-secret defaults are in builder.defaults.env.
 
 ##################
 #### Anchors

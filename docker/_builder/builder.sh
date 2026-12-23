@@ -8,8 +8,8 @@
 # terminal it never asks. -h shows the options and the exit codes. Linux only (a build
 # host, a VM, WSL2). Any user Docker answers to (root, the docker group, rootless
 # Docker); root only for the upload limit (tc) while pushing. The settings of a checkout
-# (--set, --unset, --show-config, Settings in the menu) are in docker/_builder/.env.local
-# (not in git) over docker/_builder/.env.
+# (--set, --unset, --show-config, Settings in the menu) are in docker/_builder/builder.settings.conf
+# (not in git) over docker/_builder/builder.defaults.env.
 
 # CDPATH="": with an exported CDPATH cd prints the folder it found there, into the path
 myDIR="$(CDPATH="" cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -280,8 +280,8 @@ myUI_LOGO=1
 
 myBUILDER="mybuilder"
 myCOMPOSE="${myDIR}/docker-compose.yml"
-myENVFILE="${myDIR}/.env"
-myLOCALFILE="${TPOT_BUILDER_ENV_LOCAL:-${myDIR}/.env.local}"
+myENVFILE="${myDIR}/builder.defaults.env"
+myLOCALFILE="${TPOT_BUILDER_ENV_LOCAL:-${myDIR}/builder.settings.conf}"
 myLOGDIR="${TPOT_BUILDER_LOG_DIR:-${myDIR}/log}"
 myLOG="${myLOGDIR}/builder.log"
 myTESTDIR="${TPOT_BUILDER_TESTS_DIR:-${myREPO}/docker/_tests/tests}"
@@ -296,8 +296,8 @@ myDEFAULT_HUB="dtagdevsec"
 myDEFAULT_GHCR="ghcr.io/telekom-security"
 mySTOP_TIMEOUT="${TPOT_BUILDER_STOP_TIMEOUT:-10}" # seconds for the builds to end on a signal
 myGROUP_NAMES="honeypots nsm elk tools"
-# the settings (fuCONFIG): an option, else the environment, else .env.local, else .env,
-# else the built-in default. The version is none: the file version, -t for one run
+# the settings (fuCONFIG): an option, else the environment, else builder.settings.conf,
+# else builder.defaults.env, else the built-in default. The version is none: the file version, -t for one run
 mySETTING_KEYS="TPOT_DOCKER_REPO TPOT_GHCR_REPO TPOT_BUILDER_ARCH TPOT_BUILDER_JOBS TPOT_BUILDER_LIMIT"
 # the environment as it came, before fuSETTINGS exports the values of a run (fuCONFIG_GET
 # reads them as myENV_<key without TPOT_>)
@@ -429,9 +429,9 @@ v<version>), i.e. <version>-arm64" \
     --opt "--check" "Check the buildx builder 'mybuilder' (platforms, QEMU)" \
     --opt "--setup" "Set up the builder 'mybuilder' and QEMU for multi-arch builds" \
     --opt "--uninstall" "Remove that setup again (builder, QEMU handlers, images)" \
-    --opt "--set KEY=VALUE" "Keep a setting in docker/_builder/.env.local (not in git), once per key:
+    --opt "--set KEY=VALUE" "Keep a setting in docker/_builder/builder.settings.conf (not in git), once per key:
 ${mySETTING_KEYS// /, }" \
-    --opt "--unset KEY" "Remove a setting from docker/_builder/.env.local" \
+    --opt "--unset KEY" "Remove a setting from docker/_builder/builder.settings.conf" \
     --opt "--show-config" "Show every setting and where it comes from" \
     --opt "-h, --help" "Show this help" \
     --example "sudo ./builder.sh -y" "Build every image for both platforms" \
@@ -441,8 +441,8 @@ ${mySETTING_KEYS// /, }" \
     --note "Run these examples from docker/_builder in your checkout. The builder is not installed
 in PATH: use ./builder.sh, not builder.sh (also with sudo). From another folder, use
 its relative or full path, e.g. sudo ~/tpotce/docker/_builder/builder.sh -h." \
-    --note "A setting comes from an option, else the environment, else docker/_builder/.env.local,
-else docker/_builder/.env, else the built-in default. The version is no setting: the file
+    --note "A setting comes from an option, else the environment, else docker/_builder/builder.settings.conf,
+else docker/_builder/builder.defaults.env, else the built-in default. The version is no setting: the file
 version of the checkout, -t for one run." \
     --note "Exit codes: 0 done, 1 an image failed, 2 a wrong option, 3 the environment (Linux, Docker,
 builder, QEMU, login, tc, root for the limit), 4 built but a smoke test failed, 130
@@ -659,7 +659,7 @@ fuSHORT () {
 
 fuRELEASE_FROM () {
   # the release version and where it comes from, <version>|<origin>: the file version of
-  # the checkout, else TPOT_VERSION of the environment, else that of docker/_builder/.env.
+  # the checkout, else TPOT_VERSION of the environment, else that of docker/_builder/builder.defaults.env.
   # Never the .env of the checkout (that of an installed T-Pot) nor myUI_VERSION (only
   # the credits of the banner); -t is the version of one run over it (fuSETTINGS)
   local myV=""
@@ -679,7 +679,7 @@ fuRELEASE () {
 
 fuCONFIG_GET () {
   # fuCONFIG_GET <key> [files]: <value>|<origin> of a setting without the options: the
-  # environment (not with files), else .env.local, else .env, else the built-in default
+  # environment (not with files), else builder.settings.conf, else builder.defaults.env, else the built-in default
   local myKEY="$1" myVAR myV
   myVAR="myENV_${myKEY#TPOT_}"
   if [ "${2:-}" != "files" ] && [ -n "${!myVAR:-}" ]; then echo "${!myVAR}|environment"; return 0; fi
@@ -711,7 +711,7 @@ fuCONFIG () {
   # from in myFROM_*, what the files say without the environment in myFILES_* (what the
   # command line of the menu leaves out), and myARCH / myJOBS / myLIMIT (an option over
   # them); rc 2 for a value that is used and wrong, with where it comes from, rc 3 for an
-  # .env.local that is no text (its keys would go unseen)
+  # builder.settings.conf that is no text (its keys would go unseen)
   local myKEY myOUT myVAL myFROM
   fuLOCAL_TEXT || return 3
   for myKEY in ${mySETTING_KEYS}; do
@@ -726,8 +726,8 @@ fuCONFIG () {
     if [ -z "$(fuCONFIG_OPTION "${myKEY}")" ]; then
       if ! fuSETTING_CHECK "${myKEY}" "${myVAL}"; then
         fuUI_ERROR "${myKEY}=${myVAL} (${myFROM}): ${mySETTING_WHY}"
-        # the environment wins over .env.local: --set would not help; --unset removes a key
-        # of .env.local only, the tracked .env stays (--set overrides it)
+        # the environment wins over builder.settings.conf: --set would not help; --unset removes a key
+        # of builder.settings.conf only, the tracked builder.defaults.env stays (--set overrides it)
         if [ "${myFROM}" = "environment" ]; then
           fuUI_HINT "Change it in the environment, or remove it there: unset ${myKEY}" >&2
         elif [ "${myFROM}" = "$(fuSHORT "${myENVFILE}")" ]; then
@@ -752,7 +752,7 @@ fuCONFIG () {
 
 fuSHOW_CONFIG () {
   # --show-config: every setting as KEY=VALUE with where it comes from, the version too;
-  # rc 3 for an .env.local that is no text
+  # rc 3 for builder.settings.conf that is no text
   local myKEY myOUT myVAL myFROM
   fuLOCAL_TEXT || return 3
   printf '%s\n' "# The settings of the image builder: an option, else the environment, else" \
@@ -780,7 +780,7 @@ fuWRITE_IN_PLACE () {
 }
 
 fuLOCAL_WRITE () {
-  # fuLOCAL_WRITE <key> [value]: the key in .env.local set to the value (on its first
+  # fuLOCAL_WRITE <key> [value]: the key in builder.settings.conf set to the value (on its first
   # line, later ones of it go) or, without a value, removed. The new text is made in
   # full first, then written in place, so mode, owner, the other lines, their CRLF and
   # a BOM stay; a new file gets a header. A write that fails half way puts the old text
@@ -794,7 +794,7 @@ fuLOCAL_WRITE () {
     [ -w "$(dirname -- "${myLOCALFILE}")" ] || return 1
     myCREATE=1
     printf -v myNEW '%s\n' "# The settings of the T-Pot image builder in this checkout (not in git), over" \
-      "# docker/_builder/.env. Use --set KEY=VALUE / --unset KEY, or Settings in" \
+      "# docker/_builder/builder.defaults.env. Use --set KEY=VALUE / --unset KEY, or Settings in" \
       "# its menu. An option or the environment wins over them; -h names the keys." \
       "${myKEY}=${2-}"
   else
@@ -833,7 +833,7 @@ fuLOCAL_WRITE () {
 }
 
 fuLOCAL_TEXT () {
-  # rc 0 when .env.local is text the builder can read and write as lines (or not there);
+  # rc 0 when builder.settings.conf is text the builder can read and write as lines (or not there);
   # a NUL byte (a binary file, UTF-16) is none: rc 1 with why, the file stays
   local myTEXT
   [ -r "${myLOCALFILE}" ] || return 0
@@ -843,7 +843,7 @@ fuLOCAL_TEXT () {
 }
 
 fuLOCAL_FAILED () {
-  # fuLOCAL_FAILED <rc of fuLOCAL_WRITE>: why .env.local was not written, rc 3
+  # fuLOCAL_FAILED <rc of fuLOCAL_WRITE>: why builder.settings.conf was not written, rc 3
   local myPATH="${myLOCALFILE}" myFOLDER
   myFOLDER=$(dirname -- "${myLOCALFILE}")
   if [ "$1" -eq 3 ]; then
@@ -868,14 +868,14 @@ fuLOCAL_FAILED () {
 
 fuENV_WINS () {
   # fuENV_WINS <key>: a warning when the environment of this run sets the key, it wins
-  # over .env.local
+  # over builder.settings.conf
   local myVAR="myENV_${1#TPOT_}"
   [ -n "${!myVAR:-}" ] || return 0
   fuUI_WARN "$1=${!myVAR} of the environment wins over it (unset $1 for the file to count)."
 }
 
 fuSAVE_SETTINGS () {
-  # fuSAVE_SETTINGS <KEY=VALUE | KEY> ...: set or remove them in .env.local; rc 3 when
+  # fuSAVE_SETTINGS <KEY=VALUE | KEY> ...: set or remove them in builder.settings.conf; rc 3 when
   # it cannot be written
   local myITEM myRC
   fuLOCAL_TEXT || return 3
@@ -1552,7 +1552,7 @@ fuDESCRIBE () {
 
 fuCOMMAND_LINE () {
   # the same run without the menu, also elsewhere (cron, sudo without the environment):
-  # what .env.local, .env or the built-in default say goes without saying (myFILES_*),
+  # what builder.settings.conf, builder.defaults.env or the built-in default say goes without saying (myFILES_*),
   # a value of the environment or of the menu is an option
   local -a myC=()
   ! fuROOT || [ -z "${SUDO_USER:-}" ] || myC+=(sudo)
@@ -1734,7 +1734,7 @@ fuCHECK () {
   local myOUT myPLAT myRC=0 myA myV
   local -a myITEMS=()
   fuUI_BANNER "Builder Setup" "Checking the buildx builder '${myBUILDER}'"
-  # TPOT_BUILDER_ARCH below: not from an .env.local that is no text
+  # TPOT_BUILDER_ARCH below: not from builder.settings.conf that is no text
   fuLOCAL_TEXT || return 3
   fuDOCKER_READY || return 3
   myHOST=$(fuHOST_ARCH) || myHOST=""
@@ -1781,7 +1781,7 @@ fuCHECK () {
 
 fuSETUP () {
   # --setup: mybuilder and QEMU for linux/amd64 and linux/arm64
-  local myC
+  local myC myENVFILE_ARG myCOMPOSE_ARG
   fuUI_BANNER "Builder Setup" "Setting up Docker for multi-arch builds." \
               "Requires the Docker packages of https://get.docker.com/"
   fuDOCKER_READY || return 3
@@ -1792,9 +1792,11 @@ fuSETUP () {
     return 3
   fi
   myC=$(printf '%q' "${mySELF}")
+  myENVFILE_ARG=$(printf '%q' "${myENVFILE}")
+  myCOMPOSE_ARG=$(printf '%q' "${myCOMPOSE}")
   fuUI_SUMMARY "Builder Setup" "ok:'${myBUILDER}' builds linux/amd64 and linux/arm64" \
     "next:Build: ${myC} (a menu) or ${myC} -y" \
-    "next:One image by hand: cd $(printf '%q' "${myDIR}") && docker compose build tpotinit" \
+    "next:One image by hand: docker compose --env-file ${myENVFILE_ARG} -f ${myCOMPOSE_ARG} build tpotinit" \
     "info:Segmentation faults in arm64 builds: ${myC} --uninstall, then ${myC} --setup" || true
   return 0
 }
@@ -2037,7 +2039,7 @@ fuMENU_BUILD () {
 
 fuMENU_SETTINGS () {
   # Settings: every key one by one, Keep first; then what changes, Save or Back. Saved
-  # into .env.local like --set / --unset, the run takes them at once
+  # into builder.settings.conf like --set / --unset, the run takes them at once
   local myKEY myOUT myVAL myFROM myNAME myOTHER myWHAT
   local -a myCHANGES=() myITEMS=() myTEXTS=()
   # a file that turned into no text while the menu ran: no value of it to show
@@ -2059,9 +2061,12 @@ fuMENU_SETTINGS () {
     esac
     [ -z "${myOTHER}" ] || myITEMS+=("${myOTHER}")
     if fuENV_HAS "${myLOCALFILE}" "${myKEY}"; then
-      myITEMS+=("Remove the setting (back to .env or the default):unset")
+      myITEMS+=("Remove the setting (back to builder defaults):unset")
     fi
-    # the files of the builder by their names, so that the question fits 76 columns
+    case "${myFROM}" in
+      *builder.settings.conf) myFROM="local settings" ;;
+      *builder.defaults.env) myFROM="defaults" ;;
+    esac
     fuASK myWHAT fuUI_CHOOSE "${myNAME} (${myKEY}): ${myVAL} (${myFROM#docker/_builder/})" "${myITEMS[@]}"
     # what is typed is a value, also one named like a choice (a repository keep)
     myOUT="${myWHAT}"
@@ -2071,7 +2076,7 @@ fuMENU_SETTINGS () {
     done
     case "${myWHAT}" in
       keep) ;;
-      unset) myCHANGES+=("${myKEY}"); myTEXTS+=("info:${myKEY} removed (back to .env or the default)") ;;
+      unset) myCHANGES+=("${myKEY}"); myTEXTS+=("info:${myKEY} removed (back to builder defaults)") ;;
       *) myCHANGES+=("${myKEY}=${myOUT}"); myTEXTS+=("info:${myKEY}=${myOUT}") ;;
     esac
   done
@@ -2204,7 +2209,7 @@ fuMAIN () {
     setup) fuSETUP; return $? ;;
     uninstall) fuUNINSTALL; return $? ;;
   esac
-  # rc 2 for a wrong setting, 3 for an .env.local that is no text
+  # rc 2 for a wrong setting, 3 for builder.settings.conf that is no text
   fuCONFIG || return $?
   # the menu only without any option (-y too) at a terminal
   if [ -z "${myYES}" ] && [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ];

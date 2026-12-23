@@ -27,8 +27,8 @@ from tpotctl.tests import test_scripts as base
 REPO = base.REPO
 BUILDER = os.path.join(REPO, "docker", "_builder", "builder.sh")
 SETUP = os.path.join(REPO, "docker", "_builder", "setup_builder.sh")
-ENVFILE = os.path.join(REPO, "docker", "_builder", ".env")
-LOCAL = os.path.join(REPO, "docker", "_builder", ".env.local")
+ENVFILE = os.path.join(REPO, "docker", "_builder", "builder.defaults.env")
+LOCAL = os.path.join(REPO, "docker", "_builder", "builder.settings.conf")
 COMPOSE = os.path.join(REPO, "docker", "_builder", "docker-compose.yml")
 VERSION = base.read("version").strip()
 # the platforms buildx lists on an arm64 host with the QEMU emulators of tonistiigi/binfmt --install all
@@ -156,8 +156,8 @@ class BuilderHarness(base.Harness):
             return hashlib.sha256(handle.read()).hexdigest()
 
     def untouched(self):
-        self.assertEqual(self.digest(ENVFILE), self.tracked, "docker/_builder/.env was written")
-        self.assertEqual(self.digest(LOCAL), self.checkout_local, "docker/_builder/.env.local was written")
+        self.assertEqual(self.digest(ENVFILE), self.tracked, "docker/_builder/builder.defaults.env was written")
+        self.assertEqual(self.digest(LOCAL), self.checkout_local, "docker/_builder/builder.settings.conf was written")
 
     def stub(self, name, text, folder=None):
         path = os.path.join(folder or self.bin, name)
@@ -456,12 +456,13 @@ class CliTest(BuilderHarness):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertNotIn("cd:", result.stderr)
                 self.assertIn("cowrie", result.stdout)
-                # the .env of its folder, named relative to the checkout
+                # the builder defaults of its folder, named relative to the checkout
                 result = self.run_script("docker/_builder/builder.sh", "--show-config",
                                          env=self.env(CDPATH=cdpath), cwd=REPO)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertNotIn("cd:", result.stderr)
-                self.assertRegex(result.stdout, r"TPOT_GHCR_REPO=ghcr.io/telekom-security\s+# docker/_builder/.env")
+                self.assertRegex(result.stdout,
+                                 r"TPOT_GHCR_REPO=ghcr.io/telekom-security\s+# docker/_builder/builder\.defaults\.env")
 
     def test_help_and_readme_say_a_one_platform_push_needs_no_plain_version(self):
         rc, out = self.builder("-h")
@@ -772,8 +773,8 @@ class BuildTest(BuilderHarness):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         build = [line for line in self.calls() if " build cowrie" in line]
         self.assertEqual(len(build), 1, self.calls())
-        # the compose file of the builder from any folder, its .env, and the builder by name
-        self.assertIn(f"compose --env-file {os.path.dirname(COMPOSE)}/.env -f {COMPOSE} --progress plain "
+        # the compose file of the builder from any folder, its defaults file, and the builder by name
+        self.assertIn(f"compose --env-file {ENVFILE} -f {COMPOSE} --progress plain "
                       "build cowrie --builder mybuilder", build[0])
         self.assertNotIn("--push", build[0])
         self.assertFalse(os.path.exists(os.path.join(self.log, "override.yml")))
@@ -824,7 +825,7 @@ class BuildTest(BuilderHarness):
         self.assertEqual(rc, 0, out)
 
     def test_compose_names_the_setting_that_needs_it(self):
-        """No -a, but TPOT_BUILDER_ARCH of .env.local or the environment: the message names that setting
+        """No -a, but TPOT_BUILDER_ARCH of builder.settings.conf or the environment: the message names that setting
         and where it is, not an option nobody gave."""
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_ARCH=host\n")
@@ -864,7 +865,7 @@ class BuildTest(BuilderHarness):
         rc, out = self.builder("-y", myUI_VERSION="1.2.3")
         self.assertEqual(rc, 0, out)
         build = [line for line in self.calls() if " build cowrie" in line][0]
-        # the version of the file version, which wins over docker/_builder/.env in compose
+        # the version of the file version, which wins over docker/_builder/builder.defaults.env in compose
         self.assertIn(f"TPOT_VERSION={VERSION} ", build)
         self.assertIn(f"Version {VERSION},", out)
         self.calls_reset()
@@ -876,7 +877,7 @@ class BuildTest(BuilderHarness):
 
     def test_release_version_order(self):
         """The release version: the file version, else TPOT_VERSION of the environment, else the one of
-        docker/_builder/.env; never the .env of the checkout's root (an installed T-Pot's)."""
+        docker/_builder/builder.defaults.env; never the .env of the checkout's root (an installed T-Pot's)."""
         with open(ENVFILE, encoding="utf-8") as handle:
             builder_env = re.search(r"^TPOT_VERSION=(\S+)", handle.read(), re.M).group(1)
         root = os.path.join(self.home, "root")
@@ -1470,6 +1471,11 @@ class SmokeTest(BuilderHarness):
 
 class SetupTest(BuilderHarness):
 
+    def test_setup_manual_build_command_names_both_compose_files(self):
+        rc, out = self.builder("--setup")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"docker compose --env-file {ENVFILE} -f {COMPOSE} build tpotinit", out)
+
     def test_check_with_a_ready_builder(self):
         rc, out = self.builder("--check")
         self.assertEqual(rc, 0, out)
@@ -1620,7 +1626,7 @@ class SetupTest(BuilderHarness):
                       "the smoke tests (-T) need 2.24.4", out)
 
     def test_check_takes_the_platforms_of_the_environment(self):
-        # TPOT_BUILDER_ARCH of the environment is the one of every run without -a, as one of .env.local
+        # TPOT_BUILDER_ARCH of the environment is the one of every run without -a, as one of builder.settings.conf
         rc, out = self.builder("--check", STUB_COMPOSE_VERSION="2.20.3", TPOT_BUILDER_ARCH="arm64")
         self.assertEqual(rc, 3, out)
         self.assertIn("### [FAILED] - docker compose 2.20.3 is too old: TPOT_BUILDER_ARCH=arm64 of the environment "
@@ -1630,8 +1636,7 @@ class SetupTest(BuilderHarness):
 
 
 class SettingsTest(BuilderHarness):
-    """docker/_builder/.env.local (untracked, TPOT_BUILDER_ENV_LOCAL in the tests): the settings of this
-    checkout over docker/_builder/.env, an option or the environment over them."""
+    """Local settings of this checkout override builder defaults; options and the environment override them."""
 
     def config(self, *args, **extra):
         rc, out = self.builder("--show-config", *args, **extra)
@@ -1647,8 +1652,10 @@ class SettingsTest(BuilderHarness):
         with open(self.local, "rb") as handle:
             return handle.read()
 
-    def test_env_local_is_not_in_git(self):
-        self.assertIn("docker/_builder/.env.local", base.read(".gitignore").splitlines())
+    def test_builder_settings_file_is_not_in_git(self):
+        ignored = base.read(".gitignore").splitlines()
+        self.assertIn("docker/_builder/builder.settings.conf", ignored)
+        self.assertIn("docker/_builder/.env.local", ignored)
 
     def test_set_writes_the_file_and_names_its_origin(self):
         rc, out = self.builder("--set", "TPOT_BUILDER_JOBS=4", "--set", "TPOT_DOCKER_REPO=me")
@@ -1661,7 +1668,8 @@ class SettingsTest(BuilderHarness):
         config = self.config()
         self.assertEqual(config["TPOT_BUILDER_JOBS"], ("4", self.local))
         self.assertEqual(config["TPOT_DOCKER_REPO"], ("me", self.local))
-        self.assertEqual(config["TPOT_GHCR_REPO"], ("ghcr.io/telekom-security", "docker/_builder/.env"))
+        self.assertEqual(config["TPOT_GHCR_REPO"],
+                         ("ghcr.io/telekom-security", "docker/_builder/builder.defaults.env"))
         self.assertEqual(config["TPOT_BUILDER_ARCH"], ("both", "built in"))
         self.assertEqual(config["TPOT_BUILDER_LIMIT"], ("40mbit", "built in"))
         self.assertEqual(config["TPOT_VERSION"][0], VERSION)
@@ -1902,10 +1910,9 @@ class SettingsTest(BuilderHarness):
                 self.assertEqual(self.read_local(), data)
 
     def test_a_wrong_value_of_the_tracked_env_names_that_file(self):
-        """A wrong value in docker/_builder/.env (in git): the hint is to fix it there or to override it with
-        --set in .env.local; --unset would only say it is not set in .env.local."""
+        """A wrong value in tracked defaults: the hint names the source and local override option."""
         root = self.checkout_copy()
-        envfile = os.path.join(root, "docker", "_builder", ".env")
+        envfile = os.path.join(root, "docker", "_builder", "builder.defaults.env")
         with open(envfile, encoding="utf-8") as handle:
             text = handle.read()
         with open(envfile, "w", encoding="utf-8") as handle:
@@ -1913,8 +1920,8 @@ class SettingsTest(BuilderHarness):
         result = self.run_script(os.path.join(root, "docker", "_builder", "builder.sh"), "-y", env=self.env())
         out = result.stdout + result.stderr
         self.assertEqual(result.returncode, 2, out)
-        self.assertIn("TPOT_DOCKER_REPO=My_Repo (docker/_builder/.env)", out)
-        self.assertIn("Fix it in docker/_builder/.env", out)
+        self.assertIn("TPOT_DOCKER_REPO=My_Repo (docker/_builder/builder.defaults.env)", out)
+        self.assertIn("Fix it in docker/_builder/builder.defaults.env", out)
         self.assertIn("--set TPOT_DOCKER_REPO=<value>", out)
         self.assertNotIn("--unset", out)
         self.assertEqual(self.builds(), [])
@@ -1963,29 +1970,72 @@ class SettingsTest(BuilderHarness):
         self.assertEqual(self.config()["TPOT_BUILDER_JOBS"], ("3", self.local))
 
     def checkout_copy(self):
-        """A copy of the files of the checkout the builder reads, so .env.local is at its own place
-        (docker/_builder/.env.local of that copy) and can be written."""
+        """A small checkout with a safe defaults fixture and no generated or user-local config."""
         root = os.path.join(self.home, "checkout")
-        for path in ("version", "installer/lib/ui.sh", "docker/_builder/builder.sh", "docker/_builder/.env",
+        for path in ("version", "installer/lib/ui.sh", "docker/_builder/builder.sh",
                      "docker/_builder/docker-compose.yml"):
             os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
             shutil.copy2(os.path.join(REPO, path), os.path.join(root, path))
+        with open(os.path.join(root, "docker", "_builder", "builder.defaults.env"), "w", encoding="utf-8") as out:
+            out.write("TPOT_DOCKER_REPO=dtagdevsec\n"
+                      "TPOT_GHCR_REPO=ghcr.io/telekom-security\n"
+                      "TPOT_VERSION=24.04.2\n"
+                      "TPOT_AMD64=linux/amd64\n"
+                      "TPOT_ARM64=linux/arm64\n")
         return root
 
+    def test_compose_uses_the_explicit_builder_defaults_file(self):
+        root = self.checkout_copy()
+        builder = os.path.join(root, "docker", "_builder", "builder.sh")
+        result = self.run_script(builder, "-y", "-i", "cowrie", "-n", env=self.env())
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        defaults = os.path.join(root, "docker", "_builder", "builder.defaults.env")
+        self.assertTrue(any(f"compose --env-file {defaults}" in line for line in self.calls()), self.calls())
+
+    def test_saved_settings_use_the_builder_settings_file(self):
+        root = self.checkout_copy()
+        builder = os.path.join(root, "docker", "_builder", "builder.sh")
+        env = self.env()
+        env.pop("TPOT_BUILDER_ENV_LOCAL")
+        result = self.run_script(builder, "--set", "TPOT_BUILDER_JOBS=4", env=env)
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        local = os.path.join(root, "docker", "_builder", "builder.settings.conf")
+        self.assertTrue(os.path.isfile(local), f"builder did not create {local}")
+        with open(local, encoding="utf-8") as handle:
+            self.assertIn("TPOT_BUILDER_JOBS=4\n", handle.read())
+        self.assertFalse(os.path.exists(os.path.join(root, "docker", "_builder", ".env.local")))
+
+    def test_existing_env_local_is_not_read_or_migrated(self):
+        root = self.checkout_copy()
+        builder_dir = os.path.join(root, "docker", "_builder")
+        legacy = os.path.join(builder_dir, ".env.local")
+        with open(legacy, "w", encoding="utf-8") as handle:
+            handle.write("TPOT_BUILDER_JOBS=1\n")
+
+        env = self.env()
+        env.pop("TPOT_BUILDER_ENV_LOCAL")
+        result = self.run_script(os.path.join(builder_dir, "builder.sh"), "--show-config", env=env)
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertNotIn(f"TPOT_BUILDER_JOBS=1 # {legacy}", out)
+        with open(legacy, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "TPOT_BUILDER_JOBS=1\n")
+        self.assertFalse(os.path.exists(os.path.join(builder_dir, "builder.settings.conf")))
+
     def test_the_settings_questions_fit_the_terminal(self):
-        """The question of each setting names it, its value and where that comes from; with the values
-        of a release in each place (.env.local, the environment, .env, built in) it fits in 76 columns
-        (80 less the ### of the plain questions or the frame of gum)."""
+        """The question names each setting, its value and source, and fits the 76-column text area."""
         root = self.checkout_copy()
         builder = os.path.join(root, "docker", "_builder", "builder.sh")
         defaults = {"TPOT_DOCKER_REPO": "dtagdevsec", "TPOT_GHCR_REPO": "ghcr.io/telekom-security",
                     "TPOT_BUILDER_ARCH": "both", "TPOT_BUILDER_JOBS": "16", "TPOT_BUILDER_LIMIT": "800kbit"}
-        local = os.path.join(root, "docker", "_builder", ".env.local")
-        for case in (".env.local", "environment", ".env and built in"):
+        local = os.path.join(root, "docker", "_builder", "builder.settings.conf")
+        for case in ("builder.settings.conf", "environment", "builder.defaults.env and built in"):
             with self.subTest(case=case):
                 env = self.terminal_env()
                 env.pop("TPOT_BUILDER_ENV_LOCAL")
-                if case == ".env.local":
+                if case == "builder.settings.conf":
                     with open(local, "w", encoding="utf-8") as handle:
                         handle.write("".join(f"{key}={value}\n" for key, value in defaults.items()))
                 elif os.path.exists(local):
@@ -2131,7 +2181,7 @@ class MenuTest(BuilderHarness):
 
     def test_menu_the_command_line_names_what_the_environment_set(self):
         """The command line of the summary is the same run elsewhere (cron, sudo without the environment):
-        a value of the environment is in it, one of .env.local or .env goes without saying."""
+        a value of the environment is in it, one from either config file goes without saying."""
         env = self.terminal_env(STUB_PLATFORMS="linux/amd64", TPOT_BUILDER_JOBS="5", TPOT_BUILDER_ARCH="host",
                                 TPOT_DOCKER_REPO="envrepo")
         # build; all images; this host only (the default, the second); no push; with cache; 5 at a time (the
@@ -2139,7 +2189,7 @@ class MenuTest(BuilderHarness):
         rc, out = at_terminal([], env, answers="1\n1\n2\nn\nn\nn\n4\nn\nn\n2\n" + self.QUIT)
         self.assertEqual(rc, 0, out)
         self.assertRegex(out, r"builder\.sh -y -a host -j 5 --docker-repo envrepo\n")
-        # the same values from .env.local: implied
+        # the same values from builder.settings.conf: implied
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_JOBS=5\nTPOT_BUILDER_ARCH=host\nTPOT_DOCKER_REPO=envrepo\n")
         rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"),
@@ -2267,7 +2317,7 @@ class MenuTest(BuilderHarness):
         self.assertNotIn("of built in", out)
         self.assertNotIn("TPOT_BUILDER_ARCH=", out)
         self.assertEqual(self.builds(), [])
-        # TPOT_BUILDER_ARCH=arm64 of .env.local, this host only picked: the choice
+        # TPOT_BUILDER_ARCH=arm64 of builder.settings.conf, this host only picked: the choice
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_ARCH=arm64\n")
         rc, out = at_terminal([], self.terminal_env(STUB_COMPOSE_VERSION="2.20.3"),
@@ -2284,7 +2334,7 @@ class MenuTest(BuilderHarness):
         self.assertNotIn("of the menu", out)
 
     def test_menu_a_setting_with_a_leading_zero_goes_without_saying(self):
-        # TPOT_BUILDER_JOBS=04 of .env.local is 4: taken as it is (enter), no -j 4 in the command line
+        # TPOT_BUILDER_JOBS=04 of builder.settings.conf is 4: taken as it is (enter), no -j 4 in the command line
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_JOBS=04\n")
         rc, out = at_terminal([], self.terminal_env(), answers="1\n1\n1\nn\nn\nn\n\nn\nn\n2\n" + self.QUIT)
