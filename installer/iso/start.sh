@@ -20,7 +20,7 @@ unset CDPATH
 myDIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 myCONF="${myDIR}/iso.conf"
 myDEST="${HOME}/tpotce"
-myBACK="./update.sh -y -b master"
+myBACK="./update.sh -y -b main"
 myLOCK="${TPOT_ISO_LOCK:-/run/lock/tpot-iso.lock}"
 myINSTALLED="${TPOT_ISO_INSTALLED:-/etc/systemd/system/tpot.service}"
 myLOG="${XDG_STATE_HOME:-${HOME}/.local/state}/tpot/start.log"

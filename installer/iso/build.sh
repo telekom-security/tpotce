@@ -56,7 +56,7 @@ myDEBIAN_KEY="DF9B9C49EAA9298432589D76DA87E80D6294BE9B"
 myDEBIAN_KEY_URL="https://www.debian.org/CD/key-DA87E80D6294BE9B.txt"
 myUPSTREAM="https://github.com/telekom-security/tpotce"
 # how a T-Pot installed from a tag or a commit gets back onto a branch update.sh can follow
-myUPDATE_BACK="later on a branch again: ./update.sh -y -b master"
+myUPDATE_BACK="later on a branch again: ./update.sh -y -b main"
 # the Docker image of the build: Debian with the tools of the build, refreshed weekly
 myDOCKER_IMAGE="tpot-iso-build:${myDEBIAN_MAJOR}"
 # the files of the ISO in /tpot (late.sh puts them into the new system), iso.conf is made here
@@ -110,7 +110,7 @@ fuHELP () {
     --about "Builds the T-Pot ISO: the Debian ${myDEBIAN_MAJOR} netinst with \"Install T-Pot\" as the default of its boot menus. The Debian installer asks for the disks, the user and its password as always; after the first boot the T-Pot installer of the ISO starts on the console, without a login. Debian's own entries stay and install a plain Debian." \
     --about "With no option at a terminal it asks: build an ISO, write one to a USB stick, build the ISOs of a release. The netinst is checked against Debian's signed SHA512SUMS, its boot loaders stay untouched (Secure Boot). Linux with xorriso, python3 with pip, gpg, curl and git, or Docker (macOS; git is needed there too)." \
     --opt "-a <arch>" "amd64, arm64 or both (default: the architecture of this machine, with -R both)" \
-    --opt "-b <branch>" "the branch of T-Pot the ISO carries and installs (default: TPOT_BRANCH, the branch of this checkout, master); a tag or a commit works too, but update.sh cannot update such a T-Pot. When its installer starts the ISO offers another one as well" \
+    --opt "-b <branch>" "the branch of T-Pot the ISO carries and installs (default: TPOT_BRANCH, the branch of this checkout, main); a tag or a commit works too, but update.sh cannot update such a T-Pot. When its installer starts the ISO offers another one as well" \
     --opt "-r <repo-url>" "the repository of that T-Pot, the one update.sh follows (default: TPOT_REPO_URL, the origin of this checkout, ${myUPSTREAM})" \
     --opt "-i <netinst>" "a Debian netinst on disk instead of the download (one architecture), checked against Debian's signed SHA512SUMS all the same" \
     --opt "-o <folder>" "where the ISOs go (default: installer/iso/out, with -R installer/iso/out/release-<version>); the downloads stay in installer/iso/out/cache (TPOT_ISO_CACHE)" \
@@ -124,10 +124,10 @@ fuHELP () {
     --opt "-y" "never asks: confirms erasing the stick of -d and replacing the files of a release" \
     --opt "-h" "this help" \
     --example "installer/iso/build.sh" "at a terminal: the menu" \
-    --example "installer/iso/build.sh -a amd64 -b master" "the ISO for x86-64 that installs the master branch" \
+    --example "installer/iso/build.sh -a amd64 -b main" "the ISO for x86-64 that installs the main branch" \
     --example "installer/iso/build.sh -a amd64 -b my-fix -r https://github.com/<you>/tpotce" "an ISO to test a branch of a fork" \
     --example "installer/iso/build.sh -a amd64 -d /dev/sdb" "builds it and writes it to the USB stick /dev/sdb (it asks first)" \
-    --example "installer/iso/build.sh -w installer/iso/out/tpot-master-debian-${myDEBIAN_MAJOR}.x.y-amd64.iso" "writes an ISO, the stick is picked from a list" \
+    --example "installer/iso/build.sh -w installer/iso/out/tpot-main-debian-${myDEBIAN_MAJOR}.x.y-amd64.iso" "writes an ISO, the stick is picked from a list" \
     --example "installer/iso/build.sh -R -s <gpg-key> -U <tag>" "the ISOs of a release for both architectures, signed and uploaded" \
     --note "The ISO asks before it installs anything and never erases a disk on its own. It holds no password or key." \
     --note "The ISO carries T-Pot (one commit as git clone leaves it: the last commit of this checkout when -b and -r are its branch and origin, uncommitted changes are not in it; else the one of the repository), gum and the wheels of the T-Pot Manager for the Python and the glibc of its Debian (the glibc from the netinst, the Python from Debian's archive, asked once per release and kept in the cache): the installer of the ISO needs the internet for the images of T-Pot only." \
@@ -174,12 +174,12 @@ fuGIT () {
 }
 
 fuSOURCE () {
-  # -b and -r win, then the environment, then this checkout (myDEF_*), then master of upstream
+  # -b and -r win, then the environment, then this checkout (myDEF_*), then main of upstream
   # (install.sh: resolve_tpot_source); a detached HEAD gives its commit. rc 1 for one start.sh of
   # the ISO would not take
   myDEF_BRANCH=$(fuGIT rev-parse --abbrev-ref HEAD)
   [ "${myDEF_BRANCH}" != "HEAD" ] || myDEF_BRANCH=$(fuGIT rev-parse HEAD)
-  [ -n "${myDEF_BRANCH}" ] || myDEF_BRANCH="master"
+  [ -n "${myDEF_BRANCH}" ] || myDEF_BRANCH="main"
   myDEF_REPO_URL=$(fuGIT remote get-url origin)
   [ -n "${myDEF_REPO_URL}" ] || myDEF_REPO_URL="${myUPSTREAM}"
   myDEF_REPO_URL=$(fuNORMALIZE_REPO "${myDEF_REPO_URL}")
@@ -268,7 +268,7 @@ fuSNAPSHOT_GIT () {
   local myD="$1" myC="" myKIND="branch" myF
   local -a myG=(git -C "$1" -c core.logAllRefUpdates=false)
   rm -rf "${myD}" && mkdir -p "${myD}" || return 1
-  git -c init.defaultBranch=master init -q --template= "${myD}" || return 1
+  git -c init.defaultBranch=main init -q --template= "${myD}" || return 1
   "${myG[@]}" config --unset core.ignorecase
   "${myG[@]}" config --unset core.precomposeunicode
   "${myG[@]}" remote add origin "${myREPO_URL}" || return 1
@@ -1351,7 +1351,7 @@ fuRELEASE_CHECK () {
       if GIT_TERMINAL_PROMPT=0 fuTIMEOUT 30 git ls-remote --exit-code "${myREPO_URL}" "refs/tags/${myBRANCH}" >/dev/null 2>&1;
         then
           fuUI_ERROR "${myBRANCH} is a tag: the ISOs of a release install a branch (update.sh of T-Pot refuses a detached HEAD)."
-          fuUI_HINT "Build them from the branch of the release, i.e. -b master; -U ${myBRANCH} uploads them to the release of the tag." >&2
+          fuUI_HINT "Build them from the branch of the release, i.e. -b main; -U ${myBRANCH} uploads them to the release of the tag." >&2
         else
           fuUI_ERROR "${myREPO_URL} has no branch ${myBRANCH}."
           fuUI_HINT "git push it first." >&2
@@ -1369,7 +1369,7 @@ fuRELEASE_CHECK () {
       fuUI_HINT "The ISOs carry this checkout, update.sh of their T-Pot follows ${myBRANCH} of the repository: git push (or git pull) first." >&2
       return 1
   fi
-  [ "${myBRANCH}" = "master" ] || fuUI_WARN "The ISOs install ${myBRANCH}, a release usually master."
+  [ "${myBRANCH}" = "main" ] || fuUI_WARN "The ISOs install ${myBRANCH}, a release usually main."
   return 0
 }
 
@@ -1704,26 +1704,31 @@ fuPICK_WRITE () {
 }
 
 fuBRANCHES () {
-  # fuBRANCHES <repository> <file>: the branches of the repository into the file, one per line, master
-  # and dev first, the rest sorted, names start.sh of the ISO would not take left out; the file stays
-  # empty if it cannot be reached (30 seconds at most). rc 0 either way, fuUI_SPIN says nothing then
+  # fuBRANCHES <repository> <file>: main, dev-* in descending order, then the rest sorted, names
+  # start.sh of the ISO would not take left out; the file stays empty if it cannot be reached
+  # (30 seconds at most). rc 0 either way, fuUI_SPIN says nothing then
   local myLS="" myB
   : > "$2"
   myLS=$(GIT_TERMINAL_PROMPT=0 fuTIMEOUT 30 git ls-remote --heads "$1" 2>/dev/null) || return 0
   awk '{ sub("^refs/heads/", "", $2); print $2 }' <<< "${myLS}" | sort | while IFS= read -r myB; do
     fuVALID_BRANCH "${myB}" && echo "${myB}"
-  done | awk '$0 == "master" { m = 1; next } $0 == "dev" { d = 1; next } { rest[++n] = $0 }
-              END { if (m) print "master"; if (d) print "dev"; for (i = 1; i <= n; i++) print rest[i] }' > "$2"
+  done | awk '$0 == "main" { m = 1; next } substr($0, 1, 4) == "dev-" { dev[++d] = $0; next }
+              { rest[++n] = $0 }
+              END {
+                if (m) print "main"
+                for (i = d; i > 0; i--) print dev[i]
+                for (i = 1; i <= n; i++) print rest[i]
+              }' > "$2"
 }
 
 fuMENU_SOURCE () {
   # where the ISO installs T-Pot from: a branch of the repository (its list, the one now selected), a
   # tag or a commit (with the warning that update.sh cannot follow it), another repository and its
   # branches; rc 1 for back
-  local myWHAT myIN myURL="${myREPO_URL}" myB myFOUND myHEADER
+  local myWHAT myIN myURL="${myREPO_URL}" myB myFOUND myHEADER myNEXT_DEV
   local -a myITEMS myLABELS
   while true; do
-    myITEMS=() myFOUND=""
+    myITEMS=() myFOUND="" myNEXT_DEV=""
     myPEEK_FILE=$(mktemp "${TMPDIR:-/tmp}/tpot-iso-branches.XXXXXX") || return 1
     if fuUI_SPIN "Asking ${myURL} for its branches ..." /dev/null fuBRANCHES "${myURL}" "${myPEEK_FILE}" \
        && [ -s "${myPEEK_FILE}" ];
@@ -1731,8 +1736,15 @@ fuMENU_SOURCE () {
         myHEADER="Where does the ISO install T-Pot from? The branches of ${myURL}:"
         while IFS= read -r myB; do
           case "${myB}" in
-            master) myITEMS+=("master (the release):=${myB}") ;;
-            dev) myITEMS+=("dev (development, the next release):=${myB}") ;;
+            main) myITEMS+=("main (the release):=${myB}") ;;
+            dev-*)
+              if [ -z "${myNEXT_DEV}" ];
+                then
+                  myITEMS+=("${myB} (development, the next release):=${myB}")
+                  myNEXT_DEV="${myB}"
+                else
+                  myITEMS+=("${myB}:=${myB}")
+              fi ;;
             *) myITEMS+=("${myB}:=${myB}") ;;
           esac
           [ "${myB}" != "${myBRANCH}" ] || [ "${myURL}" != "${myREPO_URL}" ] || myFOUND=1

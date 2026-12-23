@@ -772,7 +772,7 @@ class PrepareTest(unittest.TestCase):
         write(os.path.join(repo, "tpot"),
               '#!/bin/sh\n{ echo "args $*"; echo "home $HOME"; echo "user $USER"; echo "gum ${TPOT_GUM-}";\n'
               '  echo "calls ${CALLS:-unset}"; } > "$HOME/tpot-setup.txt"\n[ ! -e "$HOME/setup-fails" ]\n', 0o755)
-        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=master"]
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]
         subprocess.run(git + ["init", "-q", repo], check=True)
         subprocess.run(git + ["-C", repo, "add", "-A"], check=True)
         subprocess.run(git + ["-C", repo, "commit", "-qm", "T-Pot"], check=True)
@@ -800,7 +800,7 @@ class PrepareTest(unittest.TestCase):
     def conf(self, commit):
         write(os.path.join(self.share, "iso.conf"),
               "# The T-Pot ISO\nTPOT_REPO_URL=https://github.com/telekom-security/tpotce\n"
-              f"TPOT_BRANCH=master\nTPOT_COMMIT={commit}\n")
+              f"TPOT_BRANCH=main\nTPOT_COMMIT={commit}\n")
 
     def run_prepare(self, *args, **env):
         environ = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": self.calls,
@@ -1317,7 +1317,7 @@ class StartTest(unittest.TestCase):
         self.dev = os.path.join(self.tmp, "dev")
         os.makedirs(self.dev)
         self.text = os.path.join(self.tmp, "tpot-iso.text")
-        self.conf("TPOT_REPO_URL=https://github.com/telekom-security/tpotce", "TPOT_BRANCH=master")
+        self.conf("TPOT_REPO_URL=https://github.com/telekom-security/tpotce", "TPOT_BRANCH=main")
 
     def conf(self, *lines):
         write(os.path.join(self.share, "iso.conf"), "# The T-Pot ISO\n" + "\n".join(lines) + "\n")
@@ -1367,12 +1367,12 @@ class StartTest(unittest.TestCase):
         return result.stdout.strip()
 
     def origin(self, name="origin"):
-        """A repository with the branches master and dev and the tag v1 (an older master), each with an
-        install.sh that names itself; the ISO is built for its master."""
+        """A repository with the branches main and dev and the tag v1 (an older main), each with an
+        install.sh that names itself; the ISO is built for its main."""
         repo = os.path.join(self.tmp, name)
         os.makedirs(repo)
-        self.git("init", "-q", "-b", "master", cwd=repo)
-        for label in ("v1", "master"):
+        self.git("init", "-q", "-b", "main", cwd=repo)
+        for label in ("v1", "main"):
             write(os.path.join(repo, "install.sh"), f'#!/bin/sh\necho "CLONE-{label} $*"\n', 0o755)
             if label == "v1":
                 write(os.path.join(repo, ".env"), "TPOT_VERSION=24.04.1\n")
@@ -1384,26 +1384,26 @@ class StartTest(unittest.TestCase):
         self.git("checkout", "-q", "-b", "dev", cwd=repo)
         write(os.path.join(repo, "install.sh"), '#!/bin/sh\necho "CLONE-dev $*"\n', 0o755)
         self.git("commit", "-q", "-am", "dev", cwd=repo)
-        self.git("checkout", "-q", "master", cwd=repo)
+        self.git("checkout", "-q", "main", cwd=repo)
         url = "file://" + repo
-        self.conf(f"TPOT_REPO_URL={url}", "TPOT_BRANCH=master")
+        self.conf(f"TPOT_REPO_URL={url}", "TPOT_BRANCH=main")
         return url
 
     def clone(self):
         return os.path.join(self.tmp, "tpotce")
 
     def iso_clone(self, url):
-        """~/tpotce as prepare.sh leaves it: the master of the ISO, its commit in iso.conf."""
-        self.git("clone", "-q", "-b", "master", url, self.clone())
+        """~/tpotce as prepare.sh leaves it: the main of the ISO, its commit in iso.conf."""
+        self.git("clone", "-q", "-b", "main", url, self.clone())
         commit = self.git("rev-parse", "HEAD", cwd=self.clone())
-        self.conf(f"TPOT_REPO_URL={url}", "TPOT_BRANCH=master", f"TPOT_COMMIT={commit}")
+        self.conf(f"TPOT_REPO_URL={url}", "TPOT_BRANCH=main", f"TPOT_COMMIT={commit}")
         return commit
 
     def test_hands_over_to_install_sh_with_the_source_of_the_iso(self):
         result = self.run_start()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("INSTALL -b master -r https://github.com/telekom-security/tpotce", result.stdout)
-        self.assertIn("The T-Pot installer starts: T-Pot from https://github.com/telekom-security/tpotce at master.",
+        self.assertIn("INSTALL -b main -r https://github.com/telekom-security/tpotce", result.stdout)
+        self.assertIn("The T-Pot installer starts: T-Pot from https://github.com/telekom-security/tpotce at main.",
                       result.stdout)
         # nobody chose: install.sh asks its own question
         self.assertIn("confirmed= ", result.stdout)
@@ -1414,11 +1414,11 @@ class StartTest(unittest.TestCase):
         self.terminal(TERMINAL_WORKS)
         stub(self.bin, "tty", "echo /dev/tty2\n")
         code, out = self.at_terminal(("Press S to start", b"s"),
-                                     args=("-b", "master", "-r", "https://github.com/telekom-security/tpotce"))
+                                     args=("-b", "main", "-r", "https://github.com/telekom-security/tpotce"))
         self.assertEqual(code, 0, out)
         self.assertIn("Press S to start the T-Pot installer (5 s)", out)
         self.assertEqual(out.count("TERMINAL:1"), 1)
-        self.assertIn("INSTALL -b master -r https://github.com/telekom-security/tpotce", out)
+        self.assertIn("INSTALL -b main -r https://github.com/telekom-security/tpotce", out)
 
     def test_a_branch_with_a_slash_and_a_commit(self):
         self.conf("TPOT_REPO_URL=https://github.com/fork/tpotce", "TPOT_BRANCH=feature/iso")
@@ -1430,8 +1430,8 @@ class StartTest(unittest.TestCase):
         marker = os.path.join(self.tmp, "sourced")
         for lines in (("TPOT_REPO_URL=https://github.com/telekom-security/tpotce", f"TPOT_BRANCH=$(touch {marker})"),
                       ("TPOT_REPO_URL=https://github.com/telekom-security/tpotce", "TPOT_BRANCH=--upload-pack=x"),
-                      ("TPOT_REPO_URL=-uhttps://x", "TPOT_BRANCH=master"),
-                      ("TPOT_REPO_URL=https://x y", "TPOT_BRANCH=master"),
+                      ("TPOT_REPO_URL=-uhttps://x", "TPOT_BRANCH=main"),
+                      ("TPOT_REPO_URL=https://x y", "TPOT_BRANCH=main"),
                       ("TPOT_REPO_URL=https://github.com/telekom-security/tpotce",),
                       ()):
             self.conf(*lines)
@@ -1466,7 +1466,7 @@ class StartTest(unittest.TestCase):
         write(os.path.join(self.clone(), "installer/lib/ui.sh"), base.read("installer/lib/ui.sh"))
         result = self.run_start()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("INSTALL -b master", result.stdout)
+        self.assertIn("INSTALL -b main", result.stdout)
         shutil.rmtree(self.clone())
         result = self.run_start()
         self.assertEqual(result.returncode, 1)
@@ -1489,7 +1489,7 @@ class StartTest(unittest.TestCase):
         result = self.run_start("-h")
         self.assertEqual(result.returncode, 0, result.stderr)
         text = " ".join(result.stdout.split())
-        self.assertIn("the one of this ISO (https://github.com/telekom-security/tpotce at master)", text)
+        self.assertIn("the one of this ISO (https://github.com/telekom-security/tpotce at main)", text)
         self.assertIn("tpot-iso.service starts it after the boot on the console (tty8, Alt+F8)", text)
         self.assertIn("sudo systemctl disable tpot-iso.service", text)
         for args, text in ((("-b", "--upload-pack=x"), "Not a branch, tag or commit: --upload-pack=x"),
@@ -1515,9 +1515,9 @@ class StartTest(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.clone()), "dev")
         # the source of the ISO by name: the installer of the ISO, nothing cloned
         shutil.rmtree(self.clone())
-        result = self.run_start("-b", "master", "-r", url + ".git/")
+        result = self.run_start("-b", "main", "-r", url + ".git/")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"INSTALL -b master -r {url}", result.stdout)
+        self.assertIn(f"INSTALL -b main -r {url}", result.stdout)
         self.assertFalse(os.path.exists(self.clone()))
 
     @unittest.skipUnless(shutil.which("git"), "no git")
@@ -1526,7 +1526,7 @@ class StartTest(unittest.TestCase):
         result = self.run_start("-b", "v1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("v1 is a tag or a commit, no branch", result.stdout)
-        self.assertIn("update.sh cannot update it (later on a branch again: ./update.sh -y -b master)", result.stdout)
+        self.assertIn("update.sh cannot update it (later on a branch again: ./update.sh -y -b main)", result.stdout)
         self.assertIn(f"CLONE-v1 -b v1 -r {url}", result.stdout)
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.clone()), self.git("rev-parse", "v1^{commit}",
                                                                                    cwd=os.path.join(self.tmp, "origin")))
@@ -1580,7 +1580,7 @@ class StartTest(unittest.TestCase):
         shutil.rmtree(previous)
         # a clone that fails puts it back
         shutil.rmtree(self.clone())
-        self.git("clone", "-q", "-b", "master", url, self.clone())
+        self.git("clone", "-q", "-b", "main", url, self.clone())
         stub(self.bin, "git", f'[ "$1" != clone ] || exit 128\nexec "{shutil.which("git")}" "$@"\n')
         result = self.run_start("-b", "dev")
         self.assertEqual(result.returncode, 1)
@@ -1608,12 +1608,12 @@ class StartTest(unittest.TestCase):
         url = self.origin()
         code, out = self.at_terminal(("enter = 1): ", b"\n"))
         self.assertEqual(code, 0, out)
-        self.assertIn(f"T-Pot 24.04.2 of this ISO: {url} at master", out)
-        self.assertIn("###   1) T-Pot 24.04.2 of this ISO (master)\n"
+        self.assertIn(f"T-Pot 24.04.2 of this ISO: {url} at main", out)
+        self.assertIn("###   1) T-Pot 24.04.2 of this ISO (main)\n"
                       "###   2) Another branch or repository, to test it\n"
                       "###   3) Quit, install later\n", out)
         # the choice was the question, install.sh asks no second one
-        self.assertIn(f"INSTALL -b master -r {url} confirmed=1", out)
+        self.assertIn(f"INSTALL -b main -r {url} confirmed=1", out)
         self.assertFalse(os.path.exists(self.clone()))
 
     @unittest.skipUnless(shutil.which("git"), "no git")
@@ -1640,7 +1640,7 @@ class StartTest(unittest.TestCase):
         self.origin()
         fork = "file://" + os.path.join(self.tmp, "fork")
         self.origin("fork")
-        self.conf("TPOT_REPO_URL=https://github.com/telekom-security/tpotce", "TPOT_BRANCH=master")
+        self.conf("TPOT_REPO_URL=https://github.com/telekom-security/tpotce", "TPOT_BRANCH=main")
         code, out = self.at_terminal(("enter = 1): ", b"2\n"), ("(empty: back) ", b"dev\n"),
                                      ("(empty: ", fork.encode() + b".git\n"))
         self.assertEqual(code, 0, out)
@@ -1666,21 +1666,21 @@ class StartTest(unittest.TestCase):
         # nothing newer: no choice for it
         code, out = self.at_terminal(("enter = 1): ", b"3\n"))
         self.assertEqual(code, 0, out)
-        self.assertIn("This ISO carries the newest master.", out)
-        self.assertIn(f"1) T-Pot 24.04.2 of this ISO (master at {commit[:7]})", out)
-        self.assertNotIn("The newest master", out)
-        # a newer master: fetched into ~/tpotce, its own install.sh
+        self.assertIn("This ISO carries the newest main.", out)
+        self.assertIn(f"1) T-Pot 24.04.2 of this ISO (main at {commit[:7]})", out)
+        self.assertNotIn("The newest main", out)
+        # a newer main: fetched into ~/tpotce, its own install.sh
         origin = os.path.join(self.tmp, "origin")
         write(os.path.join(origin, "install.sh"), '#!/bin/sh\necho "CLONE-newest $*"\n', 0o755)
         self.git("commit", "-q", "-am", "newest", cwd=origin)
         newest = self.git("rev-parse", "HEAD", cwd=origin)
         code, out = self.at_terminal(("enter = 1): ", b"2\n"))
         self.assertEqual(code, 0, out)
-        self.assertIn(f"###   2) The newest master ({newest[:7]})\n", out)
-        self.assertIn(f"Fetching the newest master into {self.clone()}", out)
-        self.assertIn(f"CLONE-newest -b master -r {url}\n", out)
+        self.assertIn(f"###   2) The newest main ({newest[:7]})\n", out)
+        self.assertIn(f"Fetching the newest main into {self.clone()}", out)
+        self.assertIn(f"CLONE-newest -b main -r {url}\n", out)
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.clone()), newest)
-        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.clone()), "master")
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.clone()), "main")
         self.assertEqual(self.git("status", "--porcelain", cwd=self.clone()), "")
 
     @unittest.skipUnless(shutil.which("git"), "no git")
@@ -1693,8 +1693,8 @@ class StartTest(unittest.TestCase):
         stub(self.bin, "git", f'[ "$1 $3" != "-C fetch" ] || exit 128\nexec "{shutil.which("git")}" "$@"\n')
         code, out = self.at_terminal(("enter = 1): ", b"2\n"), ("this ISO instead? (Y/n) ", b"\n"))
         self.assertEqual(code, 0, out)
-        self.assertIn("Fetching the newest master", out)
-        self.assertIn(f"INSTALL -b master -r {url}", out)
+        self.assertIn("Fetching the newest main", out)
+        self.assertIn(f"INSTALL -b main -r {url}", out)
         self.assertNotIn("CLONE-newest", out)
         os.remove(os.path.join(self.bin, "git"))
         # no network: the T-Pot of the ISO, a warning
@@ -1702,8 +1702,8 @@ class StartTest(unittest.TestCase):
         code, out = self.at_terminal(("enter = 1): ", b"\n"))
         self.assertEqual(code, 0, out)
         self.assertIn(f"{url} cannot be reached now", out)
-        self.assertNotIn("The newest master", out)
-        self.assertIn(f"INSTALL -b master -r {url}", out)
+        self.assertNotIn("The newest main", out)
+        self.assertIn(f"INSTALL -b main -r {url}", out)
 
     @unittest.skipUnless(shutil.which("git"), "no git")
     def test_at_a_terminal_a_branch_missing_on_the_remote_is_no_network_problem(self):
@@ -1712,13 +1712,13 @@ class StartTest(unittest.TestCase):
         self.iso_clone(url)
         origin = os.path.join(self.tmp, "origin")
         self.git("checkout", "-q", "dev", cwd=origin)
-        self.git("branch", "-q", "-D", "master", cwd=origin)
+        self.git("branch", "-q", "-D", "main", cwd=origin)
         code, out = self.at_terminal(("enter = 1): ", b"\n"))
         self.assertEqual(code, 0, out)
-        self.assertIn(f"{url} has no branch master, so there is no newer one.", out)
+        self.assertIn(f"{url} has no branch main, so there is no newer one.", out)
         self.assertNotIn("cannot be reached", out)
-        self.assertNotIn("The newest master", out)
-        self.assertIn(f"INSTALL -b master -r {url}", out)
+        self.assertNotIn("The newest main", out)
+        self.assertIn(f"INSTALL -b main -r {url}", out)
 
     def test_one_installer_at_a_time(self):
         stub(self.bin, "flock", base.FLOCK_STUB)
@@ -1768,7 +1768,7 @@ class StartTest(unittest.TestCase):
                                      ("Press S to start", b"S"), ("enter = 1): ", b"\n"), TPOT_ISO_CONSOLE="1")
         self.assertEqual(code, 0, out)
         self.assertEqual(out.count("TERMINAL:1"), 1)
-        self.assertIn("INSTALL -b master -r https://github.com/telekom-security/tpotce confirmed=1 leak=\n", out)
+        self.assertIn("INSTALL -b main -r https://github.com/telekom-security/tpotce confirmed=1 leak=\n", out)
         self.assertNotIn("No key S", out)
         # its rc goes on
         write(os.path.join(self.share, "install.sh"), '#!/bin/sh\necho INSTALL\nexit 3\n', 0o755)
@@ -1810,7 +1810,7 @@ class StartTest(unittest.TestCase):
         code, out = self.at_terminal(("enter = 2): ", b"\n"), ("enter = 1): ", b"\n"), TPOT_ISO_CONSOLE="1")
         self.assertEqual(code, 0, out)
         self.assertEqual(out.count("TERMINAL:failed"), 1)
-        self.assertIn("INSTALL -b master -r https://github.com/telekom-security/tpotce confirmed=1", out)
+        self.assertIn("INSTALL -b main -r https://github.com/telekom-security/tpotce confirmed=1", out)
         self.assertTrue(os.path.exists(self.text))
         code, out = self.at_terminal(("enter = 2): ", b"3\n"), TPOT_ISO_CONSOLE="1")
         self.assertEqual(code, 0, out)
@@ -1836,7 +1836,7 @@ class StartTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("did its screen stay black?", out)
         self.assertTrue(self.gone(pidfile))
-        self.assertIn("INSTALL -b master", out)
+        self.assertIn("INSTALL -b main", out)
         self.assertTrue(os.path.exists(self.text))
 
     def test_without_a_screen_the_text_console_at_once(self):
@@ -1848,14 +1848,14 @@ class StartTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("No graphics device here", out)
         self.assertNotIn("TERMINAL:", out)
-        self.assertIn("INSTALL -b master -r https://github.com/telekom-security/tpotce confirmed=1", out)
+        self.assertIn("INSTALL -b main -r https://github.com/telekom-security/tpotce confirmed=1", out)
         # a render node is no screen; the graphical terminal when asked for
         write(os.path.join(self.dev, "dri", "renderD128"), "")
         code, out = self.at_terminal(("enter = 2): ", b"1\n"), ("Press S to start", b"s"), ("enter = 1): ", b"\n"),
                                      TPOT_ISO_CONSOLE="1")
         self.assertEqual(code, 0, out)
         self.assertEqual(out.count("TERMINAL:1"), 1)
-        self.assertIn("INSTALL -b master", out)
+        self.assertIn("INSTALL -b main", out)
         # the graphical terminal of the ISO incomplete
         os.remove(self.text)
         write(os.path.join(self.dev, "fb0"), "")
@@ -1897,12 +1897,12 @@ class StartTest(unittest.TestCase):
             code, out = self.at_terminal(("enter = 1): ", b"\n"), **env)
             self.assertEqual(code, 0, out)
             self.assertNotIn("TERMINAL:", out, env)
-            self.assertIn("INSTALL -b master", out, env)
+            self.assertIn("INSTALL -b main", out, env)
         os.remove(os.path.join(self.bin, "tty"))
         code, out = self.at_terminal(("enter = 1): ", b"\n"))
         self.assertEqual(code, 0, out)
         self.assertNotIn("TERMINAL:", out)
-        self.assertIn("INSTALL -b master", out)
+        self.assertIn("INSTALL -b main", out)
 
     def test_over_ssh_one_look_at_a_bar_tells_true_colour(self):
         os.makedirs(self.clone())
@@ -1947,7 +1947,7 @@ class ProfileTest(unittest.TestCase):
         self.assertNotIn("/etc/systemd", hook)
         self.hook = os.path.join(self.tmp, "tpot-iso.sh")
         write(self.hook, hook)
-        write(os.path.join(self.share, "iso.conf"), "TPOT_BRANCH=master\n")
+        write(os.path.join(self.share, "iso.conf"), "TPOT_BRANCH=main\n")
         write(os.path.join(self.share, "start.sh"), 'echo "START:${TPOT_ISO_STARTED}"\n', 0o755)
         self.bin = os.path.join(self.tmp, "bin")
         write(os.path.join(self.bin, "id"), ID_STUB, 0o755)
@@ -2397,7 +2397,7 @@ class IsotreeGitTarTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
         self.snap = os.path.join(self.tmp, "snap")
-        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=master"]
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"]
         subprocess.run(git + ["init", "-q", self.snap], check=True)
         write(os.path.join(self.snap, "version"), "24.04.2\n")
         subprocess.run(git + ["-C", self.snap, "add", "-A"], check=True)
@@ -2485,7 +2485,7 @@ class BuildTest(unittest.TestCase):
         for args in (["-x"], ["-a", "sparc"], ["-a"], ["-o", out, "extra"], ["-a", "amd64", "-i", "/nonexistent.iso"],
                      ["-a", "amd64", "-i", wrong], ["-a", "arm64", "-i", netinst],
                      ["-a", "amd64", "-b", "--upload-pack=x", "-r", "https://github.com/x/y"],
-                     ["-a", "amd64", "-b", "master", "-r", "https://x y"]):
+                     ["-a", "amd64", "-b", "main", "-r", "https://x y"]):
             result = self.build("-o", out, *args)
             self.assertEqual(result.returncode, 2, (args, result.stdout, result.stderr))
         self.assertFalse(os.path.exists(out))
@@ -2819,7 +2819,7 @@ class BuildToolTest(unittest.TestCase):
     def test_writing_an_iso_to_a_stick(self):
         build = self.tree()
         stick = self.stick()
-        iso = os.path.join(self.tmp, "isos", "tpot-master-debian-13.7.0-amd64.iso")
+        iso = os.path.join(self.tmp, "isos", "tpot-main-debian-13.7.0-amd64.iso")
         data = bytes(range(256)) * 12288
         iso_with_sums(iso, data)
         result = self.run_build(build, "-w", iso, "-d", stick, "-y")
@@ -2906,13 +2906,13 @@ class BuildToolTest(unittest.TestCase):
         repo = os.path.join(self.tmp, "repo")
         self.git("init", "-q", "--bare", remote)
         self.git("init", "-q", repo)
-        self.git("symbolic-ref", "HEAD", "refs/heads/master", cwd=repo)
+        self.git("symbolic-ref", "HEAD", "refs/heads/main", cwd=repo)
         write(os.path.join(repo, "version"), "24.04.2\n")
         self.git("add", "version", cwd=repo)
         self.git("commit", "-qm", "release", cwd=repo)
         self.git("tag", "24.04.2", cwd=repo)
         self.git("remote", "add", "origin", remote, cwd=repo)
-        self.git("push", "-q", "origin", "master", "24.04.2", cwd=repo)
+        self.git("push", "-q", "origin", "main", "24.04.2", cwd=repo)
         head = self.git("rev-parse", "HEAD", cwd=repo)
 
         def check(branch, url=remote):
@@ -2920,31 +2920,31 @@ class BuildToolTest(unittest.TestCase):
                                  'fuRELEASE_CHECK && echo "version ${myVERSION}"')
             return result.returncode, result.stdout + result.stderr
 
-        code, out = check("master")
+        code, out = check("main")
         self.assertEqual(code, 0, out)
         self.assertIn("version 24.04.2", out)
         self.git("checkout", "-qb", "dev", cwd=repo)
         self.git("push", "-q", "origin", "dev", cwd=repo)
         code, out = check("dev")
         self.assertEqual(code, 0, out)
-        self.assertIn("a release usually master", out)
-        self.git("checkout", "-q", "master", cwd=repo)
+        self.assertIn("a release usually main", out)
+        self.git("checkout", "-q", "main", cwd=repo)
         for branch, url, text in (("24.04.2", remote, "is a tag"), ("nope", remote, "has no branch nope"),
                                   (head, remote, "is a commit"),
-                                  ("master", os.path.join(self.tmp, "none.git"), "cannot be reached")):
+                                  ("main", os.path.join(self.tmp, "none.git"), "cannot be reached")):
             code, out = check(branch, url)
             self.assertEqual(code, 1, (branch, out))
             self.assertIn(text, out)
-        self.assertIn("-b master", check("24.04.2")[1])
+        self.assertIn("-b main", check("24.04.2")[1])
         write(os.path.join(repo, "new"), "x")
-        code, out = check("master")
+        code, out = check("main")
         self.assertEqual(code, 1, out)
         self.assertIn("The checkout has changes", out)
         self.git("add", "new", cwd=repo)
         self.git("commit", "-qm", "not pushed", cwd=repo)
-        code, out = check("master")
+        code, out = check("main")
         self.assertEqual(code, 1, out)
-        self.assertIn(f"has master at {head[:7]}", out)
+        self.assertIn(f"has main at {head[:7]}", out)
 
     def test_the_gpg_keys_that_sign(self):
         good = "A" * 40
@@ -3024,7 +3024,7 @@ class BuildToolTest(unittest.TestCase):
                '  printf "%s\\n\\n" "${myISO}" > "${myOUT}/.last-$1"\n'
                '}\n'
                f'myOUT="{out}" myOUT_GIVEN=1 myCACHE="{self.tmp}/cache" myRELEASE=1 myARCH=both myARCHS=(amd64 arm64)\n'
-               'myBRANCH=master myREPO_URL=https://github.com/telekom-security/tpotce\n')
+               'myBRANCH=main myREPO_URL=https://github.com/telekom-security/tpotce\n')
         result = self.source(run + "fuRUN")
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, output)
@@ -3130,9 +3130,9 @@ class BuildToolTest(unittest.TestCase):
 
     def test_the_command_line_of_a_choice(self):
         result = self.source(
-            'myDEF_BRANCH=master myDEF_REPO_URL=https://github.com/telekom-security/tpotce\n'
+            'myDEF_BRANCH=main myDEF_REPO_URL=https://github.com/telekom-security/tpotce\n'
             'myARCH=amd64 myBRANCH=dev myREPO_URL=https://github.com/x/y myDOCKER=1; fuCOMMAND_LINE; echo\n'
-            'myBRANCH=master myREPO_URL=https://github.com/telekom-security/tpotce myDOCKER="" myARCH=both myRELEASE=1 '
+            'myBRANCH=main myREPO_URL=https://github.com/telekom-security/tpotce myDOCKER="" myARCH=both myRELEASE=1 '
             'mySIGN_FPR=ABCD myUPLOAD_TAG=24.04.2; fuCOMMAND_LINE; echo\n'
             'fuCOMMAND_LINE write "/my isos/a.iso" /dev/sdb; echo\n')
         lines = [shlex.split(line) for line in result.stdout.splitlines()]
@@ -3153,12 +3153,13 @@ class BuildToolTest(unittest.TestCase):
                                           timeout=60)
         return code, out.decode("utf-8", "replace").replace("\r\n", "\n")
 
-    # git of a repository with the branches zeta, master, -bad (no name start.sh takes), feature/x and dev,
+    # git of a repository with the branches zeta, main, -bad (no name start.sh takes), feature/x,
+    # dev-26.12 and dev-24.04.2,
     # the tag 24.04.2; no checkout here (rev-parse fails)
     GIT_BRANCHES = ('case "$*" in\n'
-                    '  *"ls-remote --heads"*) printf "a\\trefs/heads/%s\\n" zeta master -bad feature/x dev ;;\n'
+                    '  *"ls-remote --heads"*) printf "a\\trefs/heads/%s\\n" zeta main -bad feature/x dev-26.12 dev-24.04.2 ;;\n'
                     '  *"ls-remote --exit-code"*)\n'
-                    '    for b in feature/x dev master; do\n'
+                    '    for b in feature/x dev-26.12 dev-24.04.2 main; do\n'
                     '      case "$* " in *"refs/heads/$b "*) printf "a\\trefs/heads/%s\\n" "$b"; exit 0 ;; esac\n'
                     '    done\n'
                     '    case "$*" in *refs/tags/24.04.2*) printf "b\\trefs/tags/24.04.2\\n"; exit 0 ;; esac\n'
@@ -3169,12 +3170,12 @@ class BuildToolTest(unittest.TestCase):
     def test_the_menu_lists_the_branches_of_the_repository(self):
         build = self.tree()
         code, out = self.menu(build, [("What do you want to do?", b"1\n"), ("For which machines?", b"1\n"),
-                                      ("Where does the ISO install T-Pot from?", b"3\n"), ("Build now?", b"2\n"),
+                                      ("Where does the ISO install T-Pot from?", b"4\n"), ("Build now?", b"2\n"),
                                       ("What do you want to do?", b"4\n")], git=self.GIT_BRANCHES)
         self.assertEqual(code, 0, out)
         menu = out[out.index("The branches of https://github.com/telekom-security/tpotce:"):]
-        for number, label in enumerate(("master (the release)", "dev (development, the next release)", "feature/x",
-                                        "zeta", "A tag or a commit (update.sh cannot update it)",
+        for number, label in enumerate(("main (the release)", "dev-26.12 (development, the next release)",
+                                        "dev-24.04.2", "feature/x", "zeta", "A tag or a commit (update.sh cannot update it)",
                                         "Another repository (now https://github.com/telekom-security/tpotce)",
                                         "Back"), 1):
             self.assertIn(f"###   {number}) {label}\n", menu)
@@ -3204,10 +3205,10 @@ class BuildToolTest(unittest.TestCase):
                                       ("What do you want to do?", b"4\n")], git=self.GIT_BRANCHES)
         self.assertEqual(code, 0, out)
         self.assertIn("A T-Pot of a tag or a commit is not on a branch, update.sh cannot update it (later on a "
-                      "branch again: ./update.sh -y -b master).", out)
+                      "branch again: ./update.sh -y -b main).", out)
         summary = out[out.index("Ready to build"):]
         self.assertIn("[WARNING] - 24.04.2 is a tag of https://github.com/telekom-security/tpotce (b): the ISO "
-                      "installs it, update.sh cannot update it (later on a branch again: ./update.sh -y -b master)",
+                      "installs it, update.sh cannot update it (later on a branch again: ./update.sh -y -b main)",
                       summary)
         self.assertIn(f"The same without the menu: {build} -a amd64 -b 24.04.2\n", out)
 
@@ -3224,10 +3225,10 @@ class BuildToolTest(unittest.TestCase):
 
     def tpot_repo(self, remote, repo):
         """A bare remote and a checkout of a T-Pot (install.sh, version, the requirements of the Manager,
-        ui.sh) with master, dev and the tag 24.04.2 pushed; the commit of master."""
+        ui.sh) with main, dev and the tag 24.04.2 pushed; the commit of main."""
         self.git("init", "-q", "--bare", remote)
         self.git("init", "-q", repo)
-        self.git("symbolic-ref", "HEAD", "refs/heads/master", cwd=repo)
+        self.git("symbolic-ref", "HEAD", "refs/heads/main", cwd=repo)
         for name, text in (("install.sh", "#!/bin/bash\n"), ("version", "24.04.2\n"),
                            ("tpotctl/requirements.txt", "rich==1\n"), ("installer/lib/ui.sh", 'myUI_GUM_VERSION="2.0.2"\n')):
             write(os.path.join(repo, name), text)
@@ -3252,22 +3253,22 @@ class BuildToolTest(unittest.TestCase):
         self.git("commit", "-qam", "local", cwd=repo)
         local = self.git("rev-parse", "HEAD", cwd=repo)
         other = os.path.join(self.tmp, "other")
-        self.git("clone", "-q", "-b", "master", remote, other)
+        self.git("clone", "-q", "-b", "main", remote, other)
         write(os.path.join(other, "version"), "24.04.3-remote\n")
         self.git("commit", "-qam", "remote", cwd=other)
         self.git("push", "-q", "origin", "HEAD:refs/heads/feature", cwd=other)
         remote_only = self.git("rev-parse", "HEAD", cwd=other)
         dev = self.git("rev-parse", "dev", cwd=repo)
-        cases = ((("master", remote), "checkout", local, "branch", "24.04.3-dev"),
+        cases = ((("main", remote), "checkout", local, "branch", "24.04.3-dev"),
                  (("dev", remote), "repository", dev, "branch", "24.04.2"),
-                 (("master", "https://github.com/me/tpotce"), "repository", None, None, None),
+                 (("main", "https://github.com/me/tpotce"), "repository", None, None, None),
                  (("24.04.2", remote), "repository", released, "tag", "24.04.2"),
                  ((released, remote), "checkout", released, "commit", "24.04.2"),
                  ((remote_only, remote), "repository", remote_only, "commit", "24.04.3-remote"))
         for (branch, url), source, commit, kind, version in cases:
             with self.subTest(branch=branch, url=url):
                 snap = os.path.join(self.tmp, "snap")
-                result = self.source(f'myREPO="{repo}" myDEF_BRANCH=master myDEF_REPO_URL="{remote}"\n'
+                result = self.source(f'myREPO="{repo}" myDEF_BRANCH=main myDEF_REPO_URL="{remote}"\n'
                                      f'myBRANCH="{branch}" myREPO_URL="{url}"\n'
                                      'myFROM=$(fuSNAPSHOT_FROM); echo "from=${myFROM}"\n'
                                      f'[ "${{myFROM}}" = repository ] && [ "{url}" != "{remote}" ] && exit 0\n'
@@ -3305,7 +3306,7 @@ class BuildToolTest(unittest.TestCase):
                 self.assertEqual(self.git("status", "--porcelain", "--untracked-files=no", cwd=snap), "")
                 shutil.rmtree(snap)
         # a branch the repository does not have, a T-Pot without the T-Pot Manager
-        result = self.source(f'myREPO="{repo}" myDEF_BRANCH=master myDEF_REPO_URL="{remote}" myBRANCH=nope '
+        result = self.source(f'myREPO="{repo}" myDEF_BRANCH=main myDEF_REPO_URL="{remote}" myBRANCH=nope '
                              f'myREPO_URL="{remote}"\nfuSNAPSHOT_GIT "{self.tmp}/snap" repository')
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"{remote} has no branch or tag nope, or cannot be reached", result.stderr)
@@ -3550,12 +3551,12 @@ class BuildToolTest(unittest.TestCase):
                ' "abc" "https://cd/SHA512SUMS" "" > "${myWORK}/netinst"; }\n'
                'fuBUILD () { echo iso > "${myWORK}/new.iso"; echo "3.13 2.41" > "${myWORK}/wheels.debian"; }\n'
                'fuCHECK_ISO () { :; }\nfuCOMMIT () { echo abc; }\n'
-               f'myOUT="{out}" myLOG="{out}/build.log" myPREFIX=tpot-master mySNAPSHOT="{self.tmp}/snap"\n'
-               'myBRANCH=master myREPO_URL=https://github.com/telekom-security/tpotce\n'
+               f'myOUT="{out}" myLOG="{out}/build.log" myPREFIX=tpot-main mySNAPSHOT="{self.tmp}/snap"\n'
+               'myBRANCH=main myREPO_URL=https://github.com/telekom-security/tpotce\n'
                'fuBUILD_ONE amd64')
         result = self.source(run)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        info = base.read(os.path.join(out, "tpot-master-debian-13.7.0-amd64.iso.buildinfo"))
+        info = base.read(os.path.join(out, "tpot-main-debian-13.7.0-amd64.iso.buildinfo"))
         self.assertIn("\nwheels_python: 3.13\nwheels_glibc: 2.41\n", info)
 
     def test_a_build_here_needs_pip(self):
@@ -3571,32 +3572,32 @@ class BuildToolTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "no git")
     def test_what_the_repository_has_of_the_branch(self):
         """fuREMOTE: a branch is ok, a tag (annotated or not) and a commit install but cannot be updated,
-        both warnings now; fuBRANCHES: master and dev first, names start.sh does not take left out."""
+        both warnings now; fuBRANCHES: main and dev-* first, names start.sh does not take left out."""
         remote = os.path.join(self.tmp, "remote.git")
         repo = os.path.join(self.tmp, "repo")
         self.git("init", "-q", "--bare", remote)
         self.git("init", "-q", repo)
-        self.git("symbolic-ref", "HEAD", "refs/heads/master", cwd=repo)
+        self.git("symbolic-ref", "HEAD", "refs/heads/main", cwd=repo)
         write(os.path.join(repo, "version"), "24.04.2\n")
         self.git("add", "version", cwd=repo)
         self.git("commit", "-qm", "release", cwd=repo)
         self.git("tag", "light", cwd=repo)
         self.git("tag", "-a", "-m", "annotated", "24.04.2", cwd=repo)
-        for branch in ("zeta", "dev", "alpha"):
+        for branch in ("zeta", "dev-26.12", "alpha"):
             self.git("branch", branch, cwd=repo)
         self.git("push", "-q", remote, "--all", cwd=repo)
         self.git("push", "-q", remote, "--tags", cwd=repo)
         head = self.git("rev-parse", "HEAD", cwd=repo)
-        cases = (("master", remote, "ok", f"{remote} has master ({head[:7]})"),
+        cases = (("main", remote, "ok", f"{remote} has main ({head[:7]})"),
                  ("24.04.2", remote, "tag", f"24.04.2 is a tag of {remote} ({head[:7]}): the ISO installs it, "
                                             "update.sh cannot update it (later on a branch again: ./update.sh "
-                                            "-y -b master)"),
+                                            "-y -b main)"),
                  ("light", remote, "tag", f"light is a tag of {remote} ({head[:7]})"),
                  (head, remote, "commit", f"{head[:7]} is a commit: the ISO installs it, update.sh cannot "
                                           "update it"),
                  ("nope", remote, "missing", f"{remote} has no branch or tag nope: update.sh of an installed T-Pot "
                                              "could not follow it"),
-                 ("master", os.path.join(self.tmp, "none.git"), "unreachable", "cannot be reached now"))
+                 ("main", os.path.join(self.tmp, "none.git"), "unreachable", "cannot be reached now"))
         for branch, url, state, text in cases:
             with self.subTest(branch=branch, url=url):
                 result = self.source(f'myREPO="{self.tmp}" myREPO_URL="{url}" myBRANCH="{branch}"\n'
@@ -3606,11 +3607,11 @@ class BuildToolTest(unittest.TestCase):
                 self.assertIn(text, out)
                 self.assertEqual("[WARNING]" in out, state != "ok", out)
         listing = os.path.join(self.tmp, "branches")
-        self.git("push", "-q", remote, "master:refs/heads/-bad", cwd=repo)
+        self.git("push", "-q", remote, "main:refs/heads/-bad", cwd=repo)
         result = self.source(f'fuBRANCHES "{remote}" "{listing}"; echo "rc=$?"')
         self.assertIn("rc=0", result.stdout, result.stderr)
         with open(listing, encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), "master\ndev\nalpha\nzeta\n")
+            self.assertEqual(handle.read(), "main\ndev-26.12\nalpha\nzeta\n")
         result = self.source(f'fuBRANCHES "{os.path.join(self.tmp, "none.git")}" "{listing}"; echo "rc=$?"')
         self.assertIn("rc=0", result.stdout, result.stderr)
         self.assertEqual(os.path.getsize(listing), 0)
@@ -3657,7 +3658,7 @@ class BuildToolTest(unittest.TestCase):
              f"'fpr:::::::::{fpr}:' 'uid:u::::::::T-Pot Release <tpot@example.org>:'\n")
         stub(self.bin, "gh", f'printf "%s\\n" "$@" >> "{self.stubs}/gh"\n')
         script = (f'source "{build}"\n'
-                  'myBRANCH=master myDEF_BRANCH=master myREPO_URL="$myUPSTREAM" myDEF_REPO_URL="$myUPSTREAM"\n'
+                  'myBRANCH=main myDEF_BRANCH=main myREPO_URL="$myUPSTREAM" myDEF_REPO_URL="$myUPSTREAM"\n'
                   'fuRELEASE_CHECK () { myVERSION=24.04.2; }\n'
                   'fuHOW () { myHOW=here myHOW_TEXT="Build here"; }\n'
                   'fuPEEK () { printf "ok\\nTest repository\\n" > "$1"; }\n'
