@@ -1116,6 +1116,21 @@ class RestoreChoiceTest(Scripts):
         self.assertTrue(os.path.exists(os.path.join(self.tpotce, "notes.txt")))
         self.assertIn("BEFORE=1", self.env_text())
 
+    def test_the_list_of_an_old_archive_has_no_data(self):
+        from tpotctl import ops, release
+        archive = base.make_backup(self.home, {"MANIFEST": base.OLD_MANIFEST, "env": "TPOT_TYPE=HIVE\nBEFORE=1\n",
+                                               "untracked/notes.txt": "x\n",
+                                               "elastic/kibana_export.ndjson": "{}\n"},
+                                  name="20261005141414_tpot_backup.tar")
+        result = self.run_plain(RESTORE_SH, "-f", archive, stdin="\n")
+        self.assertEqual(result.returncode, 0, result.stdout[-600:] + result.stderr[-600:])
+        self.assertIn(f"1) [x] {ops.GROUP_TEXT['config']}", result.stderr)
+        self.assertNotIn(ops.GROUP_TEXT["untracked"], result.stderr)
+        self.assertNotIn(ops.GROUP_TEXT["elastic"], result.stderr)
+        self.assertIn(ops.OLD_ARCHIVE_NOTE.format(target=release.read_version()), result.stdout)
+        self.assertIn("BEFORE=1", self.env_text())
+        self.assertFalse(os.path.exists(os.path.join(self.tpotce, "notes.txt")))
+
     def test_none_or_no_answer_leaves_everything(self):
         for answer in ("n\n", ""):
             with self.subTest(answer=answer):

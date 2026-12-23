@@ -231,6 +231,8 @@ myDO_PATCH=""
 myDO_UNTRACKED=""
 myDO_DATA=""
 myDO_ELASTIC=""
+myDROPPED=""
+myOLD_ARCHIVE_WARNED=""
 
 # --accept-data-loss: confirms a loss of data where the run cannot ask (fuLOSS_CONFIRM): data/
 # replacing the current files and the Elasticsearch data, an ILM policy of the archive that keeps
@@ -490,6 +492,38 @@ function fuHAS () {   # $1 = Member oder Praefix
 	grep -q "$1" "${myTMPDIR}/toc" 2>/dev/null
 }
 
+function fuARCHIVE_RELEASE () {   # $1 = archive
+	local myRELEASE=""
+	case "$1" in *.tgz) return 0 ;; esac
+	myRELEASE=$(tar xOf "$1" MANIFEST 2>/dev/null | sed -n 's/^Release:[[:space:]]*//p' | head -1) || myRELEASE=""
+	if [[ "${myRELEASE}" =~ ^[0-9]{2}\.(0[1-9]|1[0-2])$ ]];
+	  then printf '%s\n' "${myRELEASE}"
+	fi
+	return 0
+}
+
+function fuOLD_ARCHIVE_NOTE () {
+	local myTARGET="unknown"
+	if [ -r "${myTPOTDIR}/version" ];
+	  then
+	    myTARGET=$(tr -d '[:space:]' < "${myTPOTDIR}/version")
+	    [ -n "${myTARGET}" ] || myTARGET="unknown"
+	fi
+	printf 'This backup is of T-Pot 24.04: only its checkout and configuration come back, its data stay out of T-Pot %s.\n' \
+	  "${myTARGET}"
+}
+
+function fuOLD_ARCHIVE_WARN () {
+	[ -n "${myDROPPED}" ] && [ -z "${myOLD_ARCHIVE_WARNED}" ] || return 0
+	fuUI_WARN "$(fuOLD_ARCHIVE_NOTE)"
+	myOLD_ARCHIVE_WARNED="1"
+}
+
+function fuIS_DROPPED () {
+	case " ${myDROPPED} " in *" $1 "*) return 0 ;; esac
+	return 1
+}
+
 function fuLIST () {
 	local myFILE=""
 	local myKIND=""
@@ -549,6 +583,21 @@ function fuPICK_ARCHIVE () {
 	    exit 1
 	fi
 	fuUI_HINT "${myARCHIVE}  $(du -h "${myARCHIVE}" | cut -f1), $(grep -c . "${myTMPDIR}/toc") entries"
+	if [ -z "$(fuARCHIVE_RELEASE "${myARCHIVE}")" ];
+	  then
+	    fuHAS "^untracked/" && myDROPPED="${myDROPPED} untracked"
+	    fuHAS "^data/"      && myDROPPED="${myDROPPED} data"
+	    fuHAS "^elastic/"   && myDROPPED="${myDROPPED} elastic"
+	    if [ -n "${myDROPPED}" ];
+	      then
+	        if ! sed -E '/^(untracked|data|elastic)\//d' "${myTMPDIR}/toc" > "${myTMPDIR}/toc.filtered" ||
+	           ! mv "${myTMPDIR}/toc.filtered" "${myTMPDIR}/toc";
+	          then
+	            fuUI_ERROR "Cannot filter the data of this older archive."
+	            exit 1
+	        fi
+	    fi
+	fi
 	if fuHAS "^MANIFEST$";
 	  then
 	    tar xOf "${myARCHIVE}" MANIFEST | sed 's/^/    /'
@@ -563,6 +612,7 @@ function fuPICK_ARCHIVE () {
 # T-Pot Manager shows, ops.GROUP_TEXT)
 function fuCHOOSE () {
 	local myITEMS=() myPICKED="" myGROUP=""
+	fuOLD_ARCHIVE_WARN
 	fuHAS "^rollback.txt$"  && myITEMS+=("Roll the checkout back to the commit before the update?:git")
 	fuHAS "^tracked.patch$" && myITEMS+=("Re-apply all your changes to tracked files (tracked.patch)?:patch")
 	fuHAS "^env$"           && myITEMS+=("Restore the configuration (.env and docker-compose.yml)?:config")
@@ -1358,7 +1408,12 @@ elif [ -n "${myGROUPS}" ];
           untracked) fuHAS "^untracked/"     && myDO_UNTRACKED="1" ;;
           data)      fuHAS "^data/"          && myDO_DATA="1" ;;
           elastic)   fuHAS "^elastic/"       && myDO_ELASTIC="1" ;;
-        esac || fuUI_WARN "The archive has no ${myGROUP}, skipping it."
+        esac || {
+          if fuIS_DROPPED "${myGROUP}";
+            then fuOLD_ARCHIVE_WARN
+            else fuUI_WARN "The archive has no ${myGROUP}, skipping it."
+          fi
+        }
     done
     if [ -z "${myDO_GIT}${myDO_CONFIG}${myDO_PATCH}${myDO_UNTRACKED}${myDO_DATA}${myDO_ELASTIC}" ];
       then
@@ -1368,6 +1423,7 @@ elif [ -n "${myGROUPS}" ];
     fi
 elif [ -n "${myCONFIRMED}" ];
   then
+    fuOLD_ARCHIVE_WARN
     fuUI_INFO "Restoring everything from this archive."
     fuHAS "^rollback.txt$"   && myDO_GIT="1"
     fuHAS "^env$"            && myDO_CONFIG="1"

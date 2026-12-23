@@ -102,6 +102,8 @@ class RestoreScreen(Screen):
         manifest = Text()
         for line in info.manifest:
             manifest.append(f"{line}\n", style=theme.color("mist"))
+        if info.dropped:
+            manifest.append(f"\n{ops.old_archive_note()}\n", style=theme.color("warn"))
         self.query_one("#restore-manifest", Static).update(manifest)
         for group in ops.GROUP_TEXT:
             self.query_one(f"#group-{group}", Checkbox).display = group in info.groups

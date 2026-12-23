@@ -5,6 +5,7 @@ command, never on the real checkout.
 """
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -295,8 +296,8 @@ def make_backup(home, members, name="20261005101010_tpot_backup.tar"):
     return path
 
 
-MANIFEST = "T-Pot backup\nwritten: 2026-10-05 10:10\nversion: 24.04.2\nedition: STANDARD\n"
-OLD_MANIFEST = MANIFEST
+OLD_MANIFEST = "T-Pot backup\nwritten: 2026-10-05 10:10\nversion: 24.04.2\nedition: STANDARD\n"
+MANIFEST = OLD_MANIFEST + f"Release:      {read('version').strip()}\n"
 
 
 class RestoreShTest(Harness):
@@ -312,6 +313,42 @@ class RestoreShTest(Harness):
 
     def restore(self, *args, env=None):
         return self.run_script(os.path.join(REPO, "restore.sh"), *args, env=env)
+
+    def old_archive(self):
+        return make_backup(self.home, {"MANIFEST": OLD_MANIFEST, "env": "TPOT_TYPE=HIVE\nBEFORE=1\n",
+                                       "untracked/notes.txt": "x\n", "data/uuid": "u\n",
+                                       "elastic/kibana_export.ndjson": "{}\n"},
+                           name="20261005141414_tpot_backup.tar")
+
+    def test_an_old_archive_brings_back_only_its_configuration(self):
+        from tpotctl import ops
+        with open(os.path.join(self.tpotce, "version"), "w", encoding="utf-8") as out:
+            out.write(read("version"))
+        note = ops.OLD_ARCHIVE_NOTE.format(target=read("version").strip())
+        for args in (["-g", "config,untracked,data,elastic"], ["-y"]):
+            with self.subTest(args=args):
+                result = self.restore("-f", self.old_archive(), *args, env={"TPOT_MARKS": "1"})
+                self.assertEqual(result.returncode, 0, result.stdout[-600:] + result.stderr[-600:])
+                self.assertEqual(result.stdout.count(note), 1)
+                self.assertIn("@@tpot phase config", result.stdout)
+                for group in ops.OLD_ARCHIVE_DROPS:
+                    self.assertNotIn(f"@@tpot phase {group}", result.stdout)
+                    self.assertNotIn(f"The archive has no {group}", result.stdout)
+                self.assertFalse(os.path.exists(os.path.join(self.tpotce, "notes.txt")))
+
+    def test_c_and_a_group_it_keeps_say_nothing_of_the_old_archive(self):
+        from tpotctl import ops
+        for args in (["-c"], ["-g", "config"]):
+            with self.subTest(args=args):
+                result = self.restore("-f", self.old_archive(), *args, env={"TPOT_MARKS": "1"})
+                self.assertEqual(result.returncode, 0, result.stdout[-600:] + result.stderr[-600:])
+                self.assertIn("@@tpot phase config", result.stdout)
+                self.assertNotIn("This backup is of T-Pot 24.04", result.stdout + result.stderr)
+
+    def test_archive_release_is_the_same_in_both_scripts(self):
+        def body(script):
+            return re.search(r"function fuARCHIVE_RELEASE \(\) \{.*?\n\}", read(script), re.S).group(0)
+        self.assertEqual(body("update.sh"), body("restore.sh"))
 
     def test_list_without_ui_sh(self):
         alone = os.path.join(self.home, "old")
@@ -1475,6 +1512,32 @@ class BackupInfoTest(unittest.TestCase):
         self.assertTrue(info.es_data)                           # the restore of data/ replaces it
         self.assertEqual(info.es_size, 7)                       # the files under data/elk/data/ only
 
+    def test_an_old_archive_offers_only_checkout_and_configuration(self):
+        from tpotctl import ops
+        home = tempfile.mkdtemp(prefix="tpot-backup-info-")
+        self.addCleanup(shutil.rmtree, home)
+        members = {"env": "A=1\n", "rollback.txt": "abc\n", "tracked.patch": "p\n", "untracked/n": "y\n",
+                   "data/elk/data/nodes/0": "x\n", "elastic/kibana_export.ndjson": "{}\n"}
+        old = ops.backup_info(make_backup(home, {"MANIFEST": OLD_MANIFEST, **members},
+                                          name="1_tpot_backup.tar"))
+        self.assertEqual(old.groups, ["git", "patch", "config"])
+        self.assertEqual(old.dropped, ("untracked", "data", "elastic"))
+        self.assertFalse(old.es_data)
+        self.assertEqual(old.es_size, 0)
+        new = ops.backup_info(make_backup(home, {"MANIFEST": MANIFEST, **members}, name="2_tpot_backup.tar"))
+        self.assertEqual(new.groups, ["git", "patch", "config", "untracked", "data", "elastic"])
+        self.assertEqual(new.dropped, ())
+        self.assertTrue(new.es_data)
+
+    def test_the_note_names_the_installed_release(self):
+        from tpotctl import ops
+        home = tempfile.mkdtemp(prefix="tpot-backup-info-")
+        self.addCleanup(shutil.rmtree, home)
+        self.assertEqual(ops.old_archive_note(home), ops.OLD_ARCHIVE_NOTE.format(target="unknown"))
+        with open(os.path.join(home, "version"), "w", encoding="utf-8") as out:
+            out.write(" 26.12\n")
+        self.assertEqual(ops.old_archive_note(home), ops.OLD_ARCHIVE_NOTE.format(target="26.12"))
+
     def test_a_hard_link_to_a_file_outside_counts_with_that_file(self):
         """tar stores the second name of a file as a link to the first one: a file under data/elk/data/ whose
         first name is outside counts with the size of that member, once; one whose first name is inside counts
@@ -1492,6 +1555,10 @@ class BackupInfoTest(unittest.TestCase):
         os.link(os.path.join(stage, "data/elk/data/inside"), os.path.join(stage, "data/elk/data/c"))
         path = os.path.join(home, "20261007101010_tpot_backup_full.tar")
         with tarfile.open(path, "w") as archive:
+            manifest = tarfile.TarInfo("MANIFEST")
+            manifest_data = MANIFEST.encode("utf-8")
+            manifest.size = len(manifest_data)
+            archive.addfile(manifest, io.BytesIO(manifest_data))
             for name in ("data/outside", "data/elk/data/inside", "data/elk/data/a", "data/elk/data/b",
                          "data/elk/data/c"):
                 archive.add(os.path.join(stage, name), arcname=name)

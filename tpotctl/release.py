@@ -33,7 +33,7 @@ V = r"([0-9][\w-]*(?:\.[\w-]+)*)"
 RELEASE = re.compile("^" + MONTH_RELEASE + "$")
 IMAGE = r"(?:dtagdevsec|ghcr\.io/telekom-security)/[\w.-]+:" + V
 IMAGE_VERSION = "24.04.2"
-MONTH_SCRIPTS: Tuple[str, ...] = ("docker/_builder/builder.sh", "update.sh")
+MONTH_SCRIPTS: Tuple[str, ...] = ("docker/_builder/builder.sh", "update.sh", "restore.sh")
 
 
 def is_month_release(text: str) -> bool:

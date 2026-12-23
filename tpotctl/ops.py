@@ -709,6 +709,9 @@ GROUP_TEXT = {
 }
 _GROUP_MEMBER = {"git": "rollback.txt", "patch": "tracked.patch", "config": "env", "untracked": "untracked/",
                  "data": "data/", "elastic": "elastic/"}
+OLD_ARCHIVE_DROPS = ("untracked", "data", "elastic")
+OLD_ARCHIVE_NOTE = ("This backup is of T-Pot 24.04: only its checkout and configuration come back, "
+                    "its data stay out of T-Pot {target}.")
 
 
 @dataclass
@@ -723,6 +726,7 @@ class BackupInfo:
     es_data: bool = False           # data/elk/data/: restoring data/ replaces the Elasticsearch data
     es_size: int = 0                # the bytes of the files under data/elk/data/ (its table of contents)
     release: str = ""
+    dropped: Tuple[str, ...] = ()
 
 
 def archive_release(manifest_text: str) -> str:
@@ -732,6 +736,17 @@ def archive_release(manifest_text: str) -> str:
             value = line[len("Release:"):].lstrip()
             return value if re.fullmatch(MONTH_RELEASE, value) else ""
     return ""
+
+
+def old_archive_note(installed_dir: Optional[str] = None) -> str:
+    """The note shown when restoring an archive that predates monthly releases."""
+    target = "unknown"
+    try:
+        with open(os.path.join(installed_dir or installation(), "version"), encoding="utf-8") as handle:
+            target = "".join(handle.read().split()) or target
+    except (OSError, UnicodeError):
+        pass
+    return OLD_ARCHIVE_NOTE.format(target=target)
 
 
 def _es_size(entries) -> int:
@@ -777,7 +792,9 @@ def backup_info(path: str) -> BackupInfo:
     for group, member in _GROUP_MEMBER.items():
         if any(m == member or (member.endswith("/") and m.startswith(member)) for m in members):
             groups.append(group)
-    es_data = any(m == "data/elk/data" or m.startswith("data/elk/data/") for m in members)
-    es_size = _es_size(entries)
+    dropped = tuple(group for group in OLD_ARCHIVE_DROPS if not release and group in groups)
+    groups = [group for group in groups if group not in dropped]
+    es_data = bool(release) and any(m == "data/elk/data" or m.startswith("data/elk/data/") for m in members)
+    es_size = _es_size(entries) if release else 0
     return BackupInfo(path, name, size, kind, manifest, groups, es_data=es_data, es_size=es_size,
-                      release=release)
+                      release=release, dropped=dropped)

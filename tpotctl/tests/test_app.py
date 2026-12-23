@@ -700,6 +700,7 @@ class MenuTest(AsyncTestCase):
             self.assertFalse(screen.query_one("#group-data").display)          # not in the newest archive
             self.assertTrue(screen.query_one("#group-config").display)
             self.assertTrue(screen.query_one("#group-config").value)
+            self.assertNotIn("This backup is of T-Pot 24.04", str(screen.query_one("#restore-manifest").render()))
             self.assertFalse(screen.query_one("#group-git").value)             # git reset --hard: only on request
             await pilot.click("#restore-go")
             await pilot.pause(0.3)
@@ -710,6 +711,23 @@ class MenuTest(AsyncTestCase):
             await pilot.pause(0.4)
         self.assertEqual(FakeEngine.seen,
                          [[os.path.join(cli.REPO_DIR, "restore.sh"), "-f", "/b/new_tpot_backup.tar", "-g", "config"]])
+
+    async def test_restore_names_what_an_old_archive_keeps_back(self):
+        from tpotctl.screens.restore import RestoreScreen
+        backend = FakeBackend()
+        backend.backup_infos = lambda: [
+            ops.BackupInfo("/b/old_tpot_backup.tar", "20261001101010_tpot_backup.tar", 2 ** 20, "regular",
+                           ["version: 24.04.2"], ["git", "config"], dropped=("data", "elastic"))]
+        app = tapp.TpotApp(backend=backend, runner=Recorder(), engine=FakeEngine)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause(0.2)
+            app.goto("update")
+            await pilot.pause(0.2)
+            await pilot.click("#run-restore")
+            await pilot.pause(0.3)
+            self.assertIsInstance(app.screen, RestoreScreen)
+            self.assertIn(ops.old_archive_note(), str(app.screen.query_one("#restore-manifest").render()))
+            self.assertFalse(app.screen.query_one("#group-data").display)
 
     async def test_status_shows_the_top_attackers(self):
         app = tapp.TpotApp(backend=FakeBackend(), runner=Recorder(), engine=FakeEngine)
