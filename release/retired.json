@@ -161,11 +161,22 @@
     {
       "id": "master-branch",
       "kind": "term",
-      "pattern": "\\bmaster\\b",
+      "pattern": "(?<![\\w/.-])master(?![\\w/])|(?:origin|heads|tpotce(?:/(?:raw|blob|tree))?)/master\\b|\\btpot-master\\b",
       "tp": "1B",
-      "state": "open",
-      "why": "the default branch moves from master to main, so no master is left in the code outside the history",
-      "except": []
+      "state": "done",
+      "why": "The release branch is main (spec 12.16); master holds only 24.04.1 until 27.03 is released.",
+      "except": [
+        "docker/cowrie/*",
+        "docker/deprecated/*",
+        "docker/p0f/p0f.fp",
+        "docker/nginx/Dockerfile",
+        "docker/honeyaml/Dockerfile",
+        "docker/log4pot/Dockerfile",
+        "docker/_tests/tests/conpot.sh",
+        "installer/install/a.txt",
+        "installer/install/n.txt",
+        "CLAUDE.md"
+      ]
     },
     {
       "id": "es-export",
