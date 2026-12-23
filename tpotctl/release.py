@@ -24,16 +24,16 @@ from pathlib import Path
 from typing import List, NamedTuple, Optional, Tuple
 
 from tpotctl.retired import tracked as _tracked
+from tpotctl.versioning import MONTH_RELEASE
 
 ROOT = Path(__file__).resolve().parent.parent
 # the number a place carries: digits first, then word characters, dashes and inner dots
 # (a dot that ends a sentence is not part of it)
 V = r"([0-9][\w-]*(?:\.[\w-]+)*)"
-MONTH_RELEASE = r"[0-9]{2}\.(0[1-9]|1[0-2])"
 RELEASE = re.compile("^" + MONTH_RELEASE + "$")
 IMAGE = r"(?:dtagdevsec|ghcr\.io/telekom-security)/[\w.-]+:" + V
 IMAGE_VERSION = "24.04.2"
-MONTH_SCRIPTS: Tuple[str, ...] = ("docker/_builder/builder.sh",)
+MONTH_SCRIPTS: Tuple[str, ...] = ("docker/_builder/builder.sh", "update.sh")
 
 
 def is_month_release(text: str) -> bool:

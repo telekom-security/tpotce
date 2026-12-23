@@ -2215,6 +2215,17 @@ function fuARCHIVE_ENV () {   # $1 = archive, $2 = key
 	fuENV_VALUE "${myFILE}" "$2"
 }
 
+# The release version in a backup's MANIFEST, empty for old archives or non-month releases.
+function fuARCHIVE_RELEASE () {   # $1 = archive
+	local myRELEASE=""
+	case "$1" in *.tgz) return 0 ;; esac
+	myRELEASE=$(tar xOf "$1" MANIFEST 2>/dev/null | sed -n 's/^Release:[[:space:]]*//p' | head -1) || myRELEASE=""
+	if [[ "${myRELEASE}" =~ ^[0-9]{2}\.(0[1-9]|1[0-2])$ ]];
+	  then printf '%s\n' "${myRELEASE}"
+	fi
+	return 0
+}
+
 # The update.sh of the tag 24.04.1 wrote its backup to $HOME/*_tpot_backup.tgz, the update.sh of the
 # branch master of 2026-08-24 to ~/tpot_backups/*_tpot_backup*.tar (fuOLD_UPDATER_NEWEST takes the
 # newer of both), then ran `git reset --hard` and restarted into this script without a handover
@@ -2399,6 +2410,7 @@ function fuBACKUP () {
 	  echo "Edition:      ${myEDITION:-unknown}"
 	  echo "TPOT_TYPE:    $(grep -E '^TPOT_TYPE=' "$HOME/tpotce/.env" 2>/dev/null | tail -1 | cut -d= -f2-)"
 	  echo "TPOT_VERSION: $(grep -E '^TPOT_VERSION=' "$HOME/tpotce/.env" 2>/dev/null | tail -1 | cut -d= -f2-)"
+	  echo "Release:      $(tr -d '[:space:]' < "$HOME/tpotce/version" 2>/dev/null)"
 	  echo "Commit:       $(git -C "$HOME/tpotce" rev-parse HEAD) ($(git -C "$HOME/tpotce" rev-parse --abbrev-ref HEAD))"
 	  echo "Repository:   $(git -C "$HOME/tpotce" remote get-url origin 2>/dev/null)"
 	  # where data/ of the archive comes from

@@ -1442,6 +1442,16 @@ class MytopipsTest(Harness):
 
 class BackupInfoTest(unittest.TestCase):
 
+    def test_info_names_the_release(self):
+        from tpotctl import ops
+        home = tempfile.mkdtemp(prefix="tpot-backup-info-")
+        self.addCleanup(shutil.rmtree, home)
+        for line, expected in (("Release:      26.12\n", "26.12"), ("Release:      26.13\n", ""), ("", "")):
+            with self.subTest(line=line):
+                path = make_backup(home, {"MANIFEST": "T-Pot backup\n" + line})
+                self.assertEqual(ops.backup_info(path).release, expected)
+                self.assertEqual(ops.archive_release("T-Pot backup\n" + line), expected)
+
     def test_info_of_an_archive(self):
         from tpotctl import ops
         home = tempfile.mkdtemp(prefix="tpot-backup-info-")
@@ -2839,6 +2849,30 @@ class UpdateRepairTest(Harness):
         self.git("add", "mine.txt")
         self.git("commit", "-q", "-m", "mine")
         return self.git("rev-parse", "HEAD").strip()
+
+    def test_the_manifest_names_the_release(self):
+        self.clone_of_origin()
+        result = self.backup()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        manifest = self.read(os.path.join(self.home, "staged", "MANIFEST"))
+        self.tar_calls()
+        self.assertIn("\nTPOT_VERSION: 24.04.2\nRelease:      " + read("version").strip() + "\nCommit:",
+                      manifest)
+
+    def test_archive_release_reads_only_a_month_release(self):
+        cases = (("Release:      26.12\n", "tpot_backup.tar", "26.12\n"),
+                 ("Release:      26.13\n", "tpot_backup.tar", ""),
+                 ("Release:      24.04.2\n", "tpot_backup.tar", ""),
+                 ("Release:\n", "tpot_backup.tar", ""),
+                 ("", "tpot_backup.tar", ""),
+                 ("Release:      26.12\n", "tpot_backup.tgz", ""))
+        for number, (line, name, expected) in enumerate(cases):
+            with self.subTest(line=line, name=name):
+                archive = make_backup(self.home, {"MANIFEST": "T-Pot backup\n" + line},
+                                      name=f"{number}_{name}")
+                result = self.bash(self.functions("fuARCHIVE_RELEASE")
+                                   + f'fuARCHIVE_RELEASE "{archive}"; echo "rc=$?"\n')
+                self.assertEqual(result.stdout, expected + "rc=0\n", result.stderr)
 
     # --- fuBACKUP: binary changes, the data path --------------------------------------------------
 

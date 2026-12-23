@@ -19,6 +19,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from tpotctl.bootstrap import REPO_DIR
 from tpotctl.envfile import read_values
 from tpotctl import generated
+from tpotctl.versioning import MONTH_RELEASE
 
 SERVICE = "tpot"
 WEB_PORT = 64297       # nginx, the one web entry point of a HIVE
@@ -711,6 +712,16 @@ class BackupInfo:
     problem: str = ""
     es_data: bool = False           # data/elk/data/: restoring data/ replaces the Elasticsearch data
     es_size: int = 0                # the bytes of the files under data/elk/data/ (its table of contents)
+    release: str = ""
+
+
+def archive_release(manifest_text: str) -> str:
+    """Return a valid month release from a backup manifest, if it names one."""
+    for line in manifest_text.splitlines():
+        if line.startswith("Release:"):
+            value = line[len("Release:"):].lstrip()
+            return value if re.fullmatch(MONTH_RELEASE, value) else ""
+    return ""
 
 
 def _es_size(entries) -> int:
@@ -740,15 +751,23 @@ def backup_info(path: str) -> BackupInfo:
             entries = archive.getmembers()
             members = [entry.name for entry in entries]
             manifest = []
+            release = ""
             if "MANIFEST" in members:
                 handle = archive.extractfile("MANIFEST")
-                manifest = handle.read().decode("utf-8", "replace").splitlines()[1:8] if handle else []
+                if handle:
+                    manifest_text = handle.read().decode("utf-8", "replace")
+                    manifest_lines = manifest_text.splitlines()
+                    manifest = manifest_lines[1:9]
+                    release = archive_release(manifest_text)
     except (OSError, EOFError, tarfile.TarError) as err:     # EOFError: a cut compressed archive
         return BackupInfo(path, name, size, kind, [], [], f"cannot read it: {err}")
+    if name.endswith(".tgz"):
+        release = ""
     groups = []
     for group, member in _GROUP_MEMBER.items():
         if any(m == member or (member.endswith("/") and m.startswith(member)) for m in members):
             groups.append(group)
     es_data = any(m == "data/elk/data" or m.startswith("data/elk/data/") for m in members)
     es_size = _es_size(entries)
-    return BackupInfo(path, name, size, kind, manifest, groups, es_data=es_data, es_size=es_size)
+    return BackupInfo(path, name, size, kind, manifest, groups, es_data=es_data, es_size=es_size,
+                      release=release)
