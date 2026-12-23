@@ -554,6 +554,8 @@ class UpdatePlatformTest(unittest.TestCase):
         self.assertIn(f'fuUI_HINT "{ops.UPDATE_BACKUP_HINT}"', script)
         self.assertIn(f'fuUI_HINT "{ops.FRESH_INSTALL_HINT.format(target="${myTARGET}")}"', script)
         self.assertIn(f'local myNEW_HOST="{ops.NEW_HOST}"', script)
+        self.assertIn(f'myWHY="{ops.TARGET_REFUSAL.format(branch="${myNAME}", target="${myV:-unknown}", installed="${myREL:-unknown}")}"',
+                      script)
         self.assertEqual(ops.update_refusal("", "13", "x86_64", "64", False, "STANDARD", "26.12", "27.01"),
                          "Regular T-Pot updates are supported only on Debian; this host reports an unknown OS.")
         self.assertEqual(ops.update_refusal("debian", "14", "x86_64", "64", False, "STANDARD", "26.12", "27.01"),

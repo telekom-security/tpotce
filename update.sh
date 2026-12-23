@@ -3423,6 +3423,33 @@ function fuLOSS_TARGET () {
 	echo "${myUP}"
 }
 
+# A 26.12 updater must not follow a branch whose version is from the old 24.04 release line.
+function fuCHECK_TARGET_RELEASE () {
+	local myREF="${1:-}" myV="" myREL="" myNAME="" myWHY=""
+	local myGIT=(git -C "$HOME/tpotce")
+	if [ -z "${myREF}" ];
+	  then
+	    myREF=$( [ -n "${myTPOT_SOURCE_GIVEN}" ] || { myTPOT_BRANCH=""; myTPOT_REPO_URL=""; }; fuLOSS_TARGET ) || {
+	      fuDID fail "The update target could not be fetched, nothing was changed."
+	      return 1
+	    }
+	fi
+	myV=$("${myGIT[@]}" show "${myREF}:version" 2>/dev/null | tr -d "[:space:]")
+	myREL=$(tr -d "[:space:]" < "$HOME/tpotce/version" 2>/dev/null)
+	[[ "${myV}" =~ ^[0-9]{2}\.(0[1-9]|1[0-2])$ ]] && return 0
+	myNAME="${myREF}"
+	if [ "${myREF}" == "FETCH_HEAD" ];
+	  then
+	    myNAME="${myTPOT_BRANCH}"
+	    [ -n "${myNAME}" ] || myNAME=$("${myGIT[@]}" rev-parse --abbrev-ref HEAD 2>/dev/null)
+	fi
+	myWHY="The branch ${myNAME} holds T-Pot ${myV:-unknown}; T-Pot ${myREL:-unknown} does not go back to it."
+	fuUI_ERROR "${myWHY}"
+	fuUI_HINT "Exiting, T-Pot is untouched."
+	fuDID fail "${myWHY}"
+	return 1
+}
+
 # --check-data-loss: what the update (or the backup of --backup-only) would lose for good, one
 # fuLOSS_ADD line each, read the way the run itself will see it. Changes nothing, a git fetch at
 # most. rc 0 for none, 3 for some, 1 when it cannot tell.
@@ -3437,6 +3464,7 @@ function fuCHECK_DATA_LOSS () {
 	  then
 	    fuUI_INFO "Checking what the update brings ..."
 	    myREF=$(fuLOSS_TARGET) || return 1
+	    fuCHECK_TARGET_RELEASE "${myREF}" || return 1
 	    fuUI_HINT "The update goes to $("${myGIT[@]}" rev-parse --short "${myREF}" 2>/dev/null) (${myREF})."
 	    myCURRENT=$(grep -E "^TPOT_VERSION=" "$HOME/tpotce/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
 	    # The images of every other tag go after the pull, as fuREMOVEOLDIMAGES will see them: the
@@ -3686,6 +3714,7 @@ esac
 fuCHECK_VERSION
 fuCHECKINET "https://index.docker.io https://github.com"
 fuCHECK_SOURCE
+[ -n "${myPREPARED}" ] || fuCHECK_TARGET_RELEASE || exit 1
 fuCHECK_EDITION
 fuCHECK_BACKUP_SPACE
 fuMARK phase backup Writing the backup

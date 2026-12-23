@@ -1627,6 +1627,20 @@ class ComposeKeptTest(Scripts):
             subprocess.run(["git", "-C", self.tpotce, "branch", "-q", "--set-upstream-to=origin/master"], check=True)
         return origin
 
+    def origin_branch(self, name, version):
+        """A branch NAME of HOME/origin, made from its master; None leaves version out."""
+        origin = os.path.join(self.home, "origin")
+        git = ["git", "-C", origin]
+        subprocess.run(git + ["checkout", "-q", "-b", name, "master"], check=True)
+        version_file = os.path.join(origin, "version")
+        if version is None:
+            subprocess.run(git + ["rm", "-q", "version"], check=True)
+        else:
+            self.write(version_file, version)
+            subprocess.run(git + ["add", "version"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", name], check=True)
+        subprocess.run(git + ["checkout", "-q", "master"], check=True)
+
     def test_a_branch_gone_upstream_stops_before_stop_and_backup(self):
         """The branch ~/tpotce follows was deleted upstream (a test branch, merged): update.sh -y ends at the
         source check, T-Pot keeps running, no backup, no export, the way back in the summary."""
@@ -1672,6 +1686,52 @@ class ComposeKeptTest(Scripts):
         self.assertIn(KEEP_HINT, " ".join(out.split()))
         self.assertNotIn("systemctl stop", self.calls())
         self.assertEqual(self.compose(), self.OWN)
+
+    def test_a_target_of_24_04_stops_before_stop_and_backup(self):
+        origin = self.with_origin()
+        self.origin_branch("dev-24.04.2", "24.04.2\n")
+        self.write(os.path.join(self.tpotce, "docker-compose.yml"), self.OWN)
+        rev = ["git", "-C", self.tpotce, "rev-parse", "HEAD"]
+        head = subprocess.run(rev, capture_output=True, text=True, check=True).stdout
+        refusal = ops.TARGET_REFUSAL.format(branch="dev-24.04.2", target="24.04.2",
+                                            installed=release.read_version())
+        for args in (("-b", "dev-24.04.2"), ("-r", origin, "-b", "dev-24.04.2")):
+            with self.subTest(args=args):
+                result = self.first_pass(*args)
+                out = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, out[-1500:])
+                self.assertIn("### [FAILED] - " + refusal, self.summary(out))
+                self.assertNotIn("systemctl stop", self.calls())
+                self.assertNotIn("--dry-run", self.calls())
+                self.assertEqual(self.compose(), self.OWN)
+                self.assertEqual(subprocess.run(rev, capture_output=True, text=True, check=True).stdout, head)
+
+    def test_a_target_without_version_is_unknown(self):
+        self.with_origin()
+        self.origin_branch("bare", None)
+        result = self.first_pass("-b", "bare")
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, out[-1500:])
+        self.assertIn(ops.TARGET_REFUSAL.format(branch="bare", target="unknown",
+                                                installed=release.read_version()), out)
+        self.assertNotIn("systemctl stop", self.calls())
+
+    def test_check_data_loss_names_the_target_refusal(self):
+        self.with_origin()
+        self.origin_branch("dev-24.04.2", "24.04.2\n")
+        self.stub("df", base.DF)
+        self.stub("du", base.DU)
+        Path(self.home, "df_size").write_text("1000000000\n", encoding="utf-8")
+        Path(self.home, "df_avail").write_text("900000000\n", encoding="utf-8")
+        env = self.env(TPOT_GUM="off", TMPDIR=self.home)
+        ok, items, why = ops.check_data_loss(["-b", "dev-24.04.2"],
+                                             run=lambda cmd, **kw: subprocess.run(cmd, env=env, **kw))
+        self.assertEqual((ok, items), (False, []))
+        self.assertEqual(why, ops.TARGET_REFUSAL.format(branch="origin/dev-24.04.2", target="24.04.2",
+                                                        installed=release.read_version()))
+        for ref, rc in (("origin/master", 0), ("origin/dev-24.04.2", 1)):
+            with self.subTest(ref=ref):
+                self.assertEqual(self.source_update(f"fuCHECK_TARGET_RELEASE {ref}").returncode, rc)
 
     # --- after the handover of the update.sh of the release before ------------------------------------
 

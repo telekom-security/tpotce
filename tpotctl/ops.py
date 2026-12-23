@@ -524,6 +524,7 @@ UPDATE_REFUSALS = (
     "T-Pot {target} is available only as a fresh install; the installed release ({installed}) cannot be updated to it.",
     "T-Pot updates are supported on Debian 13.",
 )
+TARGET_REFUSAL = "The branch {branch} holds T-Pot {target}; T-Pot {installed} does not go back to it."
 UPDATE_BACKUP_HINT = "On an unsupported host, update.sh --backup-only remains available to prepare a move to Debian."
 FRESH_INSTALL_HINT = "Install T-Pot {target} fresh on a host of its own, as the README of the branch main describes."
 # the way to a supported host, the same text as update.sh (fuPLATFORM_REFUSED)
