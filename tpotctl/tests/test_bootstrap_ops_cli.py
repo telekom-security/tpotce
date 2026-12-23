@@ -459,9 +459,9 @@ class OpsTest(unittest.TestCase):
         self.assertEqual(ops.check_data_loss([], run=run(0, "### [OK] - No loss of data found.\n"), repo_dir="/r"),
                          (True, [], ""))
         # why it could not tell: the last line update.sh wrote to stderr, without its marks
-        err = "### [ERROR] - Could not fetch the branch master follows.\n\n"
+        err = "### [ERROR] - Could not fetch the branch main follows.\n\n"
         self.assertEqual(ops.check_data_loss([], run=run(1, lines, err=err), repo_dir="/r"),
-                         (False, [], "Could not fetch the branch master follows."))
+                         (False, [], "Could not fetch the branch main follows."))
         self.assertEqual(ops.check_data_loss([], run=run(5, lines), repo_dir="/r"), (False, [], "update.sh ended with 5"))
         self.assertEqual(ops.check_data_loss([], run=run(0, error=subprocess.TimeoutExpired("x", 180)),
                                              repo_dir="/r"), (False, [], "no answer within 180 s"))

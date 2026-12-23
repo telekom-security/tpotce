@@ -42,7 +42,7 @@ class SensorHome(base.Harness):
         self.origin = self.home / "origin"
         for path in (self.checkout, self.origin):
             path.mkdir()
-            self.git(path, "init", "-q", "-b", "master")
+            self.git(path, "init", "-q", "-b", "main")
         (self.checkout / "version").write_text("old-release\n", encoding="utf-8")
         (self.checkout / "update.sh").write_text('echo old > "$HOME/old-ran"; exit 99\n', encoding="utf-8")
         self.commit(self.checkout)
@@ -66,7 +66,7 @@ class SensorHome(base.Harness):
         self.stub("docker", '#!/bin/sh\necho "$HOME"\n')
         self.stub("systemd-run", '#!/bin/sh\necho started > "$HOME/unit-started"; exit 99\n')
         self.request = dict(action="prepare", run_id=RUN_ID, name=SENSOR, version=VERSION,
-                            repo=str(self.origin), branch="master")
+                            repo=str(self.origin), branch="main")
         self.state = self.home / ".local/share/tpotce/fleet" / RUN_ID
 
     def stub(self, name, text):
@@ -87,7 +87,7 @@ class SensorHome(base.Harness):
         self.git(path, "commit", "-qm", "fixture")
 
     def seed_state(self, **changes):
-        state = dict(run_id=RUN_ID, name=SENSOR, repo=str(self.origin), branch="master",
+        state = dict(run_id=RUN_ID, name=SENSOR, repo=str(self.origin), branch="main",
                      version=VERSION, previous_version="old-release", commit="a" * 40,
                      phase="prepared", losses=[], warnings=[])
         state.update(changes)

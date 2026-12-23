@@ -83,7 +83,8 @@ myELASTIC_GRACE="${TPOT_ELASTIC_GRACE:-120}"
 
 # Working directory, cleaned up when the script ends
 myTMPDIR=""
-# The archive of an earlier updater (the tag 24.04.1, master of 2026-08-24) as read in this run (fuOLD_UPDATER_READ) and the folder in
+# The archive of an earlier updater (the tag 24.04.1, the 24.04.1 release
+# branch of 2026-08-24) as read in this run (fuOLD_UPDATER_READ) and the folder in
 # myTMPDIR with its list of members, its .env and its docker-compose.yml
 myOLD_READ=""
 myOLD_DIR=""
@@ -322,7 +323,7 @@ again afterwards. tpot uninstall uses it." \
 	  --opt "-b <branch>" "Branch to update from, i.e. to test a branch before it is
 merged. The branch is checked out, so every following
 update stays on it (the run says so) until another branch is
-requested, -b master goes back to the release. Before anything
+requested, -b main goes back to the release. Before anything
 is stopped the run checks that the branch, the one given or
 the one ~/tpotce pulls from, still exists upstream.
 Default: the branch of ~/tpotce, environment: TPOT_BRANCH" \
@@ -344,7 +345,7 @@ name, is not confirmed." \
 	  --example "./update.sh -y" "Update from the branch of ~/tpotce, T-Pot stays stopped afterwards" \
 	  --example "./update.sh -y -s --full" "Update with all of data/ in the backup and start T-Pot again" \
 	  --example "./update.sh -y -b dev" "Test the branch dev (it stays checked out)" \
-	  --example "./update.sh -y -b master" "Back to the release after a test" \
+	  --example "./update.sh -y -b main" "Back to the release after a test" \
 	  --example "./update.sh -y --backup-only -s" "Only a backup, T-Pot runs again afterwards" \
 	  --example "./update.sh --check-data-loss" "List what an update would lose for good: '@@tpot loss <key> <text>'" \
 	  --note "restore.sh brings a backup back, tpot update hands every option on to update.sh." \
@@ -898,7 +899,7 @@ function fuCHECK_SOURCE () {
 	if [ -z "${myTPOT_BRANCH}" ] || [ "${myTPOT_BRANCH}" == "HEAD" ];
 	  then
 	    fuUI_ERROR "The checkout is not on a branch (detached at $(git -C "$HOME/tpotce" describe --tags --always 2>/dev/null)), so there is nothing to update from."
-	    fuUI_HINT "Name a branch with '-b master' and it is checked out for you, or switch by hand first: 'git -C $HOME/tpotce switch master'."
+	    fuUI_HINT "Name a branch with '-b main' and it is checked out for you, or switch by hand first: 'git -C $HOME/tpotce switch main'."
 	    fuUI_HINT "Exiting."
 	    echo
 	    exit 1
@@ -916,7 +917,7 @@ function fuCHECK_SOURCE () {
 	    if [ -z "${myREMOTE}" ] || [ -z "${myREF}" ];
 	      then
 	        fuUI_ERROR "The branch ${myTPOT_BRANCH} of ~/tpotce follows no branch upstream, so there is nothing to pull."
-	        fuUI_HINT "'git -C $HOME/tpotce branch --set-upstream-to=origin/${myTPOT_BRANCH}' sets it, '-b master' updates from the release instead."
+	        fuUI_HINT "'git -C $HOME/tpotce branch --set-upstream-to=origin/${myTPOT_BRANCH}' sets it, '-b main' updates from the release instead."
 	        fuUI_HINT "Exiting, T-Pot is untouched."
 	        fuDID fail "The branch ${myTPOT_BRANCH} of ~/tpotce follows no branch upstream, nothing was changed."
 	        echo
@@ -930,9 +931,9 @@ function fuCHECK_SOURCE () {
 	if [ "${myRC}" -eq 2 ];
 	  then
 	    fuUI_ERROR "The branch ${myREF#refs/heads/} does not exist (any longer) in ${myURL}."
-	    fuUI_HINT "A test branch is usually deleted once it is merged: '-b master' updates from the release, '-b dev' from the development branch."
+	    fuUI_HINT "A test branch is usually deleted once it is merged: '-b main' updates from the release, '-b dev-<YY.MM>' from the development branch."
 	    fuUI_HINT "Exiting, T-Pot is untouched."
-	    fuDID fail "The branch ${myREF#refs/heads/} does not exist in ${myURL}, nothing was changed. './update.sh -y -b master' updates from the release."
+	    fuDID fail "The branch ${myREF#refs/heads/} does not exist in ${myURL}, nothing was changed. './update.sh -y -b main' updates from the release."
 	    echo
 	    exit 1
 	elif [ "${myRC}" -ne 0 ];
@@ -948,20 +949,20 @@ function fuCHECK_SOURCE () {
 	echo
 }
 
-# Says so when the update does not come from the release (master of telekom-security/tpotce):
+# Says so when the update does not come from the release (main of telekom-security/tpotce):
 # a branch stays checked out (fuSWITCH_SOURCE), so every later update.sh -y keeps pulling it until
-# -b master. Once in the summary: a restarted update.sh runs the check again and brings the item
+# -b main. Once in the summary: a restarted update.sh runs the check again and brings the item
 # of the run before along (fuDONE_IMPORT).
 myRELEASE_REPO="https://github.com/telekom-security/tpotce"
 function fuSOURCE_NOTICE () {   # $1 = repository URL, $2 = branch
-	local myTEXT="" myBACK="./update.sh -y -b master" myITEM=""
+	local myTEXT="" myBACK="./update.sh -y -b main" myITEM=""
 	case "$1" in
 	  "${myRELEASE_REPO}"|git@github.com:telekom-security/tpotce|ssh://git@github.com/telekom-security/tpotce)
-	    [ "$2" != "master" ] || return 0
-	    myTEXT="This T-Pot updates from the branch $2, not from master (the release)." ;;
+	    [ "$2" != "main" ] || return 0
+	    myTEXT="This T-Pot updates from the branch $2, not from main (the release)." ;;
 	  *)
-	    myTEXT="This T-Pot updates from $1 at the branch $2, not from the release (master of ${myRELEASE_REPO})."
-	    myBACK="./update.sh -y -r ${myRELEASE_REPO} -b master" ;;
+	    myTEXT="This T-Pot updates from $1 at the branch $2, not from the release (main of ${myRELEASE_REPO})."
+	    myBACK="./update.sh -y -r ${myRELEASE_REPO} -b main" ;;
 	esac
 	fuUI_WARN "${myTEXT}"
 	fuUI_HINT "Every update stays on it, '${myBACK}' goes back to the release."
@@ -1262,7 +1263,7 @@ function fuSELFUPDATE () {
 	    # brings that branch's script - both leave an OLDER file here. Restarting
 	    # into one is never useful: it knows nothing of the handover, so it stops
 	    # T-Pot and writes a backup a second time, and the released 24.04.0 script
-	    # keeps restarting itself forever unless the checkout is on master. The
+	    # keeps restarting itself forever unless the checkout is on main. The
 	    # handover variable is the marker, it only exists from 24.04.1 onwards.
 	    if ! grep -q "TPOT_UPDATE_PREPARED" "$0";
 	      then
@@ -1857,10 +1858,10 @@ function fuDATA_PATH () {
 
 # Can fuROLLBACK_CHECKOUT go back at all? Only if the archive of this run points at an older
 # commit than the checkout has now and restore.sh is there. It is not after an updater restarted into
-# this one without a handover (the tag 24.04.1, the branch master of 2026-08-24): its pull came before
-# the backup of this run. The update.sh of the release before on the branch master (what the installed hosts run) hands
+# this one without a handover (the tag 24.04.1, the 24.04.1 release branch of 2026-08-24): its pull came before
+# the backup of this run. The update.sh of the release before on the 24.04.1 release branch (what the installed hosts run) hands
 # its archive over (myPREPARED): written before its pull, its rollback.txt names the commit that ran.
-# $1 is another archive with a rollback.txt, the .tar of the branch master without a handover
+# $1 is another archive with a rollback.txt, the .tar of the 24.04.1 release branch without a handover
 # (fuPLATFORM_REFUSED); myARCHIVE without it.
 function fuCAN_ROLLBACK () {   # [$1 = archive]
 	local myARCHIVE="${1:-${myARCHIVE}}"
@@ -2138,7 +2139,8 @@ function fuOLD_UPDATER_ARCHIVE () {
 
 # The archive an updater wrote before it reset the checkout and restarted into this script without
 # a handover, for fuOLD_UPDATER_CONFIG: the newer of that $HOME/*_tpot_backup.tgz and the newest
-# ~/tpot_backups/*_tpot_backup*.tar, the archive of the update.sh of the branch master of 2026-08-24
+# ~/tpot_backups/*_tpot_backup*.tar, the archive of the update.sh of the 24.04.1 release branch
+# of 2026-08-24
 # (one tar of MANIFEST rollback.txt env tracked.patch docker-compose.yml and some files of data/,
 # .env is its member env). That folder also holds the archives of this and of later releases:
 # fuOLD_UPDATER_CONFIG takes nothing from one whose .env names the version of the checkout or a
@@ -2251,7 +2253,7 @@ function fuARCHIVE_RELEASE () {   # $1 = archive
 }
 
 # The update.sh of the tag 24.04.1 wrote its backup to $HOME/*_tpot_backup.tgz, the update.sh of the
-# branch master of 2026-08-24 to ~/tpot_backups/*_tpot_backup*.tar (fuOLD_UPDATER_NEWEST takes the
+# 24.04.1 release branch of 2026-08-24 to ~/tpot_backups/*_tpot_backup*.tar (fuOLD_UPDATER_NEWEST takes the
 # newer of both), then ran `git reset --hard` and restarted into this script without a handover
 # (myPREPARED is empty): .env and docker-compose.yml are the files of the release now, your
 # configuration is only in that archive.
@@ -2263,7 +2265,7 @@ function fuARCHIVE_RELEASE () {   # $1 = archive
 # HEAD. Both are read from the archive before either is written, in place (mode and owner stay); a
 # write that fails puts back the files of the checkout (git show HEAD:<file>) and stops the run.
 # Otherwise nothing changes; a .env of the checkout without a web user gets the way to take it
-# from the archive yourself. The update.sh of the branch master from 2026-08-25 on (what the
+# from the archive yourself. The update.sh of the 24.04.1 release branch from 2026-08-25 on (what the
 # installed hosts run) needs none of this: it hands over (myPREPARED) and fuRESTORE takes your
 # configuration from the archive it hands over.
 function fuOLD_UPDATER_CONFIG () {
@@ -3389,7 +3391,7 @@ function fuLOSS_TARGET () {
 	[ -n "${myBRANCH}" ] || myBRANCH=$("${myGIT[@]}" rev-parse --abbrev-ref HEAD 2>/dev/null)
 	if [ -z "${myBRANCH}" ] || [ "${myBRANCH}" == "HEAD" ];
 	  then
-	    fuUI_ERROR "The checkout is not on a branch, so there is nothing to update from. '-b master' names one."
+	    fuUI_ERROR "The checkout is not on a branch, so there is nothing to update from. '-b main' names one."
 	    return 1
 	fi
 	# no password prompt without a terminal: a repository that wants one is an error here
@@ -3698,7 +3700,7 @@ if [ -n "${myBACKUP_ONLY}" ];
 fi
 
 fuMARK phase check Checking the version and the source
-# the update.sh of the tag 24.04.1 and the one of the branch master of 2026-08-24 reset .env and
+# the update.sh of the tag 24.04.1 and the one of the 24.04.1 release branch of 2026-08-24 reset .env and
 # docker-compose.yml before they restarted into this one without a handover
 fuOLD_UPDATER_CONFIG
 fuCHECK_HOST_PLATFORM update
@@ -3748,12 +3750,12 @@ if [ -n "${myOLDER_CHECKOUT}" ];
     fuUI_HINT "The checkout is at $(git -C "$HOME/tpotce" rev-parse --abbrev-ref HEAD 2>/dev/null), whose update.sh predates the one you started. Its .env and its compose file ask for the images of that release, and the cleanup would remove the ones in use."
     fuUI_HINT "Your configuration and your edition are back in place, no image was touched, T-Pot is stopped."
     fuUI_HINT "To update to the current release instead:"
-    fuUI_HINT "  ./update.sh -y -b master"
+    fuUI_HINT "  ./update.sh -y -b main"
     fuUI_HINT "To leave things as they are, start T-Pot again with 'systemctl start tpot'."
     fuUI_HINT "The backup of this run is in ${myARCHIVE}."
     echo
     fuDID fail "Not updated: the checkout is an older release, nothing was pulled or removed."
-    fuDID next "To update to the current release instead: ./update.sh -y -b master"
+    fuDID next "To update to the current release instead: ./update.sh -y -b main"
     exit 1
 fi
 

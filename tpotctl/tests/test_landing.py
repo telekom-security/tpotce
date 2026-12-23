@@ -32,7 +32,7 @@ JS = sorted((HTML / "assets" / "js").glob("*.js"))
 
 # the links that may leave the page
 OUTSIDE = ("https://sicherheitstacho.eu/", "https://github.com/telekom-security/tpotce/",
-           "https://github.com/telekom-security/tpotce/blob/master/README.md")
+           "https://github.com/telekom-security/tpotce/blob/main/README.md")
 # what the page left behind with the former landing page
 GONE = ("assets/js/particles.min.js", "assets/js/particles_conf.js", "assets/js/clock.js", "assets/fonts/awesome")
 

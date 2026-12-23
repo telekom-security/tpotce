@@ -381,7 +381,7 @@ def nginx_reload(run: Callable = subprocess.run) -> str:
     except OpsError as err:
         lines = [line.strip() for line in str(err).splitlines() if line.strip()]
         raise OpsError(lines[0] if lines else "nginx -t failed") from err
-    # the master of the container (its PID 1) reads the configuration and the certificate again on HUP
+    # the main process of the container (its PID 1) reads the configuration and the certificate again on HUP
     docker(["kill", "--signal", "HUP", "nginx"], run)
     return "reloaded"
 

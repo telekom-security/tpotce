@@ -598,7 +598,7 @@ class RefusalRollbackTest(Scripts):
         Path(self.home, "tpot_inactive").touch()
         origin = os.path.join(self.home, "origin")
         os.makedirs(origin)
-        self.git("init", "-q", "-b", "master", cwd=origin)
+        self.git("init", "-q", "-b", "main", cwd=origin)
         for name, text in (("version", "24.04.1\n"), (".env", self.OLD_ENV),
                            ("docker-compose.yml", self.OLD_COMPOSE)):
             Path(origin, name).write_text(text, encoding="utf-8")
@@ -651,7 +651,7 @@ class RefusalRollbackTest(Scripts):
         compose.chmod(0o640)
 
     def archive(self, commit=None):
-        """The .tar of an update.sh with rollback.txt (a handover, or the branch master without one)."""
+        """The .tar of an update.sh with rollback.txt (a handover, or the 24.04.1 release branch without one)."""
         return base.make_backup(self.home, {
             "MANIFEST": base.OLD_MANIFEST,
             "rollback.txt": (commit or self.before) + "\n",
@@ -711,7 +711,7 @@ class RefusalRollbackTest(Scripts):
         self.assertEqual(result.returncode, 1, output)
         self.assertNotIn("NOT-REACHED", output)
         summary = self.summary(result.stdout)
-        self.assertIn(f"Back on master at {short}", summary)
+        self.assertIn(f"Back on main at {short}", summary)
         self.assertIn("on a new host and install T-Pot there anew", summary)
         self.assertIn("Running update.sh again repeats", summary)
 
@@ -725,7 +725,7 @@ class RefusalRollbackTest(Scripts):
         for command in commands:
             self.assertIn(command, output)
         summary = self.summary(result.stdout)
-        self.assertNotIn("Back on master", summary)
+        self.assertNotIn("Back on main", summary)
         self.assertIn("on a new host and install T-Pot there anew", summary)
 
     def test_a_handover_goes_back_and_starts_t_pot_again(self):
@@ -793,7 +793,7 @@ class RefusalRollbackTest(Scripts):
 
     def test_a_tgz_without_a_safe_way_back_leaves_the_checkout(self):
         def checkout():
-            self.git("update-ref", "-m", "checkout: moving from dev to master", "HEAD", self.before)
+            self.git("update-ref", "-m", "checkout: moving from dev to main", "HEAD", self.before)
             self.git("update-ref", "-m", "pull --force: Fast-forward", "HEAD", self.release)
 
         def no_reflog():
@@ -802,7 +802,7 @@ class RefusalRollbackTest(Scripts):
 
         def no_pull():
             self.git("update-ref", "-m", "reset: moving to HEAD", "HEAD", self.before)
-            self.git("update-ref", "-m", "merge origin/master: Fast-forward", "HEAD", self.release)
+            self.git("update-ref", "-m", "merge origin/main: Fast-forward", "HEAD", self.release)
 
         def head_itself():
             self.git("update-ref", "-m", "reset: moving to HEAD", "HEAD", self.release)
@@ -1459,7 +1459,7 @@ class HandoverTest(Scripts):
     STANDARD = "# T-Pot: STANDARD\nservices:\n  tpotinit:\n    image: x\n"
 
     def test_handover_with_empty_edition_is_unknown_not_standard(self):
-        """master hands over an empty edition for another TPOT_DOCKER_COMPOSE or no compose file: the
+        """The 24.04.1 release branch's updater hands over an empty edition for another TPOT_DOCKER_COMPOSE or no compose file: the
         docker-compose.yml here is the reset one of the release, it says nothing about the edition."""
         for name, text in ((".env", "TPOT_TYPE=HIVE\n"), ("docker-compose.yml", self.STANDARD)):
             with open(os.path.join(self.tpotce, name), "w", encoding="utf-8") as out:
@@ -1562,7 +1562,7 @@ class ComposeKeptTest(Scripts):
                                '  start) rm -f "$HOME/tpot_inactive" ;;\n  stop) : > "$HOME/tpot_inactive" ;;\nesac\nexit 0\n')
         git = ["git", "-C", self.tpotce, "-c", "user.email=t@t", "-c", "user.name=t"]
         subprocess.run(["git", "init", "-q", self.tpotce], check=True)
-        subprocess.run(git + ["checkout", "-q", "-b", "master"], check=True)
+        subprocess.run(git + ["checkout", "-q", "-b", "main"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-q", "-m", "before"], check=True)
         self.before = subprocess.run(["git", "-C", self.tpotce, "rev-parse", "HEAD"], capture_output=True,
@@ -1625,7 +1625,7 @@ class ComposeKeptTest(Scripts):
 
     def first_pass(self, *args, **extra):
         """update.sh -y of this checkout up to its edition check: the version of the release, the internet
-        check answers, a branch to update from (master of an origin that has it, fuCHECK_SOURCE asks it)."""
+        check answers, a branch to update from (main of an origin that has it, fuCHECK_SOURCE asks it)."""
         with open(os.path.join(REPO, "version"), encoding="utf-8") as handle:
             self.write(os.path.join(self.tpotce, "version"), handle.read())
         self.stub("curl", '#!/bin/sh\necho "curl $*" >> "$HOME/calls"\nexit 0\n')
@@ -1633,20 +1633,20 @@ class ComposeKeptTest(Scripts):
         return self.run_plain(UPDATE_SH, "-y", *args, cwd=self.tpotce, TPOT_UPDATE_PREPARED=None, **extra)
 
     def with_origin(self):
-        """HOME/origin, a clone of this checkout that master of the checkout follows; its path."""
+        """HOME/origin, a clone of this checkout that main of the checkout follows; its path."""
         origin = os.path.join(self.home, "origin")
         if not os.path.isdir(origin):
             subprocess.run(["git", "clone", "-q", self.tpotce, origin], check=True)
             subprocess.run(["git", "-C", self.tpotce, "remote", "add", "origin", origin], check=True)
             subprocess.run(["git", "-C", self.tpotce, "fetch", "-q", "origin"], check=True)
-            subprocess.run(["git", "-C", self.tpotce, "branch", "-q", "--set-upstream-to=origin/master"], check=True)
+            subprocess.run(["git", "-C", self.tpotce, "branch", "-q", "--set-upstream-to=origin/main"], check=True)
         return origin
 
     def origin_branch(self, name, version):
-        """A branch NAME of HOME/origin, made from its master; None leaves version out."""
+        """A branch NAME of HOME/origin, made from main; None leaves version out."""
         origin = os.path.join(self.home, "origin")
         git = ["git", "-C", origin]
-        subprocess.run(git + ["checkout", "-q", "-b", name, "master"], check=True)
+        subprocess.run(git + ["checkout", "-q", "-b", name, "main"], check=True)
         version_file = os.path.join(origin, "version")
         if version is None:
             subprocess.run(git + ["rm", "-q", "version"], check=True)
@@ -1654,7 +1654,7 @@ class ComposeKeptTest(Scripts):
             self.write(version_file, version)
             subprocess.run(git + ["add", "version"], check=True)
         subprocess.run(git + ["commit", "-q", "-m", name], check=True)
-        subprocess.run(git + ["checkout", "-q", "master"], check=True)
+        subprocess.run(git + ["checkout", "-q", "main"], check=True)
 
     def test_a_branch_gone_upstream_stops_before_stop_and_backup(self):
         """The branch ~/tpotce follows was deleted upstream (a test branch, merged): update.sh -y ends at the
@@ -1689,13 +1689,13 @@ class ComposeKeptTest(Scripts):
                 self.assertFalse(os.path.exists(os.path.join(self.home, "tpot_inactive")))
                 summary = self.summary(result.stdout)
                 self.assertIn(f"### [FAILED] - The branch gone does not exist in {origin}, nothing was changed. "
-                              "'./update.sh -y -b master' updates from the release.", summary)
+                              "'./update.sh -y -b main' updates from the release.", summary)
                 self.assertIn("T-Pot was left running.",
                               result.stdout[result.stdout.index("### The update did not finish"):])
         # An explicit valid branch gets past this check and the edition check, which keeps the file of your
         # own; the space check for the backup (df says 0) stops it before the stop.
         self.stub("df", '#!/bin/sh\nprintf "Avail\\n0\\n"\n')
-        result = self.first_pass("-b", "master")
+        result = self.first_pass("-b", "main")
         out = result.stdout + result.stderr
         self.assertIn("Repository and branch are available.", result.stdout)
         self.assertIn(KEEP_HINT, " ".join(out.split()))
@@ -1744,7 +1744,7 @@ class ComposeKeptTest(Scripts):
         self.assertEqual((ok, items), (False, []))
         self.assertEqual(why, ops.TARGET_REFUSAL.format(branch="origin/dev-24.04.2", target="24.04.2",
                                                         installed=release.read_version()))
-        for ref, rc in (("origin/master", 0), ("origin/dev-24.04.2", 1)):
+        for ref, rc in (("origin/main", 0), ("origin/dev-24.04.2", 1)):
             with self.subTest(ref=ref):
                 self.assertEqual(self.source_update(f"fuCHECK_TARGET_RELEASE {ref}").returncode, rc)
 

@@ -146,8 +146,8 @@ class UpdateShTest(Harness):
 
     def test_restart_into_an_older_update_sh_drops_the_become_file(self):
         old = 'while getopts ":yFsb:r:h" opt; do\n'
-        self.assertEqual(self.restart_args(old, "-y", "-B", "/run/f", "-F", "-b", "master"),
-                         ["-y", "-F", "-b", "master"])
+        self.assertEqual(self.restart_args(old, "-y", "-B", "/run/f", "-F", "-b", "main"),
+                         ["-y", "-F", "-b", "main"])
 
     RESTORE_NOW = '#!/bin/sh\n# while getopts ":lf:ycg:B:h" opt; do\necho "marks=${TPOT_MARKS:-none} args=$*"\nexit 1\n'
     RESTORE_OLD = '#!/bin/sh\n# while getopts ":lf:ycg:h" opt; do\necho "marks=${TPOT_MARKS:-none} args=$*"\nexit 1\n'
@@ -1950,7 +1950,7 @@ class DataLossTest(Harness):
         origin = os.path.join(self.home, "origin")
         os.makedirs(origin)
         subprocess.run(["git", "init", "-q", origin], check=True)
-        subprocess.run(["git", "-C", origin, "checkout", "-q", "-b", "master"], check=True)
+        subprocess.run(["git", "-C", origin, "checkout", "-q", "-b", "main"], check=True)
 
         def commit(tag):
             with open(os.path.join(origin, "env.example"), "w") as out:
@@ -2025,7 +2025,7 @@ class DataLossTest(Harness):
         origin = self.target()
         fork = os.path.join(self.home, "fork")
         subprocess.run(["git", "clone", "-q", "--bare", origin, fork], check=True)
-        subprocess.run(["git", "--git-dir", fork, "update-ref", "refs/heads/master", "HEAD~1"], check=True)
+        subprocess.run(["git", "--git-dir", fork, "update-ref", "refs/heads/main", "HEAD~1"], check=True)
         out, lines = self.check(extra=f"myTPOT_REPO_URL={fork} myTPOT_SOURCE_GIVEN=1\n")
         self.assertEqual(lines, [], out)
         self.assertIn("rc=0", out)
@@ -2741,7 +2741,7 @@ class OldUpdaterConfigTest(Harness):
         self.assertLess(first, main.index("\nfuCHECK_VERSION\n", update))
         self.assertLess(first, main.index("\nfuBACKUP\n", update))
 
-    # --- the update.sh of 2026-08-24 on master: ~/tpot_backups/*_tpot_backup*.tar, no handover -------
+    # --- the update.sh of the 24.04.1 release branch: ~/tpot_backups/*_tpot_backup*.tar, no handover --
 
     def tar_archive(self, env=None, compose=None, name="20261014080000_tpot_backup.tar", age=0):
         """The archive of the update.sh of 2026-08-24 (a1f2c659 to a7099cec): one tar of its stage in
@@ -2752,7 +2752,7 @@ class OldUpdaterConfigTest(Harness):
         manifest = ("T-Pot backup\nCreated:      2026-10-14 08:00:00 +0200\nHostname:     tpot\n"
                     "Edition:      MINI\nTPOT_TYPE:    \n"
                     f"TPOT_VERSION: {version.group(1) if version else ''}\n"
-                    "Commit:       0123456789abcdef (master)\n"
+                    "Commit:       0123456789abcdef (HEAD)\n"
                     "Repository:   https://github.com/telekom-security/tpotce\n\n"
                     "Restore with 'restore.sh -f <this archive>'.\nTo go back to the commit before the update:\n"
                     "  cd ~/tpotce && git reset --hard $(cat rollback.txt)\n")
@@ -2901,9 +2901,9 @@ class UpdateRepairTest(Harness):
                               + list(args), capture_output=True, check=True, universal_newlines=True).stdout
 
     def clone_of_origin(self):
-        """HOME/tpotce, a clone of an origin with the branches master and other, on master."""
+        """HOME/tpotce, a clone of an origin with the branches main and other, on main."""
         origin = os.path.join(self.home, "origin")
-        subprocess.run(["git", "init", "-q", "-b", "master", origin], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", origin], check=True)
         self.write(os.path.join(origin, "version"), read("version"))
         self.write(os.path.join(origin, "env.example"), "TPOT_VERSION=24.04.2\n")
         self.git("add", ".", repo=origin)
@@ -3032,7 +3032,7 @@ class UpdateRepairTest(Harness):
         origin = os.path.join(self.home, "origin")
         script = (self.functions("fuSWITCH_SOURCE") + before
                   + f'myTPOT_SOURCE_GIVEN=1 myTPOT_REPO_URL="{origin}" myCURRENT_REPO="{origin}" '
-                  'myTPOT_BRANCH=master myCURRENT_BRANCH=other myARCHIVE=/b/x_tpot_backup.tar\n'
+                  'myTPOT_BRANCH=main myCURRENT_BRANCH=other myARCHIVE=/b/x_tpot_backup.tar\n'
                   'fuSWITCH_SOURCE\necho "rc=$?"\n')
         return self.bash(script, cwd=self.elsewhere)
 
@@ -3046,14 +3046,14 @@ class UpdateRepairTest(Harness):
         refs = [line for line in self.git("for-each-ref", "--format=%(refname) %(objectname)",
                                           "refs/tpot-backup/").split("\n") if line]
         self.assertEqual(len(refs), 1, refs)
-        self.assertRegex(refs[0], r"^refs/tpot-backup/[0-9]{14}-[0-9]+/master " + mine + "$")
+        self.assertRegex(refs[0], r"^refs/tpot-backup/[0-9]{14}-[0-9]+/main " + mine + "$")
         warns = [line for line in out.splitlines() if line.startswith("WARN:")]
         self.assertTrue(any(refs[0].split(" ")[0] in line for line in warns), out)    # the warning names the ref
         ref = refs[0].split(" ")[0]
-        self.assertIn(f"DID: warn: Local commits of master kept as {ref}, git switch -C master {ref} brings them "
+        self.assertIn(f"DID: warn: Local commits of main kept as {ref}, git switch -C main {ref} brings them "
                       "back.", out)                                                   # in the summary too
-        self.assertNotEqual(self.git("rev-parse", "master").strip(), mine)            # master is origin's now
-        self.assertEqual(self.git("branch", "--show-current").strip(), "master")
+        self.assertNotEqual(self.git("rev-parse", "main").strip(), mine)               # main is origin's now
+        self.assertEqual(self.git("branch", "--show-current").strip(), "main")
 
     def test_switch_source_without_own_commits_keeps_no_ref(self):
         self.clone_of_origin()
@@ -3071,7 +3071,7 @@ class UpdateRepairTest(Harness):
         out = result.stdout + result.stderr
         self.assertNotIn("rc=0", out)
         self.assertEqual(self.git("branch", "--show-current").strip(), "other")       # nothing was switched
-        self.assertIn("mine", self.git("log", "--format=%s", "master"))
+        self.assertIn("mine", self.git("log", "--format=%s", "main"))
         self.assertIn("T-Pot is stopped", out)                                        # and what to do about it
         self.assertIn("/b/x_tpot_backup.tar", out)
         self.assertIn("systemctl start tpot", out)
@@ -3080,7 +3080,7 @@ class UpdateRepairTest(Harness):
         self.stub("date", "#!/bin/sh\necho 20260101000000\n")
         self.clone_of_origin()
         for _ in range(2):
-            self.git("checkout", "-q", "master")
+            self.git("checkout", "-q", "main")
             self.commit_mine()
             self.git("checkout", "-q", "other")
             self.assertIn("rc=0", (lambda r: r.stdout + r.stderr)(self.switch()))
@@ -3299,7 +3299,7 @@ class UpdateRepairTest(Harness):
         out = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, out)
         self.assertNotIn("command not found", out)
-        self.assertIn("branch=master", out)
+        self.assertIn("branch=main", out)
         self.assertIn("is eligible for the update procedure", out)
 
     def check_source(self, setup=""):
@@ -3325,7 +3325,7 @@ class UpdateRepairTest(Harness):
         out = self.check_source()
         self.assertIn("exit=1", out)
         self.assertIn("The branch other does not exist (any longer) in", out)
-        self.assertIn("'-b master' updates from the release", out)
+        self.assertIn("'-b main' updates from the release", out)
         self.assertIn("item=fail:The branch other does not exist in", out)
         # named with -b: the same
         out = self.check_source('myTPOT_SOURCE_GIVEN=1 myTPOT_BRANCH=nope\n')
@@ -3342,11 +3342,11 @@ class UpdateRepairTest(Harness):
         self.git("branch", "--unset-upstream")
         out = self.check_source()
         self.assertIn("exit=1", out)
-        self.assertIn("The branch master of ~/tpotce follows no branch upstream", out)
-        self.assertIn("branch --set-upstream-to=origin/master", out)
+        self.assertIn("The branch main of ~/tpotce follows no branch upstream", out)
+        self.assertIn("branch --set-upstream-to=origin/main", out)
 
     def test_a_source_other_than_the_release_is_named_once(self):
-        """A branch other than master, or another repository: said at the check and once in the summary,
+        """A branch other than main, or another repository: said at the check and once in the summary,
         also when a restarted update.sh checks again (the items of the run before are imported)."""
         self.clone_of_origin()
         origin = os.path.join(self.home, "origin")
@@ -3354,20 +3354,20 @@ class UpdateRepairTest(Harness):
         out = self.check_source()
         self.assertIn("exit=0", out)
         self.assertIn("Repository and branch are available.", out)
-        text = (f"This T-Pot updates from {origin} at the branch other, not from the release (master of "
+        text = (f"This T-Pot updates from {origin} at the branch other, not from the release (main of "
                 "https://github.com/telekom-security/tpotce). Back to the release: ./update.sh -y -r "
-                "https://github.com/telekom-security/tpotce -b master")
+                "https://github.com/telekom-security/tpotce -b main")
         self.assertEqual(out.count(f"item=warn:{text}"), 1, out)
         script = (f'source {REPO}/installer/lib/ui.sh; fuUI_INIT\nmyDONE=()\n'
                   + self.functions("fuSOURCE_NOTICE", "fuDID")
                   + f'eval "$(grep "^myRELEASE_REPO=" {REPO}/update.sh)"\n'
-                  'for s in "https://github.com/telekom-security/tpotce master" '
-                  '"git@github.com:telekom-security/tpotce master" "https://github.com/telekom-security/tpotce dev"; do\n'
+                  'for s in "https://github.com/telekom-security/tpotce main" '
+                  '"git@github.com:telekom-security/tpotce main" "https://github.com/telekom-security/tpotce dev"; do\n'
                   '  fuSOURCE_NOTICE $s\ndone\nprintf "item=%s\\n" ${myDONE[@]+"${myDONE[@]}"}\n')
         out = self.bash(script).stdout
         self.assertEqual(out.count("item="), 1, out)
-        self.assertIn("item=warn:This T-Pot updates from the branch dev, not from master (the release). "
-                      "Back to the release: ./update.sh -y -b master", out)
+        self.assertIn("item=warn:This T-Pot updates from the branch dev, not from main (the release). "
+                      "Back to the release: ./update.sh -y -b main", out)
 
     def test_no_bare_git_or_file_read_in_update_sh(self):
         bad = []

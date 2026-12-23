@@ -91,7 +91,7 @@ class RunStoreTest(unittest.TestCase):
             "run_id": self.run_id,
             "phase": "prepared",
             "repo": "https://example.invalid/tpotce.git",
-            "branch": "master",
+            "branch": "main",
             "version": "target-release",
             "parallel": 1,
             "created_at": 1,
@@ -225,7 +225,7 @@ class PreparationTest(unittest.TestCase):
     def test_prepares_all_targets_before_any_start_and_never_saves_password(self):
         result = self.coordinator().prepare(
             self.registry, self.status, names=["sensor-a", "sensor-b"],
-            repo="https://example.invalid/tpotce.git", branch="master",
+            repo="https://example.invalid/tpotce.git", branch="main",
             version="target-release", password="fleet-test")
         self.assertEqual(result["phase"], "prepared")
         self.assertEqual([name for name, _, _ in self.calls], ["sensor-a", "sensor-b"])
@@ -253,7 +253,7 @@ class PreparationTest(unittest.TestCase):
 
         result = self.coordinator(partial).prepare(
             self.registry, self.status, all_sensors=True, repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         self.assertEqual(result["phase"], "precheck_failed")
         self.assertEqual([name for name, _, _ in self.calls], ["sensor-a", "sensor-b"])
         self.assertEqual([target["phase"] for target in result["targets"]], ["failed", "prepared"])
@@ -263,7 +263,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         state["phase"] = "preparing"
         state["targets"][0]["phase"] = "preparing"
         coordinator.store.write(state)
@@ -280,7 +280,7 @@ class PreparationTest(unittest.TestCase):
         self.losses["sensor-a"] = [loss, loss]
         result = self.coordinator().prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         self.assertEqual(result["phase"], "precheck_failed")
         self.assertEqual(result["targets"][0]["phase"], "failed")
 
@@ -290,7 +290,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, all_sensors=True, repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release", parallel=2)
+            branch="main", version="target-release", parallel=2)
         with self.assertRaisesRegex(fleet.FleetError, "data-loss"):
             coordinator.start(state["run_id"])
         self.assertFalse(any(request["action"] == "start" for _, request, _ in self.calls))
@@ -312,7 +312,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator(lost_start)
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         coordinator.start(state["run_id"])
 
         result = coordinator.advance(state["run_id"], self.status, now=1240)
@@ -325,7 +325,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         first_write = threading.Event()
         second_write = threading.Event()
         second_started = threading.Event()
@@ -383,7 +383,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, all_sensors=True, repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release", parallel=2)
+            branch="main", version="target-release", parallel=2)
         coordinator.start(state["run_id"])
         stale = sensors.Status(heartbeats={
             "sensor-a": sensors.Heartbeat(
@@ -425,7 +425,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator(nonzero_success)
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         coordinator.start(state["run_id"])
         result = coordinator.advance(state["run_id"], self.status, now=1240)
         self.assertEqual(result["targets"][0]["phase"], "failed")
@@ -435,7 +435,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, all_sensors=True, repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release", parallel=2)
+            branch="main", version="target-release", parallel=2)
         coordinator.start(state["run_id"])
         fresh = sensors.Status(heartbeats={
             "sensor-a": sensors.Heartbeat(
@@ -461,7 +461,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, all_sensors=True, repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release", parallel=2)
+            branch="main", version="target-release", parallel=2)
         coordinator.start(state["run_id"])
         self.worker_phases["sensor-a"] = "failed"
         result = coordinator.advance(state["run_id"], self.status, now=1240)
@@ -477,7 +477,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         coordinator.start(state["run_id"])
         self.worker_phases["sensor-a"] = "failed"
         coordinator.advance(state["run_id"], self.status, now=1240)
@@ -489,7 +489,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         coordinator.start(state["run_id"])
         old_remote_id = state["targets"][0]["remote_run_id"]
         self.worker_phases["sensor-a"] = "failed"
@@ -509,7 +509,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, all_sensors=True, repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release", parallel=2)
+            branch="main", version="target-release", parallel=2)
         coordinator.start(state["run_id"])
         self.worker_phases["sensor-a"] = "failed"
         result = coordinator.advance(state["run_id"], self.status, now=1240)
@@ -531,7 +531,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         coordinator.start(state["run_id"])
         coordinator.advance(state["run_id"], self.status, now=1234 + 901)
 
@@ -542,7 +542,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         coordinator.start(state["run_id"])
         completed_at = 1234 + 3600
 
@@ -557,7 +557,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, all_sensors=True, repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release", parallel=2)
+            branch="main", version="target-release", parallel=2)
         coordinator.start(state["run_id"])
         result = coordinator.resolve_failure(state["run_id"], "sensor-a", "abort")
         self.assertEqual(result["phase"], "aborting")
@@ -584,7 +584,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"], repo="https://example.invalid/tpotce.git",
-            branch="master", version="target-release")
+            branch="main", version="target-release")
         coordinator.start(state["run_id"])
         self.worker_phases["sensor-a"] = "failed"
         coordinator.advance(state["run_id"], self.status, now=1240)
@@ -603,7 +603,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a", "sensor-b"],
-            repo="https://example.invalid/tpotce.git", branch="master", version="target-release")
+            repo="https://example.invalid/tpotce.git", branch="main", version="target-release")
         result = coordinator.discard(state["run_id"])
         self.assertEqual(result, {"run_id": state["run_id"], "discarded": True})
         self.assertFalse(coordinator.store.run_path(state["run_id"]).exists())
@@ -614,7 +614,7 @@ class PreparationTest(unittest.TestCase):
         coordinator = self.coordinator()
         state = coordinator.prepare(
             self.registry, self.status, names=["sensor-a"],
-            repo="https://example.invalid/tpotce.git", branch="master", version="target-release")
+            repo="https://example.invalid/tpotce.git", branch="main", version="target-release")
         coordinator.start(state["run_id"])
         with self.assertRaisesRegex(fleet.FleetError, "running"):
             coordinator.discard(state["run_id"])

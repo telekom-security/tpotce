@@ -611,9 +611,9 @@ class MenuTest(AsyncTestCase):
         self.assertIn(("loss", []), calls)
 
     async def test_update_when_the_check_fails_runs_without_accept(self):
-        shown, seen, _calls = await self.update_with((False, [], "Could not fetch the branch master follows."), "no")
+        shown, seen, _calls = await self.update_with((False, [], "Could not fetch the branch main follows."), "no")
         self.assertIn("could not check for a loss of data; update.sh refuses any then", shown[0])
-        self.assertIn("Could not fetch the branch master follows.", shown[0])       # why, from update.sh
+        self.assertIn("Could not fetch the branch main follows.", shown[0])          # why, from update.sh
         self.assertEqual(shown[1], "no")
         self.assertEqual(seen, [])
         shown, seen, _calls = await self.update_with((False, [], ""), "yes")
