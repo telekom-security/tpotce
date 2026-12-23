@@ -344,7 +344,7 @@ name, is not confirmed." \
 	  --opt "-h" "Show this help message" \
 	  --example "./update.sh -y" "Update from the branch of ~/tpotce, T-Pot stays stopped afterwards" \
 	  --example "./update.sh -y -s --full" "Update with all of data/ in the backup and start T-Pot again" \
-	  --example "./update.sh -y -b dev" "Test the branch dev (it stays checked out)" \
+	  --example "./update.sh -y -b dev-<YY.MM>" "Test the development branch dev-<YY.MM> (it stays checked out)" \
 	  --example "./update.sh -y -b main" "Back to the release after a test" \
 	  --example "./update.sh -y --backup-only -s" "Only a backup, T-Pot runs again afterwards" \
 	  --example "./update.sh --check-data-loss" "List what an update would lose for good: '@@tpot loss <key> <text>'" \

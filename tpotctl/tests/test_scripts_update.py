@@ -326,6 +326,7 @@ class HelpTest(Scripts):
         out = result.stdout
         for head in ("T-Pot Updater", "Usage: update.sh", "Options:", "Examples:"):
             self.assertIn(head, out)
+        self.assertIn("./update.sh -y -b dev-<YY.MM>", out)
         for option in ("-y", "-s, --start", "-F, --full", "-o, --backup-only", "-b <branch>", "-r <url>",
                        "-B <file>", "-h"):
             self.assertTrue(re.search(rf"^  {re.escape(option)}  ", out, re.M), option)
