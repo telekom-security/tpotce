@@ -207,7 +207,7 @@ fi
 mySUPPORTED_DISTRIBUTIONS=("AlmaLinux" "Debian GNU/Linux" "Fedora Linux" "openSUSE Tumbleweed" "Red Hat Enterprise Linux" "Rocky Linux" "Ubuntu")
 myCURRENT_DISTRIBUTION=$(awk -F= '/^NAME/{print $2}' /etc/os-release 2>/dev/null | tr -d '"')
 
-if [[ ! " ${mySUPPORTED_DISTRIBUTIONS[*]} " =~ " ${myCURRENT_DISTRIBUTION} " ]];
+if [[ ! " ${mySUPPORTED_DISTRIBUTIONS[*]} " == *" ${myCURRENT_DISTRIBUTION} "* ]];
   then
     # the list in words: "a, b and c", from the array, so the message names every one of them
     myLIST=$(printf '%s, ' "${mySUPPORTED_DISTRIBUTIONS[@]:0:${#mySUPPORTED_DISTRIBUTIONS[@]}-1}")
@@ -315,7 +315,7 @@ fi
 
 # Define tag for Ansible
 myANSIBLE_DISTRIBUTIONS=("Fedora Linux" "Debian GNU/Linux" "Rocky Linux" "Red Hat Enterprise Linux")
-if [[ " ${myANSIBLE_DISTRIBUTIONS[*]} " =~ " ${myCURRENT_DISTRIBUTION} " ]];
+if [[ " ${myANSIBLE_DISTRIBUTIONS[*]} " == *" ${myCURRENT_DISTRIBUTION} "* ]];
   then
     # special case AGAIN, /etc/os-release doesn't match Ansible's tagging conventions
     if [[ "${myCURRENT_DISTRIBUTION}" == "Red Hat Enterprise Linux" ]]; then

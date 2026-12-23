@@ -1263,22 +1263,22 @@ fuDEF_ARCH () {
 fuCOMMAND_LINE () {
   # the same run without the menu: fuCOMMAND_LINE [write <iso> <device>]. -a always (with no option
   # at all the builder asks), the rest where it is no default
-  local -a myC=("${mySELF}")
+  local -a myCMD=("${mySELF}")
   if [ "${1:-}" = "write" ];
-    then myC+=(-w "$2" -d "$3")
+    then myCMD+=(-w "$2" -d "$3")
     else
-      myC+=(-a "${myARCH}")
-      [ "${myBRANCH}" = "${myDEF_BRANCH}" ] || myC+=(-b "${myBRANCH}")
-      [ "${myREPO_URL}" = "${myDEF_REPO_URL}" ] || myC+=(-r "${myREPO_URL}")
-      [ -z "${myINPUT}" ] || myC+=(-i "${myINPUT}")
-      [ -z "${myOUT_GIVEN}" ] || myC+=(-o "${myOUT}")
-      [ -z "${myDOCKER}" ] || myC+=(-D)
-      [ -z "${myRELEASE}" ] || myC+=(-R)
-      [ -z "${mySIGN_FPR}" ] || myC+=(-s "${mySIGN_FPR}")
-      [ -z "${myUPLOAD_TAG}" ] || myC+=(-U "${myUPLOAD_TAG}")
-      [ -z "${myDEVICE}" ] || myC+=(-d "${myDEVICE}")
+      myCMD+=(-a "${myARCH}")
+      [ "${myBRANCH}" = "${myDEF_BRANCH}" ] || myCMD+=(-b "${myBRANCH}")
+      [ "${myREPO_URL}" = "${myDEF_REPO_URL}" ] || myCMD+=(-r "${myREPO_URL}")
+      [ -z "${myINPUT}" ] || myCMD+=(-i "${myINPUT}")
+      [ -z "${myOUT_GIVEN}" ] || myCMD+=(-o "${myOUT}")
+      [ -z "${myDOCKER}" ] || myCMD+=(-D)
+      [ -z "${myRELEASE}" ] || myCMD+=(-R)
+      [ -z "${mySIGN_FPR}" ] || myCMD+=(-s "${mySIGN_FPR}")
+      [ -z "${myUPLOAD_TAG}" ] || myCMD+=(-U "${myUPLOAD_TAG}")
+      [ -z "${myDEVICE}" ] || myCMD+=(-d "${myDEVICE}")
   fi
-  printf '%q ' "${myC[@]}" | sed 's/ $//'
+  printf '%q ' "${myCMD[@]}" | sed 's/ $//'
 }
 
 fuDESCRIBE () {

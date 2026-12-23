@@ -66,8 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = ArgumentParser(
         prog="tpot", description="Configure and run T-Pot.",
         epilog="Without a command tpot opens the T-Pot Manager, its menu. update, restore and customize hand all their "
-               "options to update.sh, restore.sh and compose/customizer.py, i.e. tpot update -h. migrate uses a "
-               "standard-library path without the Textual venv. status, ps, "
+               "options to update.sh, restore.sh and compose/customizer.py, i.e. tpot update -h. status, ps, "
                "images, start, stop, restart, update, restore, check, uninstall, sudo, sensors and elastic need a T-Pot "
                "host (Linux with systemd); users, sensors and elastic a HIVE.")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -81,13 +80,8 @@ def build_parser() -> argparse.ArgumentParser:
     sudo = sub.add_parser("sudo", help="check or change this user's sudo mode (default: status)")
     sudo_arguments(sudo)
     sub.add_parser("update", help="update T-Pot, runs update.sh with your options (it asks before a loss of "
-                                  "data, without a terminal --accept-data-loss confirms one; a compose file of "
-                                  "your own, or one of a SENSOR that still runs Logstash, it adapts after a yes, "
-                                  "without a terminal with --adapt-compose)")
+                                  "data, without a terminal --accept-data-loss confirms one)")
     sub.add_parser("restore", help="restore a backup, runs restore.sh with your options")
-    migrate = sub.add_parser("migrate", help="inspect, export, validate or stage a private migration package")
-    from tpotctl.migration_cli import add_arguments as add_migration_arguments
-    add_migration_arguments(migrate)
     sub.add_parser("customize", help="choose edition, services and ports, runs compose/customizer.py")
     install = sub.add_parser("install", help="install T-Pot on this host with the assistant (install.sh -s does it "
                                              "without questions)")
@@ -1787,7 +1781,7 @@ def run_sensor_cert(args, registry, console) -> int:
 
 def hive_address_targets(chosen, address: str, busy, console):
     """The sensors of `chosen` that can take the new address, each with what it said of itself before
-    (probe_sensor), the names SSH did not let in and the ones a fleet update, an update or a migration holds;
+    (probe_sensor), the names SSH did not let in and the ones a fleet update or an update holds;
     every other one is named with the reason."""
     from rich.text import Text
     from tpotctl import sensors as tsensors
@@ -1816,7 +1810,7 @@ def hive_address_targets(chosen, address: str, busy, console):
                 hint = str(err)
             else:
                 hint = tsensors.hive_skip_reason(found, name)
-                if found.hold or found.update_locked:
+                if found.update_locked:
                     held.add(name)
         if hint:
             console.print(Text(hint, style="yellow"))
@@ -1832,7 +1826,7 @@ def hive_address_targets(chosen, address: str, busy, console):
 
 def certificate_receivers(sensors, held: set, busy, console) -> list:
     """The ones of `sensors` that take the new certificate. sensor_cert.yml restarts
-    their Fluent Bit, which would start it where a fleet update, an update or a migration keeps T-Pot
+    their Fluent Bit, which would start it where a fleet update or an update keeps T-Pot
     stopped: those go into `held`, the ones it cannot check are named and left out as well."""
     from rich.text import Text
     from tpotctl import sensors as tsensors
@@ -1848,7 +1842,7 @@ def certificate_receivers(sensors, held: set, busy, console) -> list:
         except tsensors.SensorsError as err:
             console.print(Text(str(err), style="yellow"))
             continue
-        if found.hold or found.update_locked:
+        if found.update_locked:
             held.add(sensor.name)
             continue
         receivers.append(sensor)
@@ -2004,10 +1998,10 @@ def run_sensor_hive_address(args, registry, console) -> int:
                          f"next start (sudo systemctl restart tpot)", console.file)
             elif kind == "logstash":
                 say.warn(f"{name} has TPOT_HIVE_IP={address}, but its compose file still names logstash, which sends "
-                         f"nothing in this release: on the sensor run ~/tpotce/update.sh --adapt-compose", console.file)
+                         f"nothing in this release: on the sensor run tpot customize", console.file)
             elif kind == "none":
                 say.warn(f"{name} has TPOT_HIVE_IP={address}, but runs nothing that sends to this HIVE: on the sensor "
-                         f"run ~/tpotce/update.sh --adapt-compose or tpot customize", console.file)
+                         f"run tpot customize", console.file)
             elif name in done:
                 sent.add(name)
                 if kind == "heartbeat":
@@ -2037,7 +2031,7 @@ def run_sensor_hive_address(args, registry, console) -> int:
                 say.warn(f"By hand for {', '.join(missed)}: copy {registry.cert} of this HIVE to ~/tpotce/data/hive.crt "
                          f"on the sensor, then restart T-Pot there (sudo systemctl restart tpot).", console.file)
             for name in sorted(held):
-                say.warn(f"{name} gets the new certificate once the update or migration there is done: tpot sensors "
+                say.warn(f"{name} gets the new certificate once the update there is done: tpot sensors "
                          f"cert --distribute {name}", console.file)
         back = {}
         for sensor in sorted(targets, key=lambda s: s.name):
@@ -2681,24 +2675,7 @@ def run_service(action: str) -> int:
     ops.require_linux_host(action)
     if action == "stop":
         return call(ops.service_command(action))
-
-    def check_hold() -> int:
-        from tpotctl import sensor_probe
-        hold = ops.migration_hold(ops.installation())
-        if hold == "unknown":
-            return call(ops.script_command("update.sh", ["--check-migration-hold"]))
-        if hold:
-            error(ops.MIGRATION_START_HELD.format(guard=sensor_probe.HOLD) + "\n" + "\n".join(ops.MIGRATION_HINTS))
-            return 1
-        return 0
-
-    code = check_hold()
-    if code:
-        return code
     code = call(ops.service_command(action))
-    if code:
-        return code
-    code = check_hold()
     if code:
         return code
     problem = ops.service_start_problem()
@@ -2722,9 +2699,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 def dispatch(argv: List[str]) -> int:
     args = None
     try:
-        if argv and argv[0] == "migrate":
-            from tpotctl import migration_cli
-            return migration_cli.main(argv[1:])
         if argv and argv[0] in PASSTHROUGH:
             ops.require_linux_host(argv[0])
             return run_script(PASSTHROUGH[argv[0]], argv[1:])

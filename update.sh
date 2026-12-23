@@ -67,25 +67,9 @@ myBACKUP_ONLY=""
 # --accept-data-loss-file: confirm only the losses its lines name, as --check-data-loss printed them.
 # A loss that is not confirmed ends the run with exit 5, where the run cannot go on without it.
 myCHECK_LOSS=""
-myCHECK_HOLD=""
 myACCEPT_LOSS=""
 myACCEPT_FILE=""
 myLOSSES=0
-
-# --adapt-compose: a docker-compose.yml of your own (no edition, not built by compose/customizer.py) is
-# backed up and adapted to the release without a question (fuADOPT_COMPOSE), and so is the compose file of
-# a SENSOR that still runs Logstash (fuSENSOR_SHIPPER: fluentbit in its place); at a terminal the run asks,
-# the choice "adapt" sets it as well, so a restarted update.sh gets it (fuRESTART_ARGS). -y never does.
-myADAPT_COMPOSE=""
-# a file of your own on a SENSOR that still runs Logstash (fuADOPT_COMPOSE): a cancel names E9 as well
-mySENSOR_LOGSTASH=""
-# the report lines of the last compose/customizer.py --adopt (fuADOPT_RUN), set once the question was
-# answered in this run (fuADOPT_COMPOSE), and a Ctrl+C at that question (a no)
-myADOPT_LINES=()
-myADOPT_DECIDED=""
-myADOPT_INT=""
-# what the adaptation after the pull loses beyond the list shown before the choice (fuADOPT_GREW)
-myADOPT_NEW=()
 
 # Both are published on the loopback interface by every edition that ships them,
 # so neither needs a detour through a container.
@@ -97,26 +81,6 @@ myES="http://127.0.0.1:64298"
 # right after a reboot would otherwise walk away without the saved objects.
 myELASTIC_GRACE="${TPOT_ELASTIC_GRACE:-120}"
 
-# The start guard of tpot migrate (tpotctl/migration_runtime.py systemd_guard): while it is there a
-# migration holds tpot.service stopped, the history export on the source or the restore on the target.
-myMIGRATION_GUARD="${TPOT_MIGRATION_GUARD:-/etc/systemd/system/tpot.service.d/90-tpot-migration.conf}"
-
-# Elasticsearch 9 reads only the data of 8.19, the last minor of 8: the data of an older 8 goes
-# through the official images of this version once (fuES_STEP_819), Kibana migrates its saved
-# objects there. Their containers and network, the ports on the loopback interface (free while
-# T-Pot is stopped), the room the images need in the Docker root, how long the step may take
-# (seconds, TPOT_ES_STEP_WAIT: 60 to 86400, checked with the options), how long its cluster may
-# answer red in a row (seconds) and the pause between two looks.
-myES_STEP_VERSION="8.19.23"
-myES_STEP_NAME="tpot_es_step"
-myKB_STEP_NAME="tpot_kb_step"
-myES_STEP_ES="http://127.0.0.1:64398"
-myES_STEP_KB="http://127.0.0.1:64396"
-myES_STEP_SPACE=4294967296
-myES_STEP_WAIT="${TPOT_ES_STEP_WAIT:-1200}"
-myES_STEP_RED=120
-myES_STEP_PAUSE=5
-
 # Working directory, cleaned up when the script ends
 myTMPDIR=""
 # The archive of an earlier updater (the tag 24.04.1, master of 2026-08-24) as read in this run (fuOLD_UPDATER_READ) and the folder in
@@ -124,7 +88,7 @@ myTMPDIR=""
 myOLD_READ=""
 myOLD_DIR=""
 # The archive of that updater when fuOLD_UPDATER_CONFIG found your configuration back from it in this run:
-# that updater has stopped T-Pot and pulled the new release already (fuADOPT_CANCEL)
+# that updater has stopped T-Pot and pulled the new release already (fuRESTART_AFTER_REFUSAL)
 myOLD_UPDATER_RAN=""
 # The sudo password from -B, empty: sudo asks itself (or needs none)
 myBECOME_FILE=""
@@ -142,8 +106,6 @@ myRUNNING=""
 mySTOPPED=""
 # set once fuSTART_TPOT brought T-Pot up again in this run
 mySTARTED=""
-# set where this run met the start guard of a migration: then no start is a way back (fuEND)
-myMIGRATION_HOLD=""
 # systemctl is-active tpot when this run started (main, not after a handover): a refusal starts T-Pot
 # again only when it ran then (fuRESTART_AFTER_REFUSAL)
 myWAS_ACTIVE=""
@@ -178,45 +140,6 @@ if ! source "${myHERE}/installer/lib/ui.sh" 2>/dev/null;
         myANSWER="${myANSWER%"${myANSWER##*[![:space:]]}"}"
         [ -n "${myANSWER}" ] || myANSWER="${myDEFAULT}"
         case "${myANSWER}" in [yY]|[yY][eE][sS]) return 0 ;; [nN]|[nN][oO]) return 1 ;; esac
-      done
-    }
-    fuUI_CHOOSE () {
-      local myI=1 myITEM myPICK myDEFAULT="" myVALUE=""
-      if [ "${1:-}" = "--selected" ]; then
-        myVALUE="${2-}" myDEFAULT=0
-        shift $(( $# < 2 ? $# : 2 ))
-      fi
-      local myHEADER="${1:-}"
-      [ "$#" -eq 0 ] || shift
-      if [ -n "${myDEFAULT}" ]; then
-        myDEFAULT=""
-        for myITEM in "$@"; do
-          if [ "${myITEM##*:}" = "${myVALUE}" ]; then myDEFAULT="${myI}"; break; fi
-          myI=$((myI + 1))
-        done
-        myI=1
-      fi
-      echo "### ${myHEADER}" >&2
-      for myITEM in "$@"; do
-        echo "###   ${myI}) ${myITEM%:*}" >&2
-        myI=$((myI + 1))
-      done
-      while true; do
-        if [ -n "${myDEFAULT}" ];
-          then read -rp "### Choice (1-$#, enter = ${myDEFAULT}): " myPICK || return 1
-          else read -rp "### Choice (1-$#): " myPICK || return 1
-        fi
-        # the spaces around it go, ones in it make it no number (1 2 is not 12)
-        myPICK="${myPICK#"${myPICK%%[![:space:]]*}"}"
-        myPICK="${myPICK%"${myPICK##*[![:space:]]}"}"
-        [ -n "${myPICK}" ] || myPICK="${myDEFAULT}"
-        [[ "${myPICK}" =~ ^[0-9]{1,9}$ ]] && myPICK=$((10#${myPICK})) || myPICK=0
-        if [ "${myPICK}" -ge 1 ] && [ "${myPICK}" -le "$#" ];
-          then
-            myITEM="${!myPICK}"
-            echo "${myITEM##*:}"
-            return 0
-        fi
       done
     }
     fuUI_MARKS_ON () { [ -n "${myMARKS:-}" ] || [ "${TPOT_MARKS:-}" = "1" ]; }
@@ -382,46 +305,17 @@ myEDITIONS="STANDARD SENSOR MINI LLM TARPIT MOBILE"
 # release, a docker-compose.yml of your own that still has them fails on the pull.
 myDROPPED_SERVICES="spiderfoot fatt tanner_redis tanner_phpox tanner_api tanner snare"
 
-# Is TPOT_ES_STEP_WAIT (myES_STEP_WAIT) whole seconds from 60 to 86400? The step through
-# Elasticsearch 8.19 computes with it; anything else is a usage error, rc 1. Not after a handover
-# (myPREPARED): the update.sh that started this run has stopped T-Pot and pulled already, a usage
-# error would leave it so. The run goes on with 1200 s, the value given is kept in
-# myES_STEP_WAIT_GIVEN for the warning once the run has started (fuSTEP_WAIT_WARN)
-myES_STEP_WAIT_GIVEN=""
-function fuCHECK_STEP_WAIT () {
-	if [[ "${myES_STEP_WAIT}" =~ ^[1-9][0-9]{1,4}$ ]] && [ "${myES_STEP_WAIT}" -ge 60 ] && [ "${myES_STEP_WAIT}" -le 86400 ];
-	  then
-	    return 0
-	fi
-	if [ -n "${myPREPARED}" ];
-	  then
-	    myES_STEP_WAIT_GIVEN="${myES_STEP_WAIT}"
-	    myES_STEP_WAIT=1200
-	    return 0
-	fi
-	fuUI_USAGE_ERROR "TPOT_ES_STEP_WAIT=${myES_STEP_WAIT} is no whole number of seconds from 60 to 86400." update.sh
-}
-function fuSTEP_WAIT_WARN () {
-	local myTEXT=""
-	[ -n "${myES_STEP_WAIT_GIVEN}" ] || return 0
-	myTEXT="TPOT_ES_STEP_WAIT=${myES_STEP_WAIT_GIVEN} is no whole number of seconds from 60 to 86400, the step through Elasticsearch ${myES_STEP_VERSION%.*} waits $(( myES_STEP_WAIT / 60 )) min (${myES_STEP_WAIT} s) instead."
-	fuUI_WARN "${myTEXT}"
-	fuDID warn "${myTEXT}"
-}
-
 function fuPRINT_HELP () {
 	# the help only, without the T-Pot logo (that is for a run)
-	fuUI_HELP "Updater" "update.sh -y [-s] [--full] [--backup-only] [-b <branch>] [-r <url>]"$'\n'"          [-B <file>] [--accept-data-loss]"$'\n'"          [--accept-data-loss-file <file>] [--adapt-compose]"$'\n'"update.sh --check-data-loss [--full] [--backup-only] [-b <branch>]"$'\n'"          [-r <url>] [-B <file>]" \
+	fuUI_HELP "Updater" "update.sh -y [-s] [--full] [--backup-only] [-b <branch>] [-r <url>]"$'\n'"          [-B <file>] [--accept-data-loss]"$'\n'"          [--accept-data-loss-file <file>]"$'\n'"update.sh --check-data-loss [--full] [--backup-only] [-b <branch>]"$'\n'"          [-r <url>] [-B <file>]" \
 	  --about "Updates T-Pot to the latest version of its branch: a backup to ~/tpot_backups first, then the
 checkout, your configuration and edition put back, the images of the release pulled." \
 	  --opt "-y" "Confirm the update, required. It does not confirm a loss of data, see --accept-data-loss" \
 	  --opt "-s, --start" "Start T-Pot again once the update is through. Off by default,
 so an unattended run leaves the services stopped unless asked." \
 	  --opt "-F, --full" "Include the whole data/ folder in the backup. Off by default,
-on a busy hive it turns a 1 MB archive into tens of GB. Not
-needed for a newer Elastic Stack: before its upgrade, which
-cannot be undone, the run adds data/elk/data to the backup by
-itself where there is room. Kept uncompressed either way." \
+on a busy hive it turns a 1 MB archive into tens of GB. Kept
+uncompressed either way." \
 	  --opt "-o, --backup-only" "Only write the backup (T-Pot is stopped for it) and end, no
 update. With --full the data is in it, with -s T-Pot starts
 again afterwards. tpot uninstall uses it." \
@@ -439,22 +333,13 @@ Default: the origin of ~/tpotce, environment: TPOT_REPO_URL" \
 works without passwordless sudo (the T-Pot Manager hands one over)" \
 	  --opt "--check-data-loss" "Only list what the run would lose for good, change nothing (a git
 fetch at most). Exit 0: nothing found, 3: found, 1: it cannot tell." \
-	  --opt "--check-migration-hold" "Only check the migration start guard, with sudo if needed (-B is
-accepted). No files or locks are created. Exit 0: absent,
-1: held or the check failed; nothing is updated or started." \
 	  --opt "--accept-data-loss" "Confirm every loss of data without a terminal, where the run cannot
 ask (for the command line and cron, where you typed it)" \
 	  --opt "--accept-data-loss-file <file>" "Confirm only the losses of this file: the '@@tpot loss' lines
 of --check-data-loss that were confirmed (the T-Pot Manager
-hands one over), keys backups, elastic, elastic-step, images.
+hands one over), keys backups, images.
 A loss it does not name, or older backups it does not all
 name, is not confirmed." \
-	  --opt "--adapt-compose" "For a docker-compose.yml of your own (no edition, not built by
-compose/customizer.py), and on a SENSOR whose compose file still
-runs Logstash (adapted to fluentbit): back up your compose file
-and adapt it to this release without a question; what the run
-lists as kept-out is not carried over. At a terminal the run asks
-(default: cancel, on the SENSOR: keep), -y does not choose." \
 	  --opt "-h" "Show this help message" \
 	  --example "./update.sh -y" "Update from the branch of ~/tpotce, T-Pot stays stopped afterwards" \
 	  --example "./update.sh -y -s --full" "Update with all of data/ in the backup and start T-Pot again" \
@@ -463,26 +348,10 @@ lists as kept-out is not carried over. At a terminal the run asks
 	  --example "./update.sh -y --backup-only -s" "Only a backup, T-Pot runs again afterwards" \
 	  --example "./update.sh --check-data-loss" "List what an update would lose for good: '@@tpot loss <key> <text>'" \
 	  --note "restore.sh brings a backup back, tpot update hands every option on to update.sh." \
-	  --note "While a migration (tpot migrate) holds T-Pot stopped, the update and --check-data-loss are
-refused with exit 1; --backup-only still works and leaves T-Pot stopped, -s included." \
 	  --note "A loss of data is what the backup of the run cannot bring back: older backups deleted to
-make room, an Elasticsearch data upgrade whose data the backup has no room for (without --full
-the run adds that data to its backup by itself where there is room), the step of the data of an
-Elasticsearch before 8.19 through 8.19 on the way to 9, images built here or not
-confirmed as pullable again. Each one asks at a terminal (default no); without one only
+make room, images built here or not confirmed as pullable again. Each one asks at a terminal (default no); without one only
 --accept-data-loss (every loss) or --accept-data-loss-file (the losses it names) confirms it.
-Not confirmed, the run keeps the images and goes on, or stops with exit 5 (T-Pot keeps running,
-or the checkout goes back where it can and T-Pot starts again where tpot.service is enabled)." \
-	  --note "A docker-compose.yml of your own does not get the changes of a release. The run adapts it
-(compose/customizer.py --adopt, the backup keeps your file) only after a yes at a terminal or with
---adapt-compose; otherwise it stops with exit 1 before it changes anything (after a handover the
-checkout goes back and T-Pot starts again where tpot.service is enabled). A file of the customizer
-before v2 (# T-Pot: CUSTOM EDITION) is rebuilt without a question. A SENSOR whose compose file
-still runs Logstash is offered the same adaptation (fluentbit in its place); kept, the run goes
-on and its summary warns: the HIVE refuses the events of Logstash." \
-	  --note "Exit 5 is every refusal of the Elasticsearch checks, also one that loses nothing (no room
-for the step's images, a failed pull, a step that did not go through). The step waits up to
-20 min, TPOT_ES_STEP_WAIT=<seconds> (60 to 86400) sets another bound."
+Not confirmed, the run keeps the images and goes on, or stops with exit 5 (T-Pot keeps running)."
 	exit 0
 }
 
@@ -659,21 +528,15 @@ function fuDONE_IMPORT () {
 fuDONE_IMPORT
 
 # A loss of data is what the backup of this run cannot bring back: older backups deleted to
-# make room, an Elasticsearch data upgrade whose data the backup has no room for (fuAPPEND_ES_DATA),
-# the step of the data of an Elasticsearch older than 8.19 through 8.19 (elastic-step, fuES_STEP_819:
-# it changes the data for good, only the backup of the run brings it back), images that cannot be
-# pulled again; and a compose file of your own (compose): adapted to the release it may lose changes of
-# yours (the backup keeps the file), only --adapt-compose or the choice at a terminal adapts it, never
-# --accept-data-loss[-file] (fuADOPT_CHOICE).
+# make room, images that cannot be pulled again.
 # --check-data-loss only lists them, one line each for the T-Pot Manager, which asks before it
 # starts the update with --accept-data-loss-file and the lines that were confirmed.
-function fuLOSS_ADD () {   # $1 = backups | compose | elastic | elastic-step | images, $2 = text
+function fuLOSS_ADD () {   # $1 = backups | images, $2 = text
 	myLOSSES=$((myLOSSES + 1))
 	echo "@@tpot loss $1 $2"
 }
 
-# Does the file of --accept-data-loss-file confirm this loss? For elastic, match the whole
-# finding: the version pair, data folder and copy advice matter. Otherwise it needs a line of the key, and every
+# Does the file of --accept-data-loss-file confirm this loss? It needs a line of the key, and every
 # name (the backups or images the step deletes) as a whole entry of the list in one of those lines:
 # the text after the first ": ", split at ", ", each entry without its " (<n> MB)" and the full stop
 # after the last one. A name that only begins like an entry (cowrie:24.04 for cowrie:24.04.1) or
@@ -681,16 +544,12 @@ function fuLOSS_ADD () {   # $1 = backups | compose | elastic | elastic-step | i
 # An entry with ", " in it cannot be told from two entries, it is never confirmed. No loss names
 # one: the backups are *_tpot_backup*.tar of update.sh and an image reference has no comma.
 function fuLOSS_IN_FILE () {   # $1 = key, $2 = loss text, $3... = the names it deletes
-	local myKEY="$1" myTEXT="$2" myLINE="" myREST="" myENTRY="" myENTRIES="" myFOUND="" myNAME="" myHIT=""
+	local myKEY="$1" myLINE="" myREST="" myENTRY="" myENTRIES="" myFOUND="" myNAME="" myHIT=""
 	shift 2
 	[ -n "${myACCEPT_FILE}" ] && [ -r "${myACCEPT_FILE}" ] || return 1
 	while IFS= read -r myLINE || [ -n "${myLINE}" ];
 	  do
 	    myLINE="${myLINE%$'\r'}"
-	    if [ "${myKEY}" == "elastic" ]; then
-	        [ "${myLINE}" == "@@tpot loss elastic ${myTEXT}" ] && return 0
-	        continue
-	    fi
 	    case "${myLINE}" in
 	      "@@tpot loss ${myKEY}"|"@@tpot loss ${myKEY} "*) ;;
 	      *) continue ;;
@@ -737,7 +596,7 @@ function fuLOSS_IN_FILE () {   # $1 = key, $2 = loss text, $3... = the names it 
 # does not confirm the loss differ with that: here it was not shown like this before the run (a name is
 # missing), there the file names no loss of its key. Otherwise what they decide is the same: accept,
 # file, terminal, refusal, in the same order, with the same warnings and the same question.
-function fuLOSS_CONFIRM () {   # $1 = backups | elastic | elastic-step | images, $2 = text, $3... = the names it deletes
+function fuLOSS_CONFIRM () {   # $1 = backups | images, $2 = text, $3... = the names it deletes
 	local myKEY="$1" myTEXT="$2"
 	shift 2
 	if [ -n "${myACCEPT_LOSS}" ];
@@ -798,11 +657,7 @@ function fuEND () {
 	      then
 	        fuDID fail "It stopped with an error, see the messages above."
 	    fi
-	    if [ "${myMIGRATION_HOLD}" = "unknown" ];
-	      then fuDID next "The migration guard could not be checked; do not start T-Pot until it is checked."
-	    elif [ -n "${myMIGRATION_HOLD}" ];
-	      then fuDID next "A migration holds T-Pot stopped, the hints above name the ways out."
-	    elif [ -n "${mySTOPPED}" ];
+	    if [ -n "${mySTOPPED}" ];
 	      then fuDID next "T-Pot is stopped, 'sudo systemctl start tpot' brings it back."
 	    elif [ -z "${mySTARTED}" ];
 	      then fuDID info "T-Pot was left running."
@@ -900,31 +755,20 @@ function fuBACKUP_SIZE () {
 	echo $((mySUM + 4194304))
 }
 
-# What a check before the stop left T-Pot as: running, or stopped where a migration holds it.
-function fuLEFT_AS () {
-	if [ "${myMIGRATION_HOLD}" = "unknown" ];
-	  then echo "The migration guard could not be checked; T-Pot was not started."
-	elif [ -n "${myMIGRATION_HOLD}" ];
-	  then echo "A migration holds T-Pot stopped."
-	  else echo "T-Pot was left running."
-	fi
-}
-
-# No room for the backup, even with the older ones gone: T-Pot was left as it was (fuLEFT_AS).
+# No room for the backup, even with the older ones gone: T-Pot was left running.
 function fuNO_ROOM () {
-	# `--full` was asked for, usually because the update brings a new Elastic Stack
-	# whose data upgrade cannot be undone - quietly taking the regular backup instead
-	# would leave no way back.
+	# `--full` was asked for: quietly taking the regular backup instead would leave
+	# out the data it was asked for.
 	if [ -n "${myFULL}" ];
 	  then
 	    fuUI_ERROR "Not enough room for a full backup."
-	    fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem, or run without '--full'. $(fuLEFT_AS)"
+	    fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem, or run without '--full'. T-Pot was left running."
 	    fuUI_HINT "Exiting."
 	    echo
 	    exit 1
 	fi
 	fuUI_ERROR "Not enough room for a backup and T-Pot needs the disk."
-	fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem. $(fuLEFT_AS)"
+	fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem. T-Pot was left running."
 	fuUI_HINT "Exiting."
 	echo
 	exit 1
@@ -996,7 +840,7 @@ function fuCHECK_BACKUP_SPACE () {
 	fi
 	if ! fuLOSS_CONFIRM backups "${myTEXT}" "${myNAMES[@]}";
 	  then
-	    fuUI_HINT "Nothing was deleted. $(fuLEFT_AS) Free up space in ${myBACKUPDIR} or on the filesystem."
+	    fuUI_HINT "Nothing was deleted. T-Pot was left running. Free up space in ${myBACKUPDIR} or on the filesystem."
 	    fuUI_HINT "Exiting."
 	    echo
 	    if [ -n "${myBACKUP_ONLY}" ];
@@ -1011,7 +855,7 @@ function fuCHECK_BACKUP_SPACE () {
 	    if ! rm -f "${myVICTIM}";
 	      then
 	        fuUI_ERROR "Could not remove ${myVICTIM}, so there is not enough room for the backup."
-	        fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem. $(fuLEFT_AS)"
+	        fuUI_HINT "Free up space in ${myBACKUPDIR} or on the filesystem. T-Pot was left running."
 	        fuUI_HINT "Exiting."
 	        echo
 	        exit 1
@@ -1316,9 +1160,8 @@ function fuCHECK_EDITION () {
 	    fuDID warn "The edition of docker-compose.yml could not be determined."
 	elif [ "${myEDITION}" == "UNKNOWN" ];
 	  then
-	    # a file of the customizer before v2 is rebuilt after the pull, a compose file of your own only
-	    # after a yes: the question comes here, before anything is stopped, backed up or pulled
-	    fuADOPT_COMPOSE "$HOME/tpotce/docker-compose.yml" check
+	    # a compose file of your own: the backup keeps it, fuRESTORE_EDITION puts it back after the pull
+	    fuUI_HINT "Your docker-compose.yml is no edition of T-Pot and no file of the customizer, the update keeps it as it is."
 	  else
 	    # A compose file that differs from its own template was edited by the user.
 	    # The update cannot merge that, so it has to be handed back manually.
@@ -1437,12 +1280,6 @@ function fuSELFUPDATE () {
 	    export TPOT_UPDATE_EDITION="${myEDITION}"
 	    export TPOT_UPDATE_COMPOSE_CUSTOMIZED="${myCOMPOSE_CUSTOMIZED}"
 	    fuDONE_EXPORT
-	    # the list of a compose file of your own shown before the choice: what the yes covered (fuADOPT_GREW)
-	    if [ -n "${myTMPDIR}" ] && [ -f "${myTMPDIR}/adopt_shown" ];
-	      then
-	        TPOT_UPDATE_ADOPT_SHOWN="$(cat "${myTMPDIR}/adopt_shown")"
-	        export TPOT_UPDATE_ADOPT_SHOWN
-	    fi
 	    # an `exec` does not fire the EXIT trap, so clean up here
 	    [ -n "${myTMPDIR}" ] && rm -rf "${myTMPDIR}"
 	    # `-y` is repeated on purpose: after a switch to an older branch the
@@ -1479,10 +1316,6 @@ function fuRESTART_ARGS () {   # $1 = the script that restarts, then the options
 	        continue
 	    fi
 	    if [ "${myARG}" = "--accept-data-loss" ] && ! grep -q -- '--accept-data-loss' "${myTARGET}";
-	      then
-	        continue
-	    fi
-	    if [ "${myARG}" = "--adapt-compose" ] && ! grep -q -- '--adapt-compose' "${myTARGET}";
 	      then
 	        continue
 	    fi
@@ -1533,13 +1366,12 @@ function fuCHECK_VERSION () {
 	echo
 }
 
-# Decide whether this updater may run on the named host. Debian 12 and Raspberry Pi OS
-# Bookworm are transition-only platforms for the 24.04.2 update of an existing install.
+# Decide whether this updater may run on the named host: Debian 13 only (Raspberry Pi OS
+# Trixie for T-Pot Mobile).
 function fuCHECK_PLATFORM () {   # operation, OS id/major, machine, userland bits, Pi OS, edition, installed release
 	local myOP="$1" myOS_ID="$2" myOS_MAJOR="$3" myMACHINE="$4" myBITS="$5"
-	local myPI_OS="$6" myEDITION="$7" myINSTALLED="$8" myTARGET="" myWHY=""
+	local myPI_OS="$6" myEDITION="$7" myWHY=""
 	[ "${myOP}" == "backup" ] && return 0
-	myTARGET=$(tr -d "[:space:]" < "${myHERE}/version" 2>/dev/null)
 	if [ "${myOP}" != "update" ];
 	  then
 	    myWHY="This updater only checks a regular update or a backup."
@@ -1556,19 +1388,8 @@ function fuCHECK_PLATFORM () {   # operation, OS id/major, machine, userland bit
 	elif [ "${myOS_MAJOR}" == "13" ];
 	  then
 	    return 0
-	elif [ "${myOS_MAJOR}" == "12" ];
-	  then
-	    if [ "${myINSTALLED}" != "24.04.1" ] && [ "${myINSTALLED}" != "24.04.2" ];
-	      then
-	        myWHY="Debian 12 updates require an existing T-Pot 24.04.1 or 24.04.2 installation."
-	    elif [ "${myTARGET}" != "24.04.2" ];
-	      then
-	        myWHY="Debian 12 is qualified only for the T-Pot 24.04.2 transition."
-	    else
-	      return 0
-	    fi
 	else
-	  myWHY="T-Pot updates are supported on Debian 13; Debian 12 is allowed only for the qualified 24.04.2 transition."
+	  myWHY="T-Pot updates are supported on Debian 13."
 	fi
 	fuUI_ERROR "${myWHY}"
 	fuUI_HINT "On an unsupported host, update.sh --backup-only remains available to prepare a move to Debian."
@@ -1622,56 +1443,6 @@ function fuCHECK_HOST_PLATFORM () {   # update or backup
 	  "${myPI_OS}" "${myEDITION}" "${myINSTALLED}"
 }
 
-# rc 0 held, 1 absent, 2 unknown. Only a successful probe with a recognised answer establishes
-# absence: sudo's exit 1 also means a refused password, not a missing file.
-function fuMIGRATION_HELD () {
-	local mySTATE="" myPROBE='import os, sys
-try:
-    os.lstat(sys.argv[1])
-except FileNotFoundError:
-    print("clear")
-except OSError as error:
-    print(error, file=sys.stderr)
-    sys.exit(1)
-else:
-    print("held")
-'
-	myMIGRATION_HOLD="unknown"
-	if ! mySTATE=$(python3 -c "${myPROBE}" "${myMIGRATION_GUARD}" 2>/dev/null);
-	  then
-	    mySTATE=$(sudo python3 -c "${myPROBE}" "${myMIGRATION_GUARD}") || return 2
-	fi
-	case "${mySTATE}" in
-	  held) myMIGRATION_HOLD="1"; return 0 ;;
-	  clear) myMIGRATION_HOLD=""; return 1 ;;
-	  *) return 2 ;;
-	esac
-}
-
-function fuMIGRATION_HINTS () {
-	fuUI_HINT "Source of the migration: './tpot migrate resume-source --source ~/tpotce' in the checkout you exported with starts it again (then export anew)."
-	fuUI_HINT "Target of the migration: './install.sh --migration' resumes the restore."
-}
-
-# An update past the guard would change the source a migration has to find unchanged, or a target
-# before its history is verified. A backup (--backup-only) is fine, it does not start T-Pot then.
-function fuCHECK_MIGRATION_HOLD () {
-	fuMIGRATION_HELD
-	case "$?" in
-	  1) return 0 ;;
-	  2)
-	    fuUI_ERROR "The migration guard (${myMIGRATION_GUARD}) cannot be checked; nothing is updated."
-	    fuDID fail "The migration guard could not be checked."
-	    return 1
-	    ;;
-	esac
-	fuUI_ERROR "A migration holds T-Pot stopped (${myMIGRATION_GUARD}), it is not updated."
-	fuMIGRATION_HINTS
-	fuUI_HINT "update.sh --backup-only stays available, it leaves T-Pot stopped."
-	fuDID fail "A migration holds T-Pot stopped, the update was refused."
-	return 1
-}
-
 # The Compose project of T-Pot, the label com.docker.compose.project of its containers and networks:
 # the name docker compose gives ~/tpotce/docker-compose.yml (its .env may set one), tpotce where it
 # cannot tell
@@ -1685,8 +1456,7 @@ function fuTPOT_PROJECT () {
 
 # What a stopped T-Pot leaves behind, and only that: the containers and networks of its Compose
 # project (orphans of an earlier compose file too, i.e. the network per honeypot until 24.04.2, which
-# would keep its address pool) and those of the Elasticsearch step (fuES_STEP_819) a hard end left.
-# Their anonymous volumes go with them (rm -v). Containers, networks and volumes of others stay, of
+# would keep its address pool). Their anonymous volumes go with them (rm -v). Containers, networks and volumes of others stay, of
 # the images only the untagged ones go.
 function fuTPOT_CLEANUP () {
 	local myPROJECT="" myIDS=()
@@ -1698,11 +1468,8 @@ function fuTPOT_CLEANUP () {
 	      docker stop "${myIDS[@]}"
 	      docker rm -v "${myIDS[@]}"
 	  fi
-	  docker stop -t 120 "${myKB_STEP_NAME}" "${myES_STEP_NAME}"
-	  docker rm -v "${myKB_STEP_NAME}" "${myES_STEP_NAME}"
 	  mapfile -t myIDS < <(docker network ls -q --filter "label=com.docker.compose.project=${myPROJECT}")
 	  [ "${#myIDS[@]}" -eq 0 ] || docker network rm "${myIDS[@]}"
-	  docker network rm "${myES_STEP_NAME}"
 	  docker image prune -f
 	} >> "${myLOG}" 2>&1
 }
@@ -1853,29 +1620,10 @@ json.dump({'policy': myRAW['tpot']['policy']}, open('${myOUT}/ilm_policy_tpot.js
 
 # Bring T-Pot back up. Only on request, so nothing changes for anyone who relies on
 # the services staying down after a run.
-function fuCAN_START_TPOT () {
-	fuMIGRATION_HELD
-	case "$?" in
-	  0)
-	    fuUI_ERROR "A migration holds T-Pot stopped (${myMIGRATION_GUARD}), it is not started."
-	    fuMIGRATION_HINTS
-	    return 2
-	    ;;
-	  2)
-	    fuUI_ERROR "The migration guard (${myMIGRATION_GUARD}) cannot be checked; T-Pot is not started."
-	    return 3
-	    ;;
-	esac
-	return 0
-}
-
 function fuSTART_TPOT () {
-	# systemctl start ends with 0 when the guard's condition fails, docker compose would go around it
-	fuCAN_START_TPOT || return "$?"
 	fuUI_INFO "Now starting T-Pot ..."
 	if sudo systemctl start tpot.service 2>/dev/null;
 	  then
-	    fuCAN_START_TPOT || return "$?"
 	    if ! systemctl is-active --quiet tpot.service;
 	      then
 	        fuUI_ERROR "tpot.service did not become active; check 'systemctl status tpot'."
@@ -1886,7 +1634,6 @@ function fuSTART_TPOT () {
 	    fuUI_OK "T-Pot is started."
 	    return 0
 	fi
-	fuCAN_START_TPOT || return "$?"
 	fuUI_WARN "Could not start tpot.service, trying docker compose."
 	if [ -f "$HOME/tpotce/docker-compose.yml" ] \
 	   && ( cd "$HOME/tpotce" && docker compose up -d ) >/dev/null 2>&1;
@@ -2071,6 +1818,7 @@ function fuDATA_PATH () {
 	local myPATH=""
 	myPATH=$(fuENV_VALUE "${myTPOTDIR}/.env" TPOT_DATA_PATH)
 	[ -z "${myPATH}" ] && myPATH="./data"
+	# shellcheck disable=SC2088 # the pattern of a ~ written in .env, which this case expands
 	case "${myPATH}" in
 	  /*) ;;
 	  "~"|"~/"*) myPATH="${HOME}${myPATH#\~}" ;;
@@ -2106,7 +1854,6 @@ function fuROLLBACK_CHECKOUT () {   # [$1 = archive]
 	if ! fuCAN_ROLLBACK;
 	  then
 	    fuUI_WARN "The archive holds no earlier commit to go back to, the checkout stays on this release."
-	    fuUI_HINT "Starting T-Pot now runs the new Elastic Stack on the existing data, free up space first."
 	    return 1
 	fi
 	fuUI_HINT "Putting the checkout and the configuration back to the state before this update."
@@ -2131,15 +1878,15 @@ function fuROLLBACK_CHECKOUT () {   # [$1 = archive]
 # After fuROLLBACK_CHECKOUT: the items of the summary that named the checkout and the .env of the new
 # release go, one item names what the host is on now, read anew from the checkout and .env.
 function fuDONE_ROLLED_BACK () {
-	local myITEM="" myKEEP=()
+	local myITEM="" myKEPT_ITEMS=()
 	for myITEM in ${myDONE[@]+"${myDONE[@]}"};
 	  do
 	    case "${myITEM}" in
 	      "ok:The checkout is on "*|"ok:Your configuration (.env) is back"*) ;;
-	      *) myKEEP+=("${myITEM}") ;;
+	      *) myKEPT_ITEMS+=("${myITEM}") ;;
 	    esac
 	  done
-	myDONE=(${myKEEP[@]+"${myKEEP[@]}"})
+	myDONE=(${myKEPT_ITEMS[@]+"${myKEPT_ITEMS[@]}"})
 	local myVERSION="" myTAG=""
 	myVERSION=$(cat "$HOME/tpotce/version" 2>/dev/null | tr -d "[:space:]")
 	myTAG=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_VERSION)
@@ -2153,7 +1900,7 @@ function fuDONE_ROLLED_BACK () {
 # starts where it ran when this run started (myWAS_ACTIVE) or -s asks for it; after a handover, and
 # after an updater without one (myOLD_UPDATER_RAN), that is not known: where tpot.service is enabled (a
 # reboot would start it as well) or -s asks for it. Only after a rollback that worked: on the new
-# checkout a start would upgrade the data. After an updater without a handover the checkout is the new
+# checkout a start would run the release the run refused. After an updater without a handover the checkout is the new
 # release, your .env and compose file from its backup name the images that ran, unless a rollback put
 # the checkout back as well (myROLLED_BACK). rc 0 when T-Pot runs.
 function fuRESTART_AFTER_REFUSAL () {
@@ -2189,7 +1936,7 @@ function fuRESTART_AFTER_REFUSAL () {
 	    fuDID ok "T-Pot runs again, ${myON}."
 	    return 0
 	fi
-	[ -n "${myMIGRATION_HOLD}" ] || fuDID warn "T-Pot did not start again, please start it yourself."
+	fuDID warn "T-Pot did not start again, please start it yourself."
 	return 1
 }
 
@@ -2236,6 +1983,7 @@ function fuROLLBACK_OLD_TGZ () {   # $1 = tgz, $2 = commit
 	  do
 	    if [ ! -f "$HOME/tpotce/${myFILE}" ] || [ -L "$HOME/tpotce/${myFILE}" ];
 	      then
+	        # shellcheck disable=SC2088 # the path as text for the person
 	        fuUI_WARN "~/tpotce/${myFILE} is no regular file, the checkout stays on this release."
 	        return 1
 	    fi
@@ -2247,6 +1995,7 @@ function fuROLLBACK_OLD_TGZ () {   # $1 = tgz, $2 = commit
 	    myMODES[${myI}]=$(stat -c %a -- "$HOME/tpotce/${myFILE}" 2>/dev/null || stat -f %Lp -- "$HOME/tpotce/${myFILE}" 2>/dev/null)
 	    if ! [[ "${myMODES[${myI}]}" =~ ^[0-7]{3,4}$ ]] || ! cp -- "$HOME/tpotce/${myFILE}" "${myKEEP}/${myFILE}" 2>/dev/null;
 	      then
+	        # shellcheck disable=SC2088 # the path as text for the person
 	        fuUI_WARN "~/tpotce/${myFILE} could not be kept aside, the checkout stays on this release."
 	        return 1
 	    fi
@@ -2277,6 +2026,7 @@ function fuROLLBACK_OLD_TGZ () {   # $1 = tgz, $2 = commit
 	[ "${myRC}" -eq 0 ] || fuUI_ERROR "The checkout could not be put back to $2."
 	for myFILE in "${myFAILED[@]}";
 	  do
+	    # shellcheck disable=SC2088 # the path as text for the person
 	    fuUI_ERROR "~/tpotce/${myFILE} could not be written back."
 	  done
 	if myRESCUE=$(mktemp -d "$HOME/tpot_rollback.XXXXXX") \
@@ -2291,16 +2041,15 @@ function fuROLLBACK_OLD_TGZ () {   # $1 = tgz, $2 = commit
 	return 1
 }
 
-# A refusal of the host (fuCHECK_HOST_PLATFORM) or of a migration hold (fuCHECK_MIGRATION_HOLD).
+# A refusal of the host (fuCHECK_HOST_PLATFORM).
 # Run on its own this update.sh has changed nothing yet: exit 1. Behind an earlier updater (a handover,
 # myPREPARED, or one without, myOLD_UPDATER_RAN) T-Pot is stopped and the checkout is the new release:
 # it goes back to the release before where that is safe (rollback.txt of the archive, the reflog for
-# the tgz of the tag 24.04.1). After a refusal of the host T-Pot then runs again where
-# fuRESTART_AFTER_REFUSAL says so, a hold keeps it stopped. Without a safe way back nothing more is
-# changed and the hints name the commands. Always exit 1.
-function fuPLATFORM_REFUSED () {   # $1 = platform | hold
-	local myWHY="$1" myBACKUP="${myOLD_UPDATER_RAN}" myCOMMIT="" myBACK="" myTGZ="" myRESCUE=""
-	local myREADME="see the README section 'Migrating to a Supported Debian Host'."
+# the tgz of the tag 24.04.1). T-Pot then runs again where fuRESTART_AFTER_REFUSAL says so. Without a
+# safe way back nothing more is changed and the hints name the commands. Always exit 1.
+function fuPLATFORM_REFUSED () {
+	local myBACKUP="${myOLD_UPDATER_RAN}" myCOMMIT="" myBACK="" myTGZ="" myRESCUE=""
+	local myNEW_HOST="Install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile) on a new host and install T-Pot there anew; no data is carried over."
 	local myHINTS=()
 	[ -n "${myPREPARED}${myOLD_UPDATER_RAN}" ] || exit 1
 	mySTOPPED="1"
@@ -2320,9 +2069,9 @@ function fuPLATFORM_REFUSED () {   # $1 = platform | hold
 	trap - INT TERM HUP
 	if [ -n "${myBACK}" ];
 	  then
-	    [ "${myWHY}" != "platform" ] || fuRESTART_AFTER_REFUSAL
+	    fuRESTART_AFTER_REFUSAL
 	    fuDID warn "Running update.sh again repeats the stop, the backup${myTGZ}, the refusal and the way back."
-	    [ "${myWHY}" != "platform" ] || fuDID next "Move T-Pot to a supported Debian host, ${myREADME}"
+	    fuDID next "${myNEW_HOST}"
 	    exit 1
 	fi
 	fuUI_WARN "The earlier updater already stopped T-Pot; this refused run has not restarted it."
@@ -2342,8 +2091,7 @@ function fuPLATFORM_REFUSED () {   # $1 = platform | hold
 	        myHINTS+=("tar xOf ${myBACKUP} .env > ~/tpotce/.env"
 	                  "tar xOf ${myBACKUP} docker-compose.yml > ~/tpotce/docker-compose.yml")
 	    fi
-	    # a hold keeps T-Pot from starting, resume-source ends it (below)
-	    [ "${myWHY}" != "platform" ] || myHINTS+=("sudo systemctl start tpot")
+	    myHINTS+=("sudo systemctl start tpot")
 	    fuUI_HINT "${myHINTS[@]}"
 	    fuDID warn "No safe way back to the release before, the hints above name the commands." ;;
 	  ?*)
@@ -2352,256 +2100,8 @@ function fuPLATFORM_REFUSED () {   # $1 = platform | hold
 	  *)
 	    fuDID warn "No backup of the updater before names the release to go back to." ;;
 	esac
-	if [ "${myWHY}" == "platform" ];
-	  then
-	    fuDID next "Move T-Pot to a supported Debian host, ${myREADME}"
-	elif [ -n "${myBACKUP}" ];
-	  then
-	    # resume-source on this release would start T-Pot with the data of the release before
-	    fuUI_HINT "After the way back: './tpot migrate resume-source --source ~/tpotce' in the checkout you exported with starts T-Pot again (then export anew)."
-	    fuDID next "Take the way back by hand first, then resume the source of the migration, the hints above name the commands."
-	fi
+	fuDID next "${myNEW_HOST}"
 	exit 1
-}
-
-# Where a copy of the Elasticsearch data by hand goes: next to the backups, unless the refusal was for want
-# of room there (fuAPPEND_ES_DATA, fuES_DATA_FITS): then a place with room, with the size it needs.
-function fuES_COPY_TO () {
-	if [ "${myES_APPEND_KIND}" == "room" ] || [ "${myES_FITS_KIND}" == "room" ];
-	  then
-	    echo "<a place with room, e.g. another disk>/elk_data_${myOLD:-old}${myES_WITH:+ (it needs about $(( myES_WITH / 1048576 )) MB)}"
-	  else
-	    echo "${myBACKUPDIR}/elk_data_${myOLD:-old}"
-	fi
-}
-
-# The same finding before the checkout moves and at the question after it. Only the
-# running updater can say whether its backup actually gives it a way back.
-function fuES_UPGRADE_TEXT () {   # $1 = old version, $2 = new version, $3 = data folder
-	echo "Elasticsearch ${1:-?} -> $2 upgrades the data in $3/elk on the next start. This cannot be undone and the backup of this run does not hold it. If the checkout stays on the new release, declining cannot prevent that upgrade on the next start of T-Pot. With T-Pot stopped, copy $3/elk/data first (sudo cp -a $3/elk/data $(fuES_COPY_TO)), then run the update again."
-}
-
-# The ways on after the Elasticsearch data did not go into the backup, for the hints of fuCHECK_ELASTIC
-# and the summary of a refusal. After a handover (myPREPARED) the next run starts with the update.sh
-# that started this run: --accept-data-loss goes after `--` then (an older update.sh stops with its
-# usage on the option alone, after `--` every one hands it on). Never --full: the update.sh of the
-# release before makes room for a full backup by deleting older ones without a question.
-function fuES_ROOM_TEXT () {
-	if [ -n "${myES_WITH}" ];
-	  then echo "Make room in ${myBACKUPDIR} (it needs about $(( myES_WITH / 1048576 )) MB), then run the update again: the Elasticsearch data goes into the backup by itself."
-	  else echo "Make room in ${myBACKUPDIR}, then run the update again: the Elasticsearch data goes into the backup by itself."
-	fi
-}
-function fuES_ACCEPT_TEXT () {
-	if [ -n "${myPREPARED}" ];
-	  then echo "To upgrade without a copy: ./update.sh -y -- --accept-data-loss (an older update.sh rejects --accept-data-loss alone, after -- every one takes it)."
-	  else echo "To upgrade without a copy: ./update.sh -y --accept-data-loss."
-	fi
-}
-
-# The ways on after the step through 8.19 (fuES_STEP_819) was refused before it touched the data:
-# the reason the data did not go into the backup, the room it needs, the way by hand (the lines of
-# fuES_STEP_MANUAL above) and, where the step was not confirmed, the flag that confirms it
-function fuES_STEP_REFUSED_ITEMS () {
-	[ -z "${myES_APPEND_WHY}" ] || fuDID info "The Elasticsearch data did not go into the backup: ${myES_APPEND_WHY}"
-	[ "${myES_APPEND_KIND}" != "room" ] || fuDID next "$(fuES_ROOM_TEXT)"
-	[ -z "${myES_STEP_NEXT}" ] || fuDID next "${myES_STEP_NEXT}"
-	fuDID next "Or take the step by hand with T-Pot stopped, as the lines above show (a copy of ${myDATA}/elk/data first), then run the update again."
-	[ -n "${myES_STEP_NOT_CONFIRMED}" ] || return 0
-	if [ -n "${myPREPARED}" ];
-	  then fuDID next "To take the step without a terminal: ./update.sh -y -- --accept-data-loss (an older update.sh rejects --accept-data-loss alone, after -- every one takes it)."
-	  else fuDID next "To take the step without a terminal: ./update.sh -y --accept-data-loss."
-	fi
-}
-
-# The way to put the Elasticsearch data from before the step back from the backup of this run, with
-# the restore.sh that is in ~/tpotce now: -g data where it knows it, otherwise (the one of the release
-# before after a rollback) by hand, the changed data aside until the archive's is back
-function fuES_STEP_RESTORE_TEXT () {
-	if grep -q 'getopts ":[^"]*g:' "$HOME/tpotce/restore.sh" 2>/dev/null;
-	  then
-	    echo "./restore.sh -f ${myARCHIVE} -g data"
-	  else
-	    echo "sudo mv ${myDATA}/elk/data ${myDATA}/elk/data.step && sudo tar xpf ${myARCHIVE} --numeric-owner -C ${myDATA} --strip-components=1 data/elk/data && sudo rm -rf ${myDATA}/elk/data.step (should the tar fail: sudo rm -rf ${myDATA}/elk/data; sudo mv ${myDATA}/elk/data.step ${myDATA}/elk/data)"
-	fi
-}
-
-# The ways on after the step had started Elasticsearch 8.19 on the data (myES_STEP_TOUCHED), on the
-# output and in the summary alike: the data from before the step comes back from the backup of this
-# run (fuES_STEP_RESTORE_TEXT); what then starts depends on the checkout. $1: back (the release
-# before, it reads the data again), failed (the rollback did not go through) or none (no rollback
-# possible): the new release cannot read the data of myOLD, so not before the checkout is back too,
-# or the update runs again and takes the step again.
-function fuES_STEP_RESTORE_ITEMS () {   # $1 = back | failed | none
-	local myHOW=""
-	myHOW=$(fuES_STEP_RESTORE_TEXT)
-	fuUI_WARN "The data in ${myDATA}/elk/data may be changed by the step. To put the data from before the step back: ${myHOW}"
-	fuDID next "Put the Elasticsearch data from before the step back: ${myHOW}"
-	case "$1" in
-	  back)
-	    fuDID next "Then start T-Pot (sudo systemctl start tpot): the release from before this update reads that data again."
-	    if [ "$(systemctl is-enabled tpot 2>/dev/null)" == "enabled" ];
-	      then
-	        fuDID info "tpot.service is enabled: a reboot before the data is back starts T-Pot on the changed data, and Elasticsearch does not come up until it is back."
-	    fi ;;
-	  failed)
-	    fuDID next "Do not start T-Pot before the checkout is back as well: the new release cannot read the data of Elasticsearch ${myOLD:-?}. ./restore.sh -f ${myARCHIVE} -c puts the checkout back (see above why it did not), then start T-Pot (sudo systemctl start tpot)."
-	    fuDID next "Or leave the data as it is and run the update again: it takes the step again." ;;
-	  none)
-	    fuDID next "Do not start T-Pot on this checkout with that data: the new release cannot read the data of Elasticsearch ${myOLD:-?}. Run the update again instead: it takes the step again."
-	    ;;
-	esac
-	fuDID next "See ${myLOG} for why the step did not go through. Copy ${myARCHIVE} out of ${myBACKUPDIR} before the update runs again: the rotation of the full backups may remove it."
-}
-
-# The Elasticsearch upgrade of fuCHECK_ELASTIC was not confirmed (a no, no terminal, Ctrl+C at
-# the question or while its data went into the backup), or its step through 8.19 did not go
-# through (myES_STEP, myES_REFUSED_WHY says why, fuES_STEP_819): the checkout and the
-# configuration go back to the release T-Pot ran so far, and T-Pot starts again on it where it ran
-# before (fuRESTART_AFTER_REFUSAL). Where no rollback is possible (myROLLBACK empty, see
-# fuCHECK_ELASTIC) T-Pot stays stopped: its next start upgrades the data. myDATA and myOLD are
-# the ones of fuCHECK_ELASTIC. The summary says what kept the data out of the backup
-# (myES_APPEND_WHY of fuAPPEND_ES_DATA) and the ways on that fit it. Once the step had started
-# Elasticsearch 8.19 on the data (myES_STEP_TOUCHED) the release before may not read it any more:
-# T-Pot stays stopped, and the summary says how the backup of this run puts the data back.
-function fuELASTIC_REFUSED () {
-	trap - INT
-	local myWHY="${myES_REFUSED_WHY:-the Elasticsearch upgrade was not confirmed}"
-	# what the next start of the new release does with data from before 8.19: it cannot read it
-	local myNEXT="the next start of T-Pot upgrades the data"
-	[ -z "${myES_STEP}" ] || myNEXT="the next start of T-Pot cannot read the data of Elasticsearch ${myOLD:-?}"
-	echo
-	if [ -n "${myES_STEP_RAN}" ];
-	  then fuUI_HINT "The images of the release were not pulled, no image of T-Pot was removed."
-	  else fuUI_HINT "Nothing was pulled and no image was removed."
-	fi
-	if [ -z "${myROLLBACK}" ];
-	  then
-	    fuUI_HINT "T-Pot stays stopped. Exiting."
-	    echo
-	    if [ -n "${myES_STEP_TOUCHED}" ];
-	      then
-	        fuDID fail "Not updated: ${myWHY}. The checkout is already the new release: T-Pot stays stopped."
-	        fuES_STEP_RESTORE_ITEMS none
-	        exit 5
-	    fi
-	    fuDID fail "Not updated: ${myWHY}. The checkout is already the new release, ${myNEXT}: T-Pot stays stopped."
-	    if [ -n "${myES_STEP}" ];
-	      then
-	        fuES_STEP_REFUSED_ITEMS
-	        exit 5
-	    fi
-	    [ -z "${myES_APPEND_WHY}" ] || fuDID info "The Elasticsearch data did not go into the backup: ${myES_APPEND_WHY}"
-	    fuDID next "Copy ${myDATA}/elk/data first (sudo cp -a ${myDATA}/elk/data $(fuES_COPY_TO)), then run the update again."
-	    exit 5
-	fi
-	# a Ctrl+C now would leave the checkout half way back, and the next start would upgrade
-	# the data: the rollback finishes (restore.sh inherits the ignored INT)
-	local myRC=0 myRUNS=""
-	trap '' INT
-	fuROLLBACK_CHECKOUT || myRC=$?
-	trap - INT
-	if [ "${myRC}" -eq 0 ];
-	  then
-	    fuDID fail "Not updated: ${myWHY}, the checkout and the configuration are back."
-	    # T-Pot runs again, on the release and the data it had before this run; not on data the
-	    # step may have changed
-	    if [ -n "${myES_STEP_TOUCHED}" ];
-	      then
-	        fuUI_HINT "T-Pot stays stopped: the release before may not start on data the step changed."
-	        fuDID warn "T-Pot stays stopped: the release before may not start on the data the step through Elasticsearch ${myES_STEP_VERSION%.*} changed."
-	      else
-	        fuRESTART_AFTER_REFUSAL && myRUNS="1"
-	    fi
-	    fuUI_HINT "Exiting."
-	    echo
-	  else
-	    fuUI_HINT "Exiting."
-	    echo
-	    if [ -n "${myES_STEP_TOUCHED}" ];
-	      then fuDID fail "Not updated: ${myWHY}, and the checkout could not be put back: T-Pot stays stopped."
-	      else fuDID fail "Not updated: ${myWHY}, but the checkout could not be put back: ${myNEXT}."
-	    fi
-	fi
-	if [ -n "${myES_STEP_TOUCHED}" ];
-	  then
-	    if [ "${myRC}" -eq 0 ];
-	      then fuES_STEP_RESTORE_ITEMS back
-	      else fuES_STEP_RESTORE_ITEMS failed
-	    fi
-	elif [ -n "${myES_STEP}" ];
-	  then
-	    fuES_STEP_REFUSED_ITEMS
-	else
-	    [ -z "${myES_APPEND_WHY}" ] || fuDID info "The Elasticsearch data did not go into the backup: ${myES_APPEND_WHY}"
-	    # while T-Pot is stopped its data can be copied by hand; a data/elk/data of another folder in the
-	    # archive leaves no other way to a copy
-	    if [ -z "${myRUNS}" ] || [ "${myES_APPEND_KIND}" == "stale" ];
-	      then
-	        fuDID next "Copy ${myDATA}/elk/data first (sudo cp -a ${myDATA}/elk/data $(fuES_COPY_TO), with T-Pot stopped), then run the update again and confirm the upgrade."
-	    fi
-	    case "${myES_APPEND_KIND}" in
-	      room) fuDID next "$(fuES_ROOM_TEXT)" ;;
-	      tar)  fuDID next "Or see why tar could not add the data (${myLOG}), then run the update again." ;;
-	    esac
-	    fuDID next "$(fuES_ACCEPT_TEXT)"
-	fi
-	if [ -n "${myPREPARED}" ];
-	  then
-	    fuUI_HINT "Each run of the update.sh that started this run writes a backup to ${myBACKUPDIR} before it gets here, a cron job as well: fix the cause or answer at a terminal."
-	    fuDID info "Each run of the update.sh that started this run writes a backup to ${myBACKUPDIR} before it gets here, a cron job as well: fix the cause or answer at a terminal."
-	fi
-	exit 5
-}
-
-# The Elasticsearch version of a T-Pot image: ES_VER is set in every one of them
-function fuES_IMAGE_VERSION () {   # $1 = registry, $2 = tag
-	docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1/elasticsearch:$2" 2>/dev/null \
-	  | sed -n "s/^ES_VER=//p" | head -1
-}
-
-# The Elasticsearch version that ran so far: the image of the tag under the registry of .env, else
-# under any registry of myREPOS (an installation that just moved from dtagdevsec finds its old one)
-function fuOLD_ES_VERSION () {   # $1 = the registry of .env, $2 = tag
-	local myREPO="" myVER=""
-	for myREPO in "$1" ${myREPOS};
-	  do
-	    [ -n "${myREPO}" ] || continue
-	    myVER=$(fuES_IMAGE_VERSION "${myREPO}" "$2")
-	    if [ -n "${myVER}" ];
-	      then
-	        echo "${myVER}"
-	        return 0
-	    fi
-	  done
-	return 1
-}
-
-# The archive the update.sh of the tag 24.04.1 wrote before it restarted into this one, if it holds
-# the Elasticsearch data: the newest $HOME/*_tpot_backup.tgz, younger than 24 hours. (The update.sh
-# of the release before on the branch master hands its archive in ~/tpot_backups over as myARCHIVE
-# instead: without --full it holds no data/elk/data, fuAPPEND_ES_DATA adds it.) That script ran
-# `tar cvf` (uncompressed despite the name, `tar tf` reads either) of everything in ~/tpotce, so
-# it holds a data folder inside ~/tpotce only, under its path there (data/elk/data/...), and the
-# .env of that moment, whose TPOT_VERSION must be $2, the version that ran before this update: the
-# archive of an update before that one holds the data of a release older than the one that ran.
-# The list of its members and its .env are the ones fuOLD_UPDATER_READ took (in a subshell: those
-# fuOLD_UPDATER_CONFIG read of the same archive). Prints the archive, rc 1 when there is none.
-function fuOLD_RELEASE_BACKUP () {   # $1 = the data folder, $2 = the version that ran before
-	local myNEWEST="" myMEMBER="" myVER=""
-	case "$1/" in
-	  "$HOME/tpotce/"?*) myMEMBER="${1#"$HOME/tpotce/"}/elk/data" ;;
-	  *) return 1 ;;
-	esac
-	myNEWEST=$(fuOLD_UPDATER_ARCHIVE) || return 1
-	fuOLD_UPDATER_FRESH "${myNEWEST}" || return 1
-	fuOLD_UPDATER_READ "${myNEWEST}" || return 1
-	# the folder itself or anything in it, with or without ./ in front
-	awk -v myM="${myMEMBER}" '{ sub(/^\.\//, "") } $0 == myM || index($0, myM "/") == 1 { myHIT = 1; exit }
-	  END { exit !myHIT }' "${myOLD_DIR}/toc" || return 1
-	myVER=$(fuARCHIVE_ENV "${myNEWEST}" TPOT_VERSION)
-	[ -n "${myVER}" ] && [ "${myVER}" == "$2" ] || return 1
-	echo "${myNEWEST}"
 }
 
 # The newest archive the update.sh of the tag 24.04.1 wrote, $HOME/*_tpot_backup.tgz. Prints it, rc 1 for none.
@@ -2733,7 +2233,7 @@ function fuARCHIVE_ENV () {   # $1 = archive, $2 = key
 # configuration from the archive it hands over.
 function fuOLD_UPDATER_CONFIG () {
 	local myOLD="" myVER="" myCHECKOUT="" myFILE="" myMEMBER="" myENV="" myUNDO="" myBACK="" myKEPT=""
-	local myTAKE=() myWRITTEN=() myAGAIN=() myLEFT=()
+	local myTAKE=() myWRITTEN=() myAGAIN=() myNOT_UNDONE=()
 	local myGIT=(git -C "$HOME/tpotce")
 	[ -z "${myPREPARED}" ] || return 0
 	myOLD=$(fuOLD_UPDATER_NEWEST) || return 0
@@ -2779,7 +2279,7 @@ function fuOLD_UPDATER_CONFIG () {
 	    fuOLD_UPDATER_FILE "${myFILE}" >/dev/null || fuOLD_UPDATER_UNREADABLE "${myOLD}" "${myFILE}" "${myMEMBER}"
 	    myTAKE+=("${myFILE}")
 	  done
-	# that updater has stopped T-Pot and pulled already: a cancel later in this run says so (fuADOPT_CANCEL)
+	# that updater has stopped T-Pot and pulled already: a refusal later in this run says so (fuRESTART_AFTER_REFUSAL)
 	myOLD_UPDATER_RAN="${myOLD}"
 	if [ "${#myTAKE[@]}" -eq 0 ];
 	  then
@@ -2808,13 +2308,13 @@ function fuOLD_UPDATER_CONFIG () {
 	              then
 	                [ "${myUNDO}" == "${myFILE}" ] || myAGAIN+=("${myUNDO}")
 	              else
-	                myLEFT+=("${myUNDO}")
+	                myNOT_UNDONE+=("${myUNDO}")
 	            fi
 	          done
 	        myMEMBER=$(fuARCHIVE_MEMBER "${myOLD}" "${myFILE}")
 	        fuUI_ERROR "Could not put ${myFILE} back from ${myOLD}, the earlier updater had reset it."
 	        [ "${#myAGAIN[@]}" -eq 0 ] || fuUI_HINT "${myAGAIN[*]} is the one of the checkout again."
-	        for myUNDO in ${myLEFT[@]+"${myLEFT[@]}"};
+	        for myUNDO in ${myNOT_UNDONE[@]+"${myNOT_UNDONE[@]}"};
 	          do
 	            fuUI_HINT "${myUNDO} could not be put back to the one of the checkout: git -C ~/tpotce checkout HEAD -- ${myUNDO}"
 	            fuDID fail "${myUNDO} could not be put back to the one of the checkout: git -C ~/tpotce checkout HEAD -- ${myUNDO}"
@@ -2835,694 +2335,11 @@ function fuOLD_UPDATER_CONFIG () {
 	echo
 }
 
-# Do both paths name the same folder? Each one resolved (realpath, else cd -P), so a symbolic link
-# to the data folder is that folder; a path that cannot be resolved counts as written.
-function fuSAME_DIR () {   # $1, $2 = the paths
-	local myA="" myB=""
-	myA=$(realpath -- "$1" 2>/dev/null) || myA=$(cd -P -- "$1" 2>/dev/null && pwd -P) || myA="$1"
-	myB=$(realpath -- "$2" 2>/dev/null) || myB=$(cd -P -- "$2" 2>/dev/null && pwd -P) || myB="$2"
-	[ "${myA}" == "${myB}" ]
-}
-
-# Are both paths on one filesystem? By their device (stat of GNU, else of BSD). A path that cannot
-# be told counts as on the same one: the check it guards is then the stricter one.
-function fuSAME_FS () {   # $1, $2 = the paths
-	local myA="" myB=""
-	myA=$(stat -c %d -- "$1" 2>/dev/null || stat -f %d -- "$1" 2>/dev/null)
-	myB=$(stat -c %d -- "$2" 2>/dev/null || stat -f %d -- "$2" 2>/dev/null)
-	[ -z "${myA}" ] || [ -z "${myB}" ] || [ "${myA}" == "${myB}" ]
-}
-
-# Is there room for the Elasticsearch data of the data folder $1 in the backup? Its size (du -sb
-# through sudo, as fuBACKUP_SIZE measures) and a margin of 10 % have to fit into the free space of
-# myBACKUPDIR (of HOME while that does not exist yet, as fuCHECK_BACKUP_SPACE looks), less $2 bytes
-# that are still to be written before (the regular backup, for --check-data-loss), with the reserve
-# of every backup (myBACKUP_RESERVE_PERCENT of the partition) still free afterwards. Where the
-# backup folder is on the filesystem of the data folder, that filesystem also stays below 85 %:
-# Elasticsearch starts to complain there, and stops allocating at 90 %. The size check only, it
-# changes nothing. myES_NEED, myES_WITH (with the margin) and myES_FREE hold the bytes,
-# myES_FITS_WHY says why not, myES_FITS_KIND is room or size (the size could not be read). rc 0
-# when it fits.
-function fuES_DATA_FITS () {   # $1 = the data folder, $2 = bytes written before it (default 0)
-	local myDIR="${myBACKUPDIR}" myOUT="" myTOTAL="" myRESERVE=0 myBEFORE="${2:-0}" myAFTER=0
-	myES_NEED="" myES_WITH="" myES_FREE="" myES_FITS_WHY="" myES_FITS_KIND=""
-	[[ "${myBEFORE}" =~ ^[0-9]+$ ]] || myBEFORE=0
-	[ -d "${myDIR}" ] || myDIR="$HOME"
-	# a du that could not read everything is no size
-	myOUT=$(sudo du -sb "$1/elk/data" 2>/dev/null) || myOUT=""
-	myES_NEED="${myOUT%%[[:space:]]*}"
-	if ! [[ "${myES_NEED}" =~ ^[0-9]+$ ]];
-	  then
-	    myES_NEED=""
-	    myES_FITS_KIND="size"
-	    myES_FITS_WHY="the size of $1/elk/data could not be read."
-	    return 1
-	fi
-	myES_WITH=$(( myES_NEED + myES_NEED / 10 ))
-	myES_FREE=$(df -B1 --output=avail "${myDIR}" 2>/dev/null | tail -1 | tr -d " ")
-	myTOTAL=$(df -B1 --output=size "${myDIR}" 2>/dev/null | tail -1 | tr -d " ")
-	if ! [[ "${myES_FREE}" =~ ^[0-9]+$ ]] || ! [[ "${myTOTAL}" =~ ^[0-9]+$ ]] || [ "${myTOTAL}" -eq 0 ];
-	  then
-	    myES_FITS_KIND="size"
-	    myES_FITS_WHY="the free space of ${myDIR} could not be read."
-	    return 1
-	fi
-	myRESERVE=$(( myTOTAL / 100 * myBACKUP_RESERVE_PERCENT ))
-	if [ $(( myES_FREE - myBEFORE - myES_WITH )) -lt "${myRESERVE}" ];
-	  then
-	    myES_FITS_KIND="room"
-	    myES_FITS_WHY="$1/elk/data needs about $(( myES_WITH / 1048576 )) MB with a margin of 10 %, ${myDIR} has $(( (myES_FREE - myBEFORE) / 1048576 )) MB free for it and keeps $(( myRESERVE / 1048576 )) MB in reserve."
-	    return 1
-	fi
-	myAFTER=$(( (myTOTAL - myES_FREE + myBEFORE + myES_WITH) * 100 / myTOTAL ))
-	if [ "${myAFTER}" -ge 85 ] && fuSAME_FS "${myDIR}" "$1";
-	  then
-	    myES_FITS_KIND="room"
-	    myES_FITS_WHY="with about $(( myES_WITH / 1048576 )) MB of it ${myDIR} would be ${myAFTER}% full, Elasticsearch needs the filesystem of $1 below 85%."
-	    return 1
-	fi
-	return 0
-}
-
-# Does the archive of this run hold the Elasticsearch data that runs? Its members are data/...,
-# whatever the data path. The update.sh of the branch master always archives ~/tpotce/data: with
-# TPOT_DATA_PATH elsewhere a data/elk/data in its archive is that folder, not the one that runs.
-# Elsewhere it counts only when the MANIFEST names the data folder that runs (fuBACKUP writes it) or
-# this run wrote the archive with --full itself.
-function fuARCHIVE_HAS_ES_DATA () {   # $1 = the data folder
-	local myFROM=""
-	tar tf "${myARCHIVE}" data/elk/data >/dev/null 2>&1 || return 1
-	fuSAME_DIR "$1" "$HOME/tpotce/data" && return 0
-	myFROM=$(tar xOf "${myARCHIVE}" MANIFEST 2>/dev/null | sed -n 's/^Data folder:[[:space:]]*//p' | head -1)
-	if [ -n "${myFROM}" ] && fuSAME_DIR "${myFROM}" "$1";
-	  then
-	    return 0
-	fi
-	if [ -z "${myPREPARED}" ] && [ -n "${myFULL}" ];
-	  then
-	    case "${myARCHIVE##*/}" in *_tpot_backup_full*.tar) return 0 ;; esac
-	fi
-	return 1
-}
-
-# The archive of this run has a new name: everything that names it from here on names the new one,
-# the items of the summary ("The backup is ..."), and what a script started from here inherits.
-function fuARCHIVE_RENAMED () {   # $1 = the name before, $2 = the new name
-	local myI=""
-	myARCHIVE="$2"
-	[ -z "${TPOT_UPDATE_BACKUP_FD}" ] || fuBACKUP_REPORT "${myARCHIVE}" || exit 1
-	# hints of this run printed before name the archive by its old name
-	fuUI_HINT "The backup of this run is $2 now (it was $1): the commands above that name $1 take $2."
-	for myI in "${!myDONE[@]}";
-	  do
-	    myDONE[myI]="${myDONE[myI]//"$1"/"$2"}"
-	  done
-	[ -z "${TPOT_UPDATE_ARCHIVE}" ] || export TPOT_UPDATE_ARCHIVE="$2"
-	[ -z "${TPOT_UPDATE_DONE}" ] || TPOT_UPDATE_DONE="${TPOT_UPDATE_DONE//"$1"/"$2"}"
-}
-
-# The archive of this run holds no Elasticsearch data (no --full, or the handover of an update.sh that
-# never takes it without --full): the data folder $1 adds its elk/data to it, as data/elk/data like
-# fuBACKUP, where fuES_DATA_FITS finds room. The archive then has the name of a full one
-# (fuARCHIVE_NAME with myFULL), restore.sh and the rotation take it as one, and the full backups
-# rotate (fuROTATE). Not into an archive that holds a data/elk/data of another folder already (the
-# --full archive of the update.sh of the branch master with TPOT_DATA_PATH elsewhere): on a restore
-# the two would mix, and Elasticsearch does not start on that. A tar rf writes from the end of the
-# archive on, so its last MiB is kept aside first (more than the end marker and the record around
-# it): an append that fails or is stopped puts the archive back as it was, byte for byte, nothing is
-# deleted. rc 0 when the data is in the archive now; rc 1 otherwise, myES_APPEND_WHY says why and
-# myES_APPEND_KIND what kind of why (stale, room, size, archive, tar, stopped), myES_APPEND_STOPPED
-# is set for a Ctrl+C.
-function fuAPPEND_ES_DATA () {   # $1 = the data folder
-	local myBEFORE="${myARCHIVE}" myNEW="" mySIZE="" myKEEP=0 myTAIL="" myRC=0 myTRAP="" myBACK=""
-	myES_APPEND_WHY="" myES_APPEND_KIND="" myES_APPEND_STOPPED=""
-	if tar tf "${myARCHIVE}" data/elk/data >/dev/null 2>&1;
-	  then
-	    fuARCHIVE_HAS_ES_DATA "$1" && return 0
-	    myES_APPEND_KIND="stale"
-	    myES_APPEND_WHY="${myARCHIVE} holds a data/elk/data already that is not the one of $1 (from $HOME/tpotce/data); a copy added to it would mix with that one on a restore. Copy $1/elk/data by hand."
-	    fuUI_WARN "The Elasticsearch data cannot go into the backup: ${myES_APPEND_WHY}"
-	    return 1
-	fi
-	if ! fuES_DATA_FITS "$1";
-	  then
-	    myES_APPEND_KIND="${myES_FITS_KIND}"
-	    myES_APPEND_WHY="${myES_FITS_WHY}"
-	    [ "${myES_FITS_KIND}" != "room" ] || myES_APPEND_WHY="no room for it in the backup: ${myES_FITS_WHY}"
-	    fuUI_WARN "The Elasticsearch data cannot go into the backup, ${myES_APPEND_WHY}"
-	    return 1
-	fi
-	fuTMPDIR
-	mySIZE=$(wc -c < "${myARCHIVE}" 2>/dev/null | tr -d "[:space:]")
-	if ! [[ "${mySIZE}" =~ ^[0-9]+$ ]] || [ "${mySIZE}" -lt 1024 ] || [ $(( mySIZE % 512 )) -ne 0 ];
-	  then
-	    myES_APPEND_KIND="archive"
-	    myES_APPEND_WHY="${myARCHIVE} cannot be read as a tar archive."
-	    fuUI_WARN "The Elasticsearch data cannot go into the backup, ${myES_APPEND_WHY}"
-	    return 1
-	fi
-	myKEEP=1048576
-	[ "${mySIZE}" -ge "${myKEEP}" ] || myKEEP="${mySIZE}"
-	myTAIL="${myTMPDIR}/archive.end"
-	if ! tail -c "${myKEEP}" "${myARCHIVE}" > "${myTAIL}" 2>/dev/null \
-	   || [ "$(wc -c < "${myTAIL}" | tr -d "[:space:]")" != "${myKEEP}" ];
-	  then
-	    myES_APPEND_KIND="archive"
-	    myES_APPEND_WHY="the end of ${myARCHIVE} could not be kept aside."
-	    fuUI_WARN "The Elasticsearch data cannot go into the backup, ${myES_APPEND_WHY}"
-	    return 1
-	fi
-	fuUI_HINT "The backup holds no Elasticsearch data yet, adding $1/elk/data (about $(( myES_NEED / 1048576 )) MB, $(( myES_FREE / 1048576 )) MB free)."
-	# under the spinner sudo cannot ask; Ctrl+C ends tar, the archive is put back below
-	sudo -v
-	myTRAP=$(trap -p INT)
-	trap 'myES_APPEND_STOPPED="1"' INT
-	fuUI_SPIN "Adding the Elasticsearch data to ${myARCHIVE} ..." "${myLOG}" \
-	  sudo tar rf "${myARCHIVE}" -p --numeric-owner --transform 'flags=rh;s,^\./,data/,' -C "$1" ./elk/data || myRC=$?
-	[ "${myRC}" -ne 130 ] || myES_APPEND_STOPPED="1"
-	# a tar that said yes but left no data/elk/data in a readable archive is no backup either
-	if [ "${myRC}" -eq 0 ] && ! tar tf "${myARCHIVE}" data/elk/data >/dev/null 2>&1;
-	  then
-	    myRC=1
-	fi
-	if [ "${myRC}" -ne 0 ];
-	  then
-	    # the archive goes back to its size and its end, unstoppable
-	    trap '' INT
-	    if sudo dd if="${myTAIL}" of="${myARCHIVE}" bs=512 seek=$(( (mySIZE - myKEEP) / 512 )) 2>/dev/null \
-	       && [ "$(wc -c < "${myARCHIVE}" | tr -d "[:space:]")" == "${mySIZE}" ] \
-	       && tar tf "${myARCHIVE}" >/dev/null 2>&1;
-	      then
-	        myBACK="1"
-	    fi
-	    eval "${myTRAP:-trap - INT}"
-	    myES_APPEND_KIND="tar"
-	    myES_APPEND_WHY="tar could not add it to ${myARCHIVE}, see ${myLOG}."
-	    if [ -n "${myES_APPEND_STOPPED}" ];
-	      then
-	        myES_APPEND_KIND="stopped"
-	        myES_APPEND_WHY="it was stopped while it went into ${myARCHIVE}."
-	    fi
-	    if [ -n "${myBACK}" ];
-	      then
-	        fuUI_WARN "The Elasticsearch data did not go into the backup, ${myES_APPEND_WHY} The archive is as it was before."
-	      else
-	        fuUI_ERROR "The Elasticsearch data did not go into the backup, and ${myARCHIVE} could not be put back as it was. Check it with: tar tf ${myARCHIVE}"
-	        fuDID warn "${myARCHIVE} could not be put back as it was after the Elasticsearch data did not go into it. Check it with: tar tf ${myARCHIVE}"
-	    fi
-	    return 1
-	fi
-	eval "${myTRAP:-trap - INT}"
-	myES_APPEND_STOPPED=""
-	# a full archive now: its name says so, restore.sh and the rotation go by it
-	myNEW=$(myFULL="1" fuARCHIVE_NAME)
-	if mv "${myBEFORE}" "${myNEW}" 2>/dev/null;
-	  then
-	    fuARCHIVE_RENAMED "${myBEFORE}" "${myNEW}"
-	  else
-	    fuUI_WARN "The archive keeps its name, it could not be renamed to ${myNEW}."
-	fi
-	fuUI_OK "The Elasticsearch data is now in ${myARCHIVE}."
-	fuDID ok "The Elasticsearch data is now in ${myARCHIVE}."
-	# the full backups rotate as after a --full backup (the newest, this one, stays)
-	myFULL="1" fuROTATE
-	return 0
-}
-
-# Does the data of Elasticsearch $1 need the step through 8.19 before $2 reads it? An 8 before 8.19
-# on the way to 9 or later: Elasticsearch 9 reads only the data of 8.19. rc 0 when it does.
-function fuES_NEEDS_STEP () {   # $1 = the version that ran so far, $2 = the version of the release
-	local myMAJOR="${2%%.*}" myMINOR=""
-	[[ "$1" =~ ^8\.([0-9]+)\.[0-9]+ ]] || return 1
-	myMINOR="${BASH_REMATCH[1]}"
-	[[ "${myMAJOR}" =~ ^[0-9]+$ ]] && [ "${myMAJOR}" -ge 9 ] && [ "$(( 10#${myMINOR} ))" -lt 19 ]
-}
-
-# What runs in the step: Elasticsearch, and Kibana only where the edition has it (its saved objects
-# are migrated there; MOBILE runs Elasticsearch without Kibana, its data gets no Kibana indices)
-function fuES_STEP_WHAT () {
-	if fuCOMPOSE_HAS kibana;
-	  then echo "Elasticsearch and Kibana"
-	  else echo "Elasticsearch"
-	fi
-}
-
-# The loss of the step through 8.19, for fuLOSS_CONFIRM and fuLOSS_ADD: the same text in the run
-# and in --check-data-loss
-function fuES_STEP_TEXT () {   # $1 = the version that ran so far, $2 = the version of the release, $3 = the data folder
-	echo "The data of Elasticsearch $1 cannot be read by $2: the update first runs $(fuES_STEP_WHAT) ${myES_STEP_VERSION} once on it (in $3/elk), then the new release. Both steps change the data for good, only the backup of this run brings it back. A backup with the data is attempted first."
-}
-
-# The docker run of the step, as arrays, for the step and for the lines by hand (fuES_STEP_MANUAL):
-# the official images, the settings of T-Pot's elasticsearch.yml that matter for its data (cluster
-# and node name, no machine learning) and no disk watermarks: the step only reads the data in. The
-# JDK of the official images can stop on aarch64 hosts without -XX:UseSVE=0 (it did with 8.16 on
-# real data), it is set there only. Kibana (myES_STEP_KIBANA) only where the edition has it.
-function fuES_STEP_COMMANDS () {   # $1 = the data folder
-	local mySVE=""
-	case "$(uname -m 2>/dev/null)" in
-	  aarch64|arm64) mySVE=" -XX:UseSVE=0" ;;
-	esac
-	myES_STEP_KIBANA=""
-	fuCOMPOSE_HAS kibana && myES_STEP_KIBANA="1"
-	myES_STEP_ES_IMAGE="docker.elastic.co/elasticsearch/elasticsearch:${myES_STEP_VERSION}"
-	myES_STEP_KB_IMAGE="docker.elastic.co/kibana/kibana:${myES_STEP_VERSION}"
-	myES_STEP_IMAGES=("${myES_STEP_ES_IMAGE}")
-	[ -z "${myES_STEP_KIBANA}" ] || myES_STEP_IMAGES+=("${myES_STEP_KB_IMAGE}")
-	myES_STEP_ES_RUN=(docker run -d --name "${myES_STEP_NAME}" --network "${myES_STEP_NAME}"
-	  -p "127.0.0.1:${myES_STEP_ES##*:}:9200" -v "$1/elk/data:/usr/share/elasticsearch/data"
-	  -e discovery.type=single-node -e xpack.security.enabled=false
-	  -e cluster.routing.allocation.disk.threshold_enabled=false
-	  -e cluster.name=tpotcluster -e node.name=tpotcluster-node-01 -e xpack.ml.enabled=false
-	  -e "ES_JAVA_OPTS=-Xms1g -Xmx1g${mySVE}")
-	[ -z "${mySVE}" ] || myES_STEP_ES_RUN+=(-e CLI_JAVA_OPTS=-XX:UseSVE=0)
-	myES_STEP_ES_RUN+=("${myES_STEP_ES_IMAGE}")
-	myES_STEP_KB_RUN=(docker run -d --name "${myKB_STEP_NAME}" --network "${myES_STEP_NAME}"
-	  -p "127.0.0.1:${myES_STEP_KB##*:}:5601" -e "ELASTICSEARCH_HOSTS=http://${myES_STEP_NAME}:9200"
-	  -e TELEMETRY_OPTIN=false "${myES_STEP_KB_IMAGE}")
-}
-
-# A command as one line to type: words with a space in quotes
-function fuES_STEP_LINE () {   # $@ = the words
-	local myWORD="" myLINE=""
-	for myWORD in "$@";
-	  do
-	    case "${myWORD}" in
-	      *" "*) myLINE="${myLINE} \"${myWORD}\"" ;;
-	      *)     myLINE="${myLINE} ${myWORD}" ;;
-	    esac
-	  done
-	echo "${myLINE# }"
-}
-
-# The step by hand, for a refusal before it touched the data: the same commands as fuES_STEP_819
-function fuES_STEP_MANUAL () {   # $1 = the data folder
-	fuES_STEP_COMMANDS "$1"
-	fuUI_HINT "To take the step by hand instead, with T-Pot stopped (sudo systemctl stop tpot):"
-	fuUI_HINT "  sudo cp -a $1/elk/data $(fuES_COPY_TO)"
-	fuUI_HINT "  docker network create ${myES_STEP_NAME}"
-	fuUI_HINT "  sudo chown -R 1000:0 $1/elk/data"
-	fuUI_HINT "  $(fuES_STEP_LINE "${myES_STEP_ES_RUN[@]}")"
-	if [ -n "${myES_STEP_KIBANA}" ];
-	  then
-	    fuUI_HINT "  $(fuES_STEP_LINE "${myES_STEP_KB_RUN[@]}")"
-	    fuUI_HINT "  wait until curl -s -o /dev/null -w '%{http_code}' ${myES_STEP_KB}/api/status says 200 (Kibana migrated its objects)"
-	    fuUI_HINT "  docker stop -t 120 ${myKB_STEP_NAME} ${myES_STEP_NAME}; docker rm ${myKB_STEP_NAME} ${myES_STEP_NAME}; docker network rm ${myES_STEP_NAME}"
-	  else
-	    fuUI_HINT "  wait until curl -s '${myES_STEP_ES}/_cluster/health?wait_for_status=yellow&timeout=30s' says yellow or green"
-	    fuUI_HINT "  docker stop -t 120 ${myES_STEP_NAME}; docker rm ${myES_STEP_NAME}; docker network rm ${myES_STEP_NAME}"
-	fi
-	fuUI_HINT "  sudo chown -R 2000:2000 $1/elk/data"
-	fuUI_HINT "then run the update again (it takes the step once more, on data of 8.19 that goes quickly)."
-}
-
-# The step was refused before it touched the data (a no, no room for the data in the backup or for
-# the images in the Docker root, Ctrl+C before the step began): the way by hand, then the refusal of
-# fuELASTIC_REFUSED
-function fuES_STEP_REFUSED () {
-	trap - INT
-	echo
-	fuES_STEP_MANUAL "${myDATA}"
-	fuELASTIC_REFUSED
-}
-
-# Room for the images of the step in the Docker root (docker info): myES_STEP_SPACE bytes, the
-# images unpacked and the layers while they come in. rc 0 when there is room; otherwise
-# myES_REFUSED_WHY and myES_STEP_NEXT say why and what to do.
-function fuES_STEP_ROOM () {
-	local myROOT="" myFREE=""
-	myROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)
-	[ -n "${myROOT}" ] || myROOT="/var/lib/docker"
-	myFREE=$(df -B1 --output=avail "${myROOT}" 2>/dev/null | tail -1 | tr -d " ")
-	[[ "${myFREE}" =~ ^[0-9]+$ ]] || myFREE=$(sudo df -B1 --output=avail "${myROOT}" 2>/dev/null | tail -1 | tr -d " ")
-	if ! [[ "${myFREE}" =~ ^[0-9]+$ ]];
-	  then
-	    myES_REFUSED_WHY="the free space of the Docker root ${myROOT} could not be read for the images of the step through Elasticsearch ${myES_STEP_VERSION%.*}"
-	    myES_STEP_NEXT="Check that df can read ${myROOT} (docker info names it), then run the update again."
-	    fuUI_ERROR "The free space of the Docker root ${myROOT} could not be read."
-	    return 1
-	fi
-	if [ "${myFREE}" -lt "${myES_STEP_SPACE}" ];
-	  then
-	    myES_REFUSED_WHY="the step through Elasticsearch ${myES_STEP_VERSION%.*} needs about $(( myES_STEP_SPACE / 1048576 )) MB free in the Docker root ${myROOT} for its images, it has $(( myFREE / 1048576 )) MB"
-	    myES_STEP_NEXT="Make room in ${myROOT} (about $(( myES_STEP_SPACE / 1048576 )) MB free for the images of the step), then run the update again."
-	    fuUI_ERROR "The images of the step need about $(( myES_STEP_SPACE / 1048576 )) MB free in ${myROOT}, it has $(( myFREE / 1048576 )) MB."
-	    return 1
-	fi
-	fuUI_OK "Room for the images of the step in ${myROOT}, $(( myFREE / 1048576 )) MB free."
-}
-
-# Under the spinner: Elasticsearch of the step yellow or green (its shards are in), then, where the
-# step runs Kibana, Kibana answering /api/status with 200 (its saved objects are migrated); no longer
-# than myES_STEP_WAIT seconds for all of it. A cluster that answers red for more than
-# myES_STEP_RED seconds in a row stops the wait at once (an answer that is not red starts the count
-# anew). rc 0 when it is there; 2 Elasticsearch did not answer in time, 3 it stayed red, 4 it ended,
-# 5 Kibana did not answer in time, 6 it ended, 130 stopped (fuES_STEP_819).
-function fuES_STEP_WAIT () {
-	local myEND=$(( SECONDS + myES_STEP_WAIT )) myHEALTH="" myCODE="" myRED=""
-	while :;
-	  do
-	    [ -z "${myES_STEP_STOPPED}" ] || return 130
-	    if [ "$(docker inspect -f '{{.State.Running}}' "${myES_STEP_NAME}" 2>/dev/null)" != "true" ];
-	      then
-	        echo "Elasticsearch ${myES_STEP_VERSION} is not running any more, the end of its log:"
-	        docker logs --tail 40 "${myES_STEP_NAME}" 2>&1
-	        return 4
-	    fi
-	    myHEALTH=$(curl -s -m 40 "${myES_STEP_ES}/_cluster/health?wait_for_status=yellow&timeout=30s" 2>/dev/null \
-	      | grep -o '"status" *: *"[a-z]*"' | head -1 | sed 's/.*"\([a-z]*\)"$/\1/')
-	    echo "Elasticsearch ${myES_STEP_VERSION}: ${myHEALTH:-no answer yet}"
-	    case "${myHEALTH}" in
-	      yellow|green) break ;;
-	      red)
-	        [ -n "${myRED}" ] || myRED="${SECONDS}"
-	        [ $(( SECONDS - myRED )) -le "${myES_STEP_RED}" ] || return 3 ;;
-	      *) myRED="" ;;
-	    esac
-	    if [ "${SECONDS}" -ge "${myEND}" ];
-	      then
-	        [ "${myHEALTH}" != "red" ] || return 3
-	        return 2
-	    fi
-	    sleep "${myES_STEP_PAUSE}"
-	  done
-	[ -n "${myES_STEP_KIBANA}" ] || return 0
-	while :;
-	  do
-	    [ -z "${myES_STEP_STOPPED}" ] || return 130
-	    if [ "$(docker inspect -f '{{.State.Running}}' "${myKB_STEP_NAME}" 2>/dev/null)" != "true" ];
-	      then
-	        echo "Kibana ${myES_STEP_VERSION} is not running any more, the end of its log:"
-	        docker logs --tail 40 "${myKB_STEP_NAME}" 2>&1
-	        return 6
-	    fi
-	    myCODE=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "${myES_STEP_KB}/api/status" 2>/dev/null)
-	    echo "Kibana ${myES_STEP_VERSION}: ${myCODE:-no answer yet}"
-	    [ "${myCODE}" != "200" ] || return 0
-	    [ "${SECONDS}" -lt "${myEND}" ] || return 5
-	    sleep "${myES_STEP_PAUSE}"
-	  done
-}
-
-# After the step, whatever happened: its containers (Elasticsearch stopped with time to write its
-# state), its network and the images this run pulled for it go (myES_STEP_PULLED), the data belongs
-# to the uid of T-Pot again where the step had handed it over (sudo refreshed first: the pulls and
-# the wait may have outlasted its timestamp). Not to be stopped: runs with INT, TERM and HUP ignored
-# (fuES_STEP_819), and without a spinner, which would end on a Ctrl+C.
-function fuES_STEP_CLEANUP () {   # $1 = the data folder
-	fuUI_INFO "Removing the containers, the network and the images of the step ..."
-	{
-	  if [ -n "${myES_STEP_KIBANA}" ];
-	    then
-	      docker stop -t 60 "${myKB_STEP_NAME}"
-	      docker rm -f "${myKB_STEP_NAME}"
-	  fi
-	  docker stop -t 120 "${myES_STEP_NAME}"
-	  docker rm -f "${myES_STEP_NAME}"
-	  docker network rm "${myES_STEP_NAME}"
-	  [ "${#myES_STEP_PULLED[@]}" -eq 0 ] || docker rmi "${myES_STEP_PULLED[@]}"
-	} >> "${myLOG}" 2>&1
-	myES_STEP_PULLED=()
-	[ -n "${myES_STEP_OWNER}" ] || return 0
-	fuUI_INFO "Handing $1/elk/data back to T-Pot (2000:2000) ..."
-	if sudo -v && sudo chown -R 2000:2000 "$1/elk/data" >> "${myLOG}" 2>&1;
-	  then
-	    myES_STEP_OWNER=""
-	  else
-	    fuUI_ERROR "The owner of $1/elk/data could not be set back: sudo chown -R 2000:2000 $1/elk/data"
-	    fuDID warn "The owner of $1/elk/data could not be set back after the step: sudo chown -R 2000:2000 $1/elk/data"
-	fi
-}
-
-# The step of the data of an Elasticsearch before 8.19 through 8.19, after its yes and its backup
-# (fuCHECK_ELASTIC), with T-Pot stopped: the official images of Elasticsearch and (where the edition
-# has it) Kibana myES_STEP_VERSION, one network, the data handed to the uid of those images
-# (1000:0), both started on it until Elasticsearch is yellow or green and Kibana has migrated its
-# saved objects (fuES_STEP_WAIT), then everything of the step removed again and the data handed
-# back (fuES_STEP_CLEANUP), on every way out. INT, TERM and HUP only end the step: the cleanup runs
-# then as well. A reboot meanwhile ends it without the cleanup: the next run takes the step again,
-# on the data as the backup holds it once that is back (the hint before it names the way). rc 0
-# when it went through; 1 otherwise, with myES_REFUSED_WHY, and myES_STEP_TOUCHED set once
-# Elasticsearch 8.19 ran on the data.
-function fuES_STEP_819 () {   # $1 = the data folder
-	local myWHY="" myRC=0 myTRAP_INT="" myTRAP_TERM="" myTRAP_HUP="" myIMAGE=""
-	myES_STEP_STOPPED="" myES_STEP_TOUCHED="" myES_STEP_OWNER=""
-	myES_STEP_PULLED=() myES_STEP_RAN="1"
-	fuES_STEP_COMMANDS "$1"
-	echo
-	fuUI_INFO "Taking the step through $(fuES_STEP_WHAT) ${myES_STEP_VERSION} ..."
-	fuUI_HINT "Should a reboot cut the step off: put the data back (./restore.sh -f ${myARCHIVE} -g data), then run the update again."
-	# under the spinner sudo cannot ask
-	sudo -v
-	myTRAP_INT=$(trap -p INT)
-	myTRAP_TERM=$(trap -p TERM)
-	myTRAP_HUP=$(trap -p HUP)
-	trap 'myES_STEP_STOPPED="1"' INT TERM HUP
-	# what a step that was ended the hard way left behind
-	{
-	  docker rm -f "${myKB_STEP_NAME}" "${myES_STEP_NAME}"
-	  docker network rm "${myES_STEP_NAME}"
-	} >> "${myLOG}" 2>&1
-	# only what this run pulls goes again afterwards
-	for myIMAGE in "${myES_STEP_IMAGES[@]}";
-	  do
-	    [ -z "${myWHY}${myES_STEP_STOPPED}" ] || break
-	    docker image inspect "${myIMAGE}" >/dev/null 2>&1 && continue
-	    myES_STEP_PULLED+=("${myIMAGE}")
-	    myRC=0
-	    fuUI_SPIN "Pulling ${myIMAGE##*/} for the step ..." "${myLOG}" \
-	      timeout --foreground 1800 docker pull "${myIMAGE}" || myRC=$?
-	    [ "${myRC}" -ne 130 ] || myES_STEP_STOPPED="1"
-	    [ "${myRC}" -eq 0 ] || myWHY="the image ${myIMAGE} could not be pulled (see ${myLOG})"
-	  done
-	if [ -z "${myWHY}${myES_STEP_STOPPED}" ] && ! docker network create "${myES_STEP_NAME}" >> "${myLOG}" 2>&1;
-	  then
-	    myWHY="its network ${myES_STEP_NAME} could not be created (see ${myLOG})"
-	fi
-	# the pulls may have outlasted the timestamp of sudo: refreshed before its spinner, which
-	# cannot ask
-	if [ -z "${myWHY}${myES_STEP_STOPPED}" ] && ! sudo -v;
-	  then
-	    myWHY="sudo did not work for the owner of $1/elk/data"
-	fi
-	if [ -z "${myWHY}${myES_STEP_STOPPED}" ];
-	  then
-	    myES_STEP_OWNER="1"
-	    myRC=0
-	    fuUI_SPIN "Handing $1/elk/data to the user of the official image (1000:0) ..." "${myLOG}" \
-	      sudo chown -R 1000:0 "$1/elk/data" || myRC=$?
-	    [ "${myRC}" -ne 130 ] || myES_STEP_STOPPED="1"
-	    [ "${myRC}" -eq 0 ] || myWHY="the owner of $1/elk/data could not be changed (see ${myLOG})"
-	fi
-	if [ -z "${myWHY}${myES_STEP_STOPPED}" ];
-	  then
-	    if "${myES_STEP_ES_RUN[@]}" >> "${myLOG}" 2>&1;
-	      then
-	        myES_STEP_TOUCHED="1"
-	      else
-	        myWHY="Elasticsearch ${myES_STEP_VERSION} did not start (see ${myLOG})"
-	    fi
-	fi
-	if [ -z "${myWHY}${myES_STEP_STOPPED}" ] && [ -n "${myES_STEP_KIBANA}" ] \
-	   && ! "${myES_STEP_KB_RUN[@]}" >> "${myLOG}" 2>&1;
-	  then
-	    myWHY="Kibana ${myES_STEP_VERSION} did not start (see ${myLOG})"
-	fi
-	if [ -z "${myWHY}${myES_STEP_STOPPED}" ];
-	  then
-	    myRC=0
-	    fuUI_SPIN "Waiting for $(fuES_STEP_WHAT) ${myES_STEP_VERSION} (up to $(( myES_STEP_WAIT / 60 )) min) ..." "${myLOG}" \
-	      fuES_STEP_WAIT || myRC=$?
-	    [ "${myRC}" -ne 130 ] || myES_STEP_STOPPED="1"
-	    case "${myRC}" in
-	      0|130) ;;
-	      2)   myWHY="Elasticsearch ${myES_STEP_VERSION} did not answer within $(( myES_STEP_WAIT / 60 )) min (TPOT_ES_STEP_WAIT=<seconds> waits longer)" ;;
-	      3)   myWHY="the cluster of Elasticsearch ${myES_STEP_VERSION} stayed red for more than ${myES_STEP_RED} s (see ${myLOG})" ;;
-	      4)   myWHY="Elasticsearch ${myES_STEP_VERSION} ended on the data (see ${myLOG})" ;;
-	      5)   myWHY="Kibana ${myES_STEP_VERSION} did not answer within $(( myES_STEP_WAIT / 60 )) min (TPOT_ES_STEP_WAIT=<seconds> waits longer)" ;;
-	      6)   myWHY="Kibana ${myES_STEP_VERSION} ended (see ${myLOG})" ;;
-	      *)   myWHY="the wait for $(fuES_STEP_WHAT) ${myES_STEP_VERSION} ended with ${myRC} (see ${myLOG})" ;;
-	    esac
-	fi
-	# from here on nothing stops it
-	trap '' INT TERM HUP
-	fuES_STEP_CLEANUP "$1"
-	eval "${myTRAP_INT:-trap - INT}"
-	eval "${myTRAP_TERM:-trap - TERM}"
-	eval "${myTRAP_HUP:-trap - HUP}"
-	[ -z "${myES_STEP_STOPPED}" ] || myWHY="it was stopped"
-	if [ -n "${myWHY}" ];
-	  then
-	    myES_REFUSED_WHY="the step through Elasticsearch ${myES_STEP_VERSION%.*} did not go through: ${myWHY}"
-	    return 1
-	fi
-	fuUI_OK "The Elasticsearch data is upgraded to ${myES_STEP_VERSION}."
-	return 0
-}
-
-# Elasticsearch and Kibana upgrade their data in place on the first start of a
-# newer version, and there is no way back to the older one. Runs after the pull of
-# the repository and before the pull of the images, in the restarted script as
-# well: everything before the stop is done by the update.sh the user started,
-# which may be an older one. T-Pot is stopped at this point.
-function fuCHECK_ELASTIC () {
-	local myNEW="" myOLD="" myDATA="" myUSED=0 myOLDARCHIVE="" myTEXT="" myROLLBACK=""
-	# the step through 8.19 and what its refusal says (fuES_STEP_819, fuELASTIC_REFUSED)
-	myES_STEP="" myES_STEP_NOT_CONFIRMED="" myES_REFUSED_WHY="" myES_STEP_NEXT="" myES_STEP_TOUCHED=""
-	myES_STEP_RAN="" myES_STEP_PULLED=()
-	fuCOMPOSE_HAS elasticsearch || return
-	echo
-	fuUI_INFO "Checking the Elastic Stack update ..."
-	myNEW=$(sed -n "s/^ARG ES_VER=//p" "$HOME/tpotce/docker/elk/elasticsearch/Dockerfile" 2>/dev/null | head -1)
-	if [ -z "${myNEW}" ];
-	  then
-	    fuUI_WARN "Cannot tell which Elasticsearch version this release ships, skipping the check."
-	    fuDID warn "The Elasticsearch version of this release could not be told, its upgrade was not checked."
-	    echo
-	    return
-	fi
-	# The images of the previous version are still there, fuSTOP_TPOT only prunes
-	# the untagged ones.
-	myOLD=$(fuOLD_ES_VERSION "$(grep -E "^TPOT_REPO=" "$HOME/tpotce/.env" | tail -1 | cut -d= -f2-)" "${myOLDVERSION}")
-	if [ "${myOLD}" == "${myNEW}" ];
-	  then
-	    fuUI_OK "Elasticsearch stays on ${myNEW}."
-	    echo
-	    return
-	fi
-	if [ -z "${myOLD}" ];
-	  then
-	    fuUI_WARN "Cannot tell which Elasticsearch version ran so far, assuming it changes to ${myNEW}."
-	    fuDID warn "The Elasticsearch version that ran so far could not be told, the update took it as a change to ${myNEW}."
-	  else
-	    fuUI_HINT "Elasticsearch ${myOLD} -> ${myNEW}."
-	fi
-	# Elasticsearch stops allocating new shards at 90%, the next daily index would
-	# stay red and nothing gets indexed any more
-	myDATA=$(fuDATA_PATH)
-	myUSED=$(df --output=pcent "${myDATA}" 2>/dev/null | tail -1 | tr -dc "0-9")
-	if [ -n "${myUSED}" ] && [ "${myUSED}" -ge 90 ];
-	  then
-	    fuUI_ERROR "${myDATA} is ${myUSED}% full, Elasticsearch needs it below 90%."
-	    fuUI_HINT "Nothing was pulled and no image was removed."
-	    fuDID fail "${myDATA} is ${myUSED}% full, Elasticsearch needs it below 90%: free up space and update again."
-	    # as after every refusal: the release from before, and T-Pot running where it ran
-	    if fuROLLBACK_CHECKOUT && fuRESTART_AFTER_REFUSAL;
-	      then
-	        fuUI_HINT "Free up space and run the update again."
-	      else
-	        fuUI_HINT "Free up space and run the update again. T-Pot is stopped, 'systemctl start tpot' brings it back."
-	    fi
-	    fuUI_HINT "Exiting."
-	    echo
-	    exit 1
-	fi
-	if [ -n "${myUSED}" ] && [ "${myUSED}" -ge 85 ];
-	  then
-	    fuUI_WARN "${myDATA} is ${myUSED}% full, Elasticsearch starts to complain at 85%."
-	    fuDID warn "${myDATA} is ${myUSED}% full, Elasticsearch starts to complain at 85%."
-	fi
-	# Elasticsearch 9 reads only the data of 8.19: the data of an older 8 takes the step through
-	# 8.19 first (fuES_STEP_819), after a yes (elastic-step) and with the data in the backup of this
-	# run, also where an older backup holds it already: the way back names this archive. A no, no
-	# room for the data or the images, or a step that does not go through is a refusal
-	# (fuES_STEP_REFUSED before the step touched the data, fuELASTIC_REFUSED after).
-	if fuES_NEEDS_STEP "${myOLD}" "${myNEW}";
-	  then
-	    myES_STEP="1"
-	    fuUI_HINT "Elasticsearch ${myNEW} reads only the data of ${myES_STEP_VERSION%.*}: the data of ${myOLD} takes a step through ${myES_STEP_VERSION} first."
-	    myROLLBACK=""
-	    fuCAN_ROLLBACK && myROLLBACK="1"
-	    myTEXT=$(fuES_STEP_TEXT "${myOLD}" "${myNEW}" "${myDATA}")
-	    # Ctrl+C at the question is a no as well
-	    myES_STEP_NOT_CONFIRMED="1"
-	    myES_REFUSED_WHY="the step through Elasticsearch ${myES_STEP_VERSION%.*} was not confirmed"
-	    trap fuES_STEP_REFUSED INT
-	    fuLOSS_CONFIRM elastic-step "${myTEXT}" || fuES_STEP_REFUSED
-	    myES_STEP_NOT_CONFIRMED=""
-	    # from the backup up to the step's own trap a Ctrl+C is a refusal as well: the rollback, and
-	    # T-Pot starts again (the append and the step put this trap back when they end)
-	    myES_REFUSED_WHY="the step through Elasticsearch ${myES_STEP_VERSION%.*} was stopped before it began"
-	    fuTMPDIR
-	    if ! fuAPPEND_ES_DATA "${myDATA}";
-	      then
-	        myES_REFUSED_WHY="the Elasticsearch data did not go into the backup of this run, the step through ${myES_STEP_VERSION%.*} needs it there"
-	        fuES_STEP_REFUSED
-	    fi
-	    fuES_STEP_ROOM || fuES_STEP_REFUSED
-	    if ! fuES_STEP_819 "${myDATA}";
-	      then
-	        if [ -z "${myES_STEP_TOUCHED}" ];
-	          then
-	            fuUI_ERROR "The ${myES_REFUSED_WHY#the }. The data was not touched."
-	            fuES_STEP_REFUSED
-	        fi
-	        fuUI_ERROR "The ${myES_REFUSED_WHY#the }. The data in ${myDATA}/elk may be changed already: the backup ${myARCHIVE} puts the data from before the step back, the summary says how."
-	        fuELASTIC_REFUSED
-	    fi
-	    trap - INT
-	    fuDID ok "Elasticsearch data upgraded to ${myES_STEP_VERSION%.*} for the step to ${myNEW}."
-	    echo
-	    return
-	fi
-	# A backup with the data is the only way back to the old version: the archive of this run when
-	# its data/elk/data is the folder that runs (the `--full` one of this run, fuARCHIVE_HAS_ES_DATA)
-	if fuARCHIVE_HAS_ES_DATA "${myDATA}";
-	  then
-	    fuUI_OK "The Elasticsearch data is in ${myARCHIVE}."
-	    echo
-	    return
-	fi
-	# or the one the update.sh of the tag 24.04.1 wrote before it restarted into this one without a
-	# handover: no copy then. After a handover such an archive is from an earlier run, the copy into
-	# the archive of this run is the backup of the data as it is now. fuOLD_RELEASE_BACKUP keeps what
-	# it reads of that archive in myTMPDIR
-	fuTMPDIR
-	if [ -z "${myPREPARED}" ] && myOLDARCHIVE=$(fuOLD_RELEASE_BACKUP "${myDATA}" "${myOLDVERSION}");
-	  then
-	    fuUI_OK "The Elasticsearch data is in ${myOLDARCHIVE}, the backup of the update.sh of the release before."
-	    echo
-	    return
-	fi
-	# a no puts the checkout back (fuELASTIC_REFUSED), unless it is the new release already
-	myROLLBACK=""
-	fuCAN_ROLLBACK && myROLLBACK="1"
-	# Not in a backup yet (no --full, or a handover): the data goes into the archive of this run
-	# now, where there is room, without a question. A Ctrl+C meanwhile is a no
-	if fuAPPEND_ES_DATA "${myDATA}";
-	  then
-	    echo
-	    return
-	fi
-	[ -z "${myES_APPEND_STOPPED}" ] || fuELASTIC_REFUSED
-	if [ -n "${myROLLBACK}" ];
-	  then
-	    fuUI_HINT "T-Pot is stopped right now. To keep a copy of the data, answer no, copy it, e.g.:"
-	    fuUI_HINT "  sudo cp -a ${myDATA}/elk/data $(fuES_COPY_TO)"
-	    fuUI_HINT "and run the update again."
-	    [ "${myES_APPEND_KIND}" != "room" ] || fuUI_HINT "$(fuES_ROOM_TEXT)"
-	    fuUI_HINT "$(fuES_ACCEPT_TEXT)"
-	  else
-	    fuUI_HINT "T-Pot is stopped right now. The checkout is already the new release and this run cannot roll it back."
-	fi
-	# Ctrl+C at the question is a no as well.
-	trap fuELASTIC_REFUSED INT
-	if fuLOSS_CONFIRM elastic "$(fuES_UPGRADE_TEXT "${myOLD}" "${myNEW}" "${myDATA}")";
-	  then
-	    trap - INT
-	    echo
-	    return
-	fi
-	fuELASTIC_REFUSED
-}
-
 # Backup
 #
 # Only what cannot be restored otherwise goes in. Everything tracked comes back
-# from git and an update leaves `data/` alone - apart from Elasticsearch and Kibana
-# upgrading their data on a new Elastic Stack, see fuCHECK_ELASTIC and `--full` -
-# so what is irreplaceable are the user's own changes, the configuration and a
-# handful of files under `data/`. Hence a list instead of a glob, and hence no
+# from git and an update leaves `data/` alone, so what is irreplaceable are the
+# user's own changes, the configuration and a handful of files under `data/`. Hence a list instead of a glob, and hence no
 # compression: the archive is small enough that compressing it would only cost time.
 function fuBACKUP () {
 	local myStage=""
@@ -3584,7 +2401,7 @@ function fuBACKUP () {
 	  echo "TPOT_VERSION: $(grep -E '^TPOT_VERSION=' "$HOME/tpotce/.env" 2>/dev/null | tail -1 | cut -d= -f2-)"
 	  echo "Commit:       $(git -C "$HOME/tpotce" rev-parse HEAD) ($(git -C "$HOME/tpotce" rev-parse --abbrev-ref HEAD))"
 	  echo "Repository:   $(git -C "$HOME/tpotce" remote get-url origin 2>/dev/null)"
-	  # where data/ of the archive comes from: fuARCHIVE_HAS_ES_DATA trusts its data/elk/data by it
+	  # where data/ of the archive comes from
 	  echo "Data folder:  $(fuDATA_PATH)"
 	  echo
 	  echo "Restore with 'restore.sh -f <this archive>'."
@@ -3883,8 +2700,8 @@ function fuUPDATER () {
 	echo
 }
 
-# The end of a run: what the TPOT_KIBANA_OBJECTS of .env (after fuMIGRATE_KIBANA_OBJECTS) does with
-# the newer Kibana objects of a release. $1 = .env
+# The end of a run: what the TPOT_KIBANA_OBJECTS of .env does with the newer
+# Kibana objects of a release. $1 = .env
 function fuKIBANA_OBJECTS_HINT () {
 	local myMODE="" myWHAT="" myTYPE=""
 	myMODE=$(fuENV_VALUE "$1" TPOT_KIBANA_OBJECTS)
@@ -3952,26 +2769,11 @@ function fuRESTORE () {
 	  else
 	    fuUI_HINT "Keeping TPOT_VERSION=${myOLDVERSION}, it is not a release version."
 	fi
-	# dtagdevsec was the default before the images moved to ghcr, and Docker Hub rate
-	# limits are a known issue. An installation still on that old default is raised;
-	# a registry someone picked themselves is left alone.
-	myOLDREPO=$(grep -E "^TPOT_REPO=" "$HOME/tpotce/.env" | tail -1 | cut -d= -f2-)
-	myNEWREPO=$(grep -E "^TPOT_REPO=" "$HOME/tpotce/env.example" 2>/dev/null | tail -1 | cut -d= -f2-)
-	if [ "${myOLDREPO}" == "dtagdevsec" ] && [ -n "${myNEWREPO}" ] && [ "${myNEWREPO}" != "dtagdevsec" ];
-	  then
-	    sed -i "s|^TPOT_REPO=.*|TPOT_REPO=${myNEWREPO}|" "$HOME/tpotce/.env"
-	    fuUI_HINT "TPOT_REPO dtagdevsec -> ${myNEWREPO}, which avoids the Docker Hub rate limits."
-	fi
-	fuMIGRATE_BEELZEBUB_ENV "$HOME/tpotce/.env"
-	fuMIGRATE_TOGGLES "$HOME/tpotce/.env"
-	# After the migrations, which look for the settings of the previous release.
-	# A compose file of its own (the one of the archive) may use settings env.example
-	# does not know, those are kept.
+	# The settings new in env.example are added to the restored .env. A compose file of
+	# its own (the one of the archive) may use settings env.example does not know, those
+	# are kept.
 	fuCOMPOSE_FROM_ARCHIVE || true
 	fuMERGE_ENV_KEYS "$HOME/tpotce/.env" "$HOME/tpotce/env.example" "$HOME/tpotce/docker-compose.yml" "${myTMPDIR}/docker-compose.yml"
-	fuMIGRATE_RETENTION "$HOME/tpotce/.env" "${myTMPDIR}/env" \
-	  "$(fuRETENTION_EXPORT "${myTMPDIR}/stage/elastic/ilm_policy_tpot.json" "${myARCHIVE}")"
-	fuMIGRATE_KIBANA_OBJECTS "$HOME/tpotce/.env" "${myTMPDIR}/env"
 	fuDID ok "Your configuration (.env) is back, TPOT_VERSION=$(grep -E "^TPOT_VERSION=" "$HOME/tpotce/.env" | tail -1 | cut -d= -f2-)."
 }
 
@@ -3979,213 +2781,6 @@ function fuRESTORE () {
 function fuENV_VALUE () {
 	grep -E "^$2[[:space:]]*[:=]" "$1" 2>/dev/null | tail -1 \
 	  | sed -E "s/^[^:=]*[:=][[:space:]]*//; s/[[:space:]]*$//; s/^[\"']//; s/[\"']$//"
-}
-
-# 24.04.2 builds Beelzebub from upstream, which splits the LLM setting into a
-# provider and a model name. The old section (BEELZEBUB_LLM_MODEL "ollama" or
-# "gpt4-o" plus BEELZEBUB_OLLAMA_MODEL) is rewritten once, BEELZEBUB_LLM_HOST is
-# kept. Runs again without effect once BEELZEBUB_LLM_PROVIDER is there.
-function fuMIGRATE_BEELZEBUB_ENV () {
-	local myENVFILE="$1"
-	local myOLDMODEL myOLLAMAMODEL myHOST myAPIKEY myPROVIDER myMODEL myNEWFILE myNOTMP
-	if grep -qE "^BEELZEBUB_LLM_PROVIDER[[:space:]]*[:=]" "${myENVFILE}" \
-	   || ! grep -qE "^BEELZEBUB_LLM_MODEL[[:space:]]*[:=]" "${myENVFILE}";
-	  then
-	    return 0
-	fi
-	myOLDMODEL=$(fuENV_VALUE "${myENVFILE}" BEELZEBUB_LLM_MODEL)
-	myOLLAMAMODEL=$(fuENV_VALUE "${myENVFILE}" BEELZEBUB_OLLAMA_MODEL)
-	myHOST=$(fuENV_VALUE "${myENVFILE}" BEELZEBUB_LLM_HOST)
-	myAPIKEY=$(fuENV_VALUE "${myENVFILE}" BEELZEBUB_OPENAISECRETKEY)
-	case "${myOLDMODEL}" in
-	  ollama)
-	    myPROVIDER="ollama"
-	    myMODEL="${myOLLAMAMODEL:-llama3.1:8b}"
-	    ;;
-	  gpt4-o)
-	    myPROVIDER="openai"
-	    myMODEL="gpt-4o"
-	    # The Ollama default never worked with OpenAI, empty means the OpenAI endpoint
-	    [ "${myHOST}" == "http://ollama.local:11434/api/chat" ] && myHOST=""
-	    ;;
-	  *)
-	    fuUI_HINT "BEELZEBUB_LLM_MODEL=${myOLDMODEL} is neither \"ollama\" nor \"gpt4-o\", please set up the Beelzebub section of .env as in env.example."
-	    return 0
-	    ;;
-	esac
-	# The new text goes to a temporary file, not to a name next to .env: files of their own under
-	# such names stay untouched; without one the warning goes into the summary as well
-	if ! myNEWFILE=$(mktemp "${TMPDIR:-/tmp}/tpot-env-beelzebub.XXXXXX");
-	  then
-	    myNOTMP="No temporary file could be made, the Beelzebub settings of .env are not migrated, set them up as in env.example."
-	    fuUI_WARN "${myNOTMP}"
-	    fuDID warn "${myNOTMP}"
-	    return 0
-	fi
-	# The old comments describe the old settings, the new block replaces the old assignment
-	if ! awk -v provider="${myPROVIDER}" -v model="${myMODEL}" -v host="${myHOST}" -v apikey="${myAPIKEY}" '
-	  /^# BEELZEBUB_(LLM_MODEL|LLM_HOST|OLLAMA_MODEL|OPENAISECRETKEY):/ { next }
-	  /^BEELZEBUB_(LLM_HOST|OLLAMA_MODEL|OPENAISECRETKEY)[[:space:]]*[:=]/ { next }
-	  /^BEELZEBUB_LLM_MODEL[[:space:]]*[:=]/ {
-	    print "# BEELZEBUB_LLM_PROVIDER: Set to \"ollama\" or \"openai\"."
-	    print "# BEELZEBUB_LLM_MODEL: Set to the model served by the provider, i.e. \"llama3.1:8b\" (ollama) or \"gpt-4o-mini\" (openai)."
-	    print "# BEELZEBUB_LLM_HOST: Full URL of the chat endpoint, leave empty to use the provider default."
-	    print "# BEELZEBUB_LLM_API_KEY: Only required for \"openai\"."
-	    print "BEELZEBUB_LLM_PROVIDER: \"" provider "\""
-	    print "BEELZEBUB_LLM_MODEL: \"" model "\""
-	    print "BEELZEBUB_LLM_HOST: \"" host "\""
-	    print "BEELZEBUB_LLM_API_KEY: \"" apikey "\""
-	    next
-	  }
-	  { print }
-	' "${myENVFILE}" > "${myNEWFILE}";
-	  then
-	    rm -f "${myNEWFILE}"
-	    fuUI_ERROR "Could not migrate the Beelzebub settings in ${myENVFILE}, please set them up as in env.example."
-	    fuDID warn "The Beelzebub settings of .env could not be migrated, set them up as in env.example."
-	    return 0
-	fi
-	# cat keeps the owner and the mode of .env, it holds credentials
-	cat "${myNEWFILE}" > "${myENVFILE}"
-	rm -f "${myNEWFILE}"
-	fuUI_OK "Beelzebub settings moved to BEELZEBUB_LLM_PROVIDER=${myPROVIDER}, BEELZEBUB_LLM_MODEL=${myMODEL}."
-}
-
-# tpotinit accepts only the values the scripts act on. Synonyms that passed its
-# validation before are rewritten once, i.e. TPOT_PERSISTENCE=true did not keep the
-# logs, only "on" does. Unknown values are reported, tpotinit refuses them.
-function fuMIGRATE_TOGGLES () {
-	local myENVFILE="$1" myKEY myOLD myNEW
-	for myKEY in TPOT_PERSISTENCE TPOT_BLACKHOLE TPOT_ATTACKMAP_TEXT;
-	  do
-	    myOLD=$(fuENV_VALUE "${myENVFILE}" "${myKEY}")
-	    [ -z "${myOLD}" ] && continue
-	    case "${myKEY}:$(echo "${myOLD}" | tr '[:upper:]' '[:lower:]')" in
-	      TPOT_PERSISTENCE:on|TPOT_PERSISTENCE:true|TPOT_PERSISTENCE:enabled|TPOT_PERSISTENCE:yes)
-	        myNEW="on" ;;
-	      TPOT_PERSISTENCE:off|TPOT_PERSISTENCE:false|TPOT_PERSISTENCE:disabled|TPOT_PERSISTENCE:no)
-	        myNEW="off" ;;
-	      *:on|*:true|*:enabled|*:yes)
-	        myNEW="ENABLED" ;;
-	      *:off|*:false|*:disabled|*:no)
-	        myNEW="DISABLED" ;;
-	      *)
-	        fuUI_ERROR "${myKEY}=${myOLD} is not a valid value, T-Pot will not start until it is set as described in env.example."
-	        fuDID warn "${myKEY}=${myOLD} in .env is not a valid value, T-Pot will not start until it is set as described in env.example."
-	        continue ;;
-	    esac
-	    [ "${myOLD}" == "${myNEW}" ] && continue
-	    sed -i -E "s/^(${myKEY}[[:space:]]*[:=][[:space:]]*)[\"']?${myOLD}[\"']?[[:space:]]*$/\1${myNEW}/" "${myENVFILE}"
-	    if [ "$(fuENV_VALUE "${myENVFILE}" "${myKEY}")" != "${myNEW}" ];
-	      then
-	        fuUI_ERROR "Could not change ${myKEY}=${myOLD} to ${myNEW}, please set it in .env."
-	        fuDID warn "${myKEY}=${myOLD} could not be changed to ${myNEW}, please set it in .env."
-	        continue
-	    fi
-	    if [ "${myKEY}" == "TPOT_PERSISTENCE" ] && [ "${myNEW}" == "on" ];
-	      then
-	        fuUI_OK "TPOT_PERSISTENCE ${myOLD} -> on, with ${myOLD} the logs were deleted on every start, only \"on\" keeps them."
-	      else
-	        fuUI_OK "${myKEY} ${myOLD} -> ${myNEW}."
-	    fi
-	done
-}
-
-# The export of fuEXPORT_ELASTIC: in the same run it is still in the stage folder ($1,
-# ${myTMPDIR}/stage/elastic). A restarted run (myPREPARED, fuSELFUPDATE) has a new myTMPDIR -
-# the old one is removed before the exec and the export is skipped as "already saved" - so
-# the file comes from the archive ($2) then, where it is `elastic/`. Prints the path of a
-# usable export, nothing if there is none.
-function fuRETENTION_EXPORT () {
-	local mySTAGE="$1" myARCHIVE="$2"
-	if [ -s "${mySTAGE}" ];
-	  then
-	    echo "${mySTAGE}"
-	    return 0
-	fi
-	[ -n "${myARCHIVE}" ] && [ -f "${myARCHIVE}" ] && [ -n "${myTMPDIR}" ] || return 0
-	tar xf "${myARCHIVE}" -C "${myTMPDIR}" elastic/ilm_policy_tpot.json 2>/dev/null
-	[ -s "${myTMPDIR}/elastic/ilm_policy_tpot.json" ] && echo "${myTMPDIR}/elastic/ilm_policy_tpot.json"
-	return 0
-}
-
-# TPOT_ES_RETENTION is new in 24.04.2, before it the retention lived only in the ILM policy
-# tpot (Kibana). The first update with it takes the delete phase of the exported policy over,
-# so that .env says what the policy does and T-Pot never shortens it: 365 days stay 365 days. After a
-# handover the export is the one the update.sh before wrote into its archive (fuRETENTION_EXPORT).
-# Without an export, with one that cannot be read or with a value that is no whole number of
-# days it is left empty: T-Pot then leaves the policy as it is (and creates a missing one with
-# 30 days), nothing shortens an unknown policy by one click.
-# $1 = .env, $2 = .env of the archive, $3 = exported policy (ilm_policy_tpot.json)
-function fuMIGRATE_RETENTION () {
-	local myENVFILE="$1" myOLDENV="$2" myEXPORT="$3" myVALUE="" myTMP=""
-	# without the .env of the release before it is unknown whether the key was set: nothing is written
-	[ -r "${myOLDENV}" ] && [ -r "${myENVFILE}" ] || return 0
-	grep -qE "^TPOT_ES_RETENTION[[:space:]]*[:=]" "${myOLDENV}" 2>/dev/null && return 0
-	grep -qE "^TPOT_ES_RETENTION[[:space:]]*[:=]" "${myENVFILE}" || return 0
-	if [ -s "${myEXPORT}" ];
-	  then
-	    myVALUE=$(cd "$HOME/tpotce" 2>/dev/null && python3 -m tpotctl.elastic value-of "${myEXPORT}" 2>/dev/null)
-	    [ -z "${myVALUE}" ] && myVALUE=$(python3 -m tpotctl.elastic value-of "${myEXPORT}" 2>/dev/null)
-	fi
-	# rewritten in place (cat >), so that owner, mode and inode of .env stay; no sed -i (BSD sed differs)
-	myTMP=$(mktemp) || myTMP=""
-	if [ -n "${myTMP}" ] \
-	   && sed -E "s/^(TPOT_ES_RETENTION[[:space:]]*[:=][[:space:]]*).*$/\1${myVALUE}/" "${myENVFILE}" > "${myTMP}" \
-	   && { cat "${myTMP}" > "${myENVFILE}"; } 2>/dev/null \
-	   && grep -qE "^TPOT_ES_RETENTION[[:space:]]*[:=][[:space:]]*${myVALUE}[[:space:]]*$" "${myENVFILE}";
-	  then
-	    if [ -n "${myVALUE}" ];
-	      then
-	        fuUI_OK "TPOT_ES_RETENTION=${myVALUE}, the retention of the ILM policy tpot, T-Pot keeps it."
-	      else
-	        fuUI_WARN "TPOT_ES_RETENTION is left empty, T-Pot leaves the ILM policy tpot as it is; tpot elastic retention shows it, --adopt lets T-Pot manage it."
-	        fuUI_HINT "The exported policy could not be read or keeps the events for no whole number of days."
-	        fuDID warn "TPOT_ES_RETENTION is left empty, T-Pot leaves the ILM policy tpot as it is (tpot elastic retention shows it)."
-	    fi
-	  else
-	    fuUI_WARN "TPOT_ES_RETENTION could not be written into ${myENVFILE}, it stays $(fuENV_VALUE "${myENVFILE}" TPOT_ES_RETENTION); tpot elastic retention shows the ILM policy tpot, --adopt lets T-Pot manage it."
-	    fuDID warn "TPOT_ES_RETENTION could not be written into .env (tpot elastic retention shows the ILM policy tpot)."
-	fi
-	[ -z "${myTMP}" ] || rm -f "${myTMP}"
-}
-
-# TPOT_KIBANA_OBJECTS is new in 24.04.2: what T-Pot does with its Kibana objects after the first
-# import. env.example brings update for a new install; an existing install keeps its objects as they
-# are (keep) until you choose otherwise. As for TPOT_ES_RETENTION, the .env of the archive decides,
-# the one of this run's backup or the one master's update.sh handed over: without the key there,
-# fuMERGE_ENV_KEYS has just added it with the default of env.example and its comments, and the value
-# becomes keep. A key the archive had stays as it is, and so does a .env the merge left without it
-# (an empty or missing value is keep for tpotinit as well).
-# $1 = .env, $2 = .env of the archive
-function fuMIGRATE_KIBANA_OBJECTS () {
-	local myENVFILE="$1" myOLDENV="$2" myTMP="" myNOW="" myWHAT=""
-	# without the .env of the release before it is unknown whether the key was set: nothing is written
-	[ -r "${myOLDENV}" ] && [ -r "${myENVFILE}" ] || return 0
-	grep -qE "^TPOT_KIBANA_OBJECTS[[:space:]]*[:=]" "${myOLDENV}" 2>/dev/null && return 0
-	grep -qE "^TPOT_KIBANA_OBJECTS[[:space:]]*[:=]" "${myENVFILE}" || return 0
-	# rewritten in place (cat >), so that owner, mode and inode of .env stay; no sed -i (BSD sed differs)
-	myTMP=$(mktemp) || myTMP=""
-	if [ -n "${myTMP}" ] \
-	   && sed -E "s/^(TPOT_KIBANA_OBJECTS[[:space:]]*[:=][[:space:]]*).*$/\1keep/" "${myENVFILE}" > "${myTMP}" \
-	   && { cat "${myTMP}" > "${myENVFILE}"; } 2>/dev/null \
-	   && ! grep -E "^TPOT_KIBANA_OBJECTS[[:space:]]*[:=]" "${myENVFILE}" | grep -qvE "[:=][[:space:]]*keep[[:space:]]*$";
-	  then
-	    fuUI_OK "TPOT_KIBANA_OBJECTS=keep, T-Pot leaves its Kibana objects as they are."
-	    fuDID info "TPOT_KIBANA_OBJECTS=keep: T-Pot leaves its Kibana objects as they are; choose add, update or overwrite on the Elastic page of the T-Pot Manager (tpot elastic import shows what each would do)."
-	  else
-	    myNOW=$(fuENV_VALUE "${myENVFILE}" TPOT_KIBANA_OBJECTS)
-	    case "${myNOW}" in
-	      update)    myWHAT="on its next start T-Pot updates its unchanged Kibana objects, after an export" ;;
-	      add)       myWHAT="on its next start T-Pot adds its missing Kibana objects" ;;
-	      overwrite) myWHAT="on its next start T-Pot overwrites all of its Kibana objects, after an export" ;;
-	      *)         myWHAT="T-Pot uses it from its next start" ;;
-	    esac
-	    fuUI_WARN "TPOT_KIBANA_OBJECTS could not be set to keep in ${myENVFILE}, it is ${myNOW:-empty}: ${myWHAT}."
-	    fuUI_HINT "'tpot env set TPOT_KIBANA_OBJECTS=keep' leaves the Kibana objects of T-Pot as they are."
-	    fuDID warn "TPOT_KIBANA_OBJECTS could not be set to keep in .env, it is ${myNOW:-empty}: ${myWHAT} (tpot env set TPOT_KIBANA_OBJECTS=keep leaves them as they are)."
-	fi
-	[ -z "${myTMP}" ] || rm -f "${myTMP}"
 }
 
 # Keys of a .env style file in file order, written as KEY=value or KEY: "value".
@@ -4304,20 +2899,14 @@ function fuCOMPOSE_FROM_ARCHIVE () {
 	  && [ -s "${myTMPDIR}/docker-compose.yml" ]
 }
 
-# What kind of compose file is it? An edition of myEDITIONS (its name), CUSTOM (built by
-# compose/customizer.py from v2 on, fuCUSTOM_FILE), V1 (written by the customizer before v2: its edition
-# line is '# T-Pot: CUSTOM EDITION') or OWN: none of these, a compose file of your own.
-function fuCOMPOSE_KIND () {   # $1 = compose file
+# The edition of a compose file: a name of myEDITIONS, CUSTOM for a file of compose/customizer.py from
+# v2 on (fuCUSTOM_FILE), nothing for any other file.
+function fuCOMPOSE_EDITION () {   # $1 = compose file
 	local myNAME="" i=""
 	myNAME=$(fuEDITION_LINE "$1" | cut -d " " -f2-)
 	if [ "${myNAME}" == "CUSTOM" ] && fuCUSTOM_FILE "$1";
 	  then
 	    echo "CUSTOM"
-	    return
-	fi
-	if [ "${myNAME}" == "CUSTOM EDITION" ];
-	  then
-	    echo "V1"
 	    return
 	fi
 	for i in ${myEDITIONS};
@@ -4328,7 +2917,6 @@ function fuCOMPOSE_KIND () {   # $1 = compose file
 	        return
 	    fi
 	  done
-	echo "OWN"
 }
 
 # The Python for compose/customizer.py: the one of the venv of the T-Pot Manager (PyYAML is in it),
@@ -4343,524 +2931,12 @@ function fuCUSTOMIZER_PYTHON () {
 	fi
 }
 
-# The customizer that adopts: after the pull (restore) the one of the checkout, with the catalogue of
-# the release; before it (check) that one too, unless it cannot adopt yet, then the one next to this
-# update.sh.
-function fuADOPT_CUSTOMIZER () {   # $1 = check | restore
-	local myCUSTOMIZER="$HOME/tpotce/compose/customizer.py"
-	if [ "$1" == "check" ] && ! grep -q -- "--adopt" "${myCUSTOMIZER}" 2>/dev/null;
-	  then
-	    myCUSTOMIZER="${myHERE}/compose/customizer.py"
-	fi
-	echo "${myCUSTOMIZER}"
-}
-
-# compose/customizer.py --adopt: the compose file as a selection of the release, with the report of what
-# it does not carry over (stdout of --report, one item per line) in myADOPT_LINES. The type is the one of
-# the .env in effect (after a handover the env of the archive, the .env here may be the reset one), the
-# host ports are judged against the catalogue of the commit that ran: rollback.txt of the archive, before
-# the backup HEAD; without one none. rc of the customizer: 0 adopted (with --dry-run only rendered), 2 not
-# readable or not written, 3 conflicts, any other one as well: not adopted; 2 for a customizer that
-# cannot adopt.
-function fuADOPT_RUN () {   # $1 = compose file, $2 = output, $3 = customizer, $4 = --dry-run (optional)
-	local myTYPE="" myCOMMIT="" myCATALOG="" myREPORT="" myLINE="" myRC=0
-	local myARGS=()
-	myADOPT_LINES=()
-	grep -q -- "--adopt" "$3" 2>/dev/null || return 2
-	# without PyYAML the customizer would build the venv of the T-Pot Manager first (pypi.org)
-	"$(fuCUSTOMIZER_PYTHON)" -c "import yaml" > /dev/null 2>&1 || return 2
-	fuTMPDIR
-	if [ -n "${myPREPARED}" ] && [ -n "${myARCHIVE}" ];
-	  then
-	    myTYPE=$(fuARCHIVE_ENV "${myARCHIVE}" TPOT_TYPE)
-	  else
-	    myTYPE=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_TYPE)
-	fi
-	case "${myTYPE}" in
-	  HIVE|SENSOR) myARGS+=(--tpot-type "${myTYPE}") ;;
-	esac
-	if [ -n "${myARCHIVE}" ];
-	  then
-	    myCOMMIT=$(tar xOf "${myARCHIVE}" rollback.txt 2>/dev/null | tr -d "[:space:]")
-	  else
-	    myCOMMIT=$(git -C "$HOME/tpotce" rev-parse HEAD 2>/dev/null)
-	fi
-	myCATALOG="${myTMPDIR}/old_tpot_services.yml"
-	if [ -n "${myCOMMIT}" ] \
-	   && git -C "$HOME/tpotce" show "${myCOMMIT}:compose/tpot_services.yml" > "${myCATALOG}" 2>/dev/null \
-	   && [ -s "${myCATALOG}" ];
-	  then
-	    myARGS+=(--old-catalog "${myCATALOG}")
-	fi
-	myREPORT="${myTMPDIR}/adopt_report"
-	"$(fuCUSTOMIZER_PYTHON)" "$3" --adopt "$1" -o "$2" --report ${4:+"$4"} ${myARGS[@]+"${myARGS[@]}"} \
-	  < /dev/null > "${myREPORT}" || myRC=$?
-	while IFS= read -r myLINE || [ -n "${myLINE}" ];
-	  do
-	    [ -z "${myLINE}" ] || myADOPT_LINES+=("${myLINE}")
-	  done < "${myREPORT}"
-	return "${myRC}"
-}
-
-# What the adaptation loses (myADOPT_LINES), one item per line: every kept-out item, and every service it
-# drops for another reason than its removal in the release (a service of your own that is no T-Pot
-# service, one a SENSOR has not). A service the release removed is no loss of yours, only named.
-function fuADOPT_LOSSES () {
-	local myLINE=""
-	for myLINE in ${myADOPT_LINES[@]+"${myADOPT_LINES[@]}"};
-	  do
-	    case "${myLINE}" in
-	      "kept-out: "*) echo "${myLINE#kept-out: }" ;;
-	      *" (removed in this release)") ;;
-	      "dropped: "*) echo "the service ${myLINE#dropped: }" ;;
-	    esac
-	  done
-}
-
-# The command that adapts without a question, for the hints: after a handover the next run starts with
-# the update.sh that started this one, which takes the option only after `--` (it stops with its usage on
-# the option alone, after `--` every one hands it on). After a restart of this script into a newer one
-# myPREPARED is set as well: `--` works there too, the option reaches this script either way.
-function fuADAPT_COMMAND () {
-	if [ -n "${myPREPARED}" ];
-	  then
-	    echo "./update.sh -y -- --adapt-compose"
-	  else
-	    echo "./update.sh -y --adapt-compose"
-	fi
-}
-
-# Why compose/customizer.py did not adopt: PyYAML missing (no venv of the T-Pot Manager, none of the
-# distribution), else its exit code.
-function fuADOPT_WHY () {   # $1 = exit code
-	if ! "$(fuCUSTOMIZER_PYTHON)" -c "import yaml" > /dev/null 2>&1;
-	  then
-	    echo "compose/customizer.py needs PyYAML, which is missing here (tpot setup builds the venv of the T-Pot Manager with it, or install the PyYAML package of the distribution)"
-	  else
-	    echo "compose/customizer.py --adopt ended with $1"
-	fi
-}
-
-# The report lines of the adaptation, one hint each: a note of the customizer (info, e.g. the swap of
-# logstash for fluentbit on a SENSOR; never a loss), what the release removed (dropped), what it keeps of
-# yours (port), what the release changes (moved), what is new in it (new), and last what it does not carry
-# over (fuADOPT_LOSSES). $1 = before (the question: says so where nothing is lost) | after (the adaptation)
-function fuADOPT_REPORT () {
-	local myLINE="" myFOUND=""
-	for myLINE in ${myADOPT_LINES[@]+"${myADOPT_LINES[@]}"};
-	  do
-	    case "${myLINE}" in
-	      "info: "*) fuUI_HINT "  ${myLINE#info: }" ;;
-	      "dropped: "*" (removed in this release)") fuUI_HINT "  dropped: ${myLINE#dropped: }" ;;
-	      "port: "*) fuUI_HINT "  your host port, kept: ${myLINE#port: }" ;;
-	      "moved: "*) fuUI_HINT "  changed by the release: ${myLINE#moved: }" ;;
-	      "new: "*) fuUI_HINT "  new in this release: ${myLINE#new: }" ;;
-	    esac
-	  done
-	while IFS= read -r myLINE;
-	  do
-	    [ -n "${myLINE}" ] || continue
-	    fuUI_HINT "  not carried over: ${myLINE}"
-	    myFOUND="1"
-	  done < <(fuADOPT_LOSSES)
-	if [ -z "${myFOUND}" ] && [ "$1" == "before" ];
-	  then
-	    fuUI_HINT "  nothing, every setting of your file is carried over."
-	fi
-}
-
-# The TPOT_TYPE in effect: after a handover the one of the env of the archive, else the one of the .env.
-function fuADOPT_TYPE () {
-	if [ -n "${myPREPARED}" ] && [ -n "${myARCHIVE}" ];
-	  then
-	    fuARCHIVE_ENV "${myARCHIVE}" TPOT_TYPE
-	  else
-	    fuENV_VALUE "$HOME/tpotce/.env" TPOT_TYPE
-	fi
-}
-
-# The ways to adapt a compose file of your own yourself, for the cancel: an edition, the customizer, or
-# your file edited along the diff and the points the adaptation leaves out.
-function fuADOPT_WAYS () {
-	local myLINE="" myBASE="standard"
-	[ "$(fuADOPT_TYPE)" != "SENSOR" ] || myBASE="sensor"
-	fuUI_HINT "Adapt it yourself, then run the update again:"
-	fuUI_HINT "  an edition of the release: tpot edition set <edition>, or cp compose/<edition>.yml docker-compose.yml"
-	fuUI_HINT "  your selection of services: compose/customizer.py"
-	fuUI_HINT "  your own file, edited: diff -u docker-compose.yml compose/${myBASE}.yml"
-	while IFS= read -r myLINE;
-	  do
-	    [ -z "${myLINE}" ] || fuUI_HINT "    and keep: ${myLINE}"
-	  done < <(fuADOPT_LOSSES)
-	fuUI_HINT "Or answer at a terminal, or run $(fuADAPT_COMMAND) (also without one)."
-	fuDID next "Adapt your docker-compose.yml yourself (tpot edition set <edition>, compose/customizer.py, or by hand along diff -u docker-compose.yml compose/${myBASE}.yml), then update again; or run $(fuADAPT_COMMAND)."
-}
-
-# Not adapted: the update stops. Before the stop (check) nothing was changed; after the pull (restore)
-# the checkout and the configuration go back (fuROLLBACK_CHECKOUT) and T-Pot starts again where
-# tpot.service is enabled; where the archive names no earlier commit your file is put back as it was
-# and T-Pot stays stopped. Exit 1.
-function fuADOPT_CANCEL () {   # $1 = check | restore
-	local myRC=0
-	trap - INT
-	[ -z "${mySENSOR_LOGSTASH}" ] || fuDID warn "$(fuSENSOR_E9 docker-compose.yml)"
-	echo
-	if [ "$1" == "check" ];
-	  then
-	    # an updater without a handover has stopped T-Pot and pulled already (fuOLD_UPDATER_CONFIG put your
-	    # configuration back from its backup), or T-Pot does not run for another reason: it starts again
-	    if [ -n "${myOLD_UPDATER_RAN}" ];
-	      then
-	        mySTOPPED="1"
-	        fuUI_HINT "The update.sh that started this run has pulled the new release already, your configuration and your docker-compose.yml are back from its backup ${myOLD_UPDATER_RAN}."
-	        fuDID fail "Not updated: your docker-compose.yml is a compose file of your own and was not adapted. The update.sh that started this run has pulled the new release already, your configuration and your docker-compose.yml are back from its backup ${myOLD_UPDATER_RAN}; T-Pot runs again with your file where tpot.service is enabled. The update finishes once you adapt the file: $(fuADAPT_COMMAND), or adapt it yourself."
-	        fuADOPT_WAYS
-	        fuRESTART_AFTER_REFUSAL
-	        echo
-	        exit 1
-	    fi
-	    if [ "$(systemctl is-active tpot 2>/dev/null)" != "active" ];
-	      then
-	        mySTOPPED="1"
-	        fuUI_HINT "Not updated. T-Pot does not run at the moment (an earlier update.sh may have stopped it), nothing of this run was changed."
-	        fuDID fail "Not updated: your docker-compose.yml is a compose file of your own and was not adapted. T-Pot does not run, nothing of this run was changed."
-	        fuADOPT_WAYS
-	        fuRESTART_AFTER_REFUSAL
-	        echo
-	        exit 1
-	    fi
-	    fuUI_HINT "Not updated, nothing was changed."
-	    fuADOPT_WAYS
-	    echo
-	    fuDID fail "Not updated: your docker-compose.yml is a compose file of your own and was not adapted, nothing was changed."
-	    exit 1
-	fi
-	fuUI_HINT "Nothing was pulled and no image was removed."
-	if fuCAN_ROLLBACK;
-	  then
-	    # a Ctrl+C now would leave the checkout half way back: the rollback finishes
-	    trap '' INT
-	    fuROLLBACK_CHECKOUT || myRC=$?
-	    trap - INT
-	    if [ "${myRC}" -eq 0 ];
-	      then
-	        fuDID fail "Not updated: your docker-compose.yml is a compose file of your own and was not adapted, the checkout and the configuration are back."
-	        fuRESTART_AFTER_REFUSAL
-	      else
-	        fuDID fail "Not updated: your docker-compose.yml was not adapted, and the checkout could not be put back: T-Pot stays stopped. restore.sh -f ${myARCHIVE} -c puts it back."
-	    fi
-	  else
-	    fuUI_WARN "The archive holds no earlier commit to go back to, the checkout stays on this release."
-	    if fuCOMPOSE_FROM_ARCHIVE && cp "${myTMPDIR}/docker-compose.yml" "$HOME/tpotce/docker-compose.yml";
-	      then
-	        fuDID fail "Not updated: your docker-compose.yml was not adapted. It is back as it was, on the checkout of this release: T-Pot stays stopped."
-	      else
-	        fuDID fail "Not updated: your docker-compose.yml was not adapted and could not be put back (tar xf ${myARCHIVE} -C $HOME/tpotce docker-compose.yml): T-Pot stays stopped."
-	    fi
-	fi
-	fuADOPT_WAYS
-	if [ -n "${myPREPARED}" ];
-	  then
-	    fuUI_HINT "Each run of the update.sh that started this run writes a backup to ${myBACKUPDIR} before it gets here, a cron job as well: adapt the file, answer at a terminal or run $(fuADAPT_COMMAND)."
-	    fuDID info "Each run of the update.sh that started this run writes a backup to ${myBACKUPDIR} before it gets here, a cron job as well: adapt the file, answer at a terminal or run $(fuADAPT_COMMAND)."
-	fi
-	fuUI_HINT "Exiting."
-	echo
-	exit 1
-}
-
-# One question with the default cancel, a Ctrl+C there is a no (the trap it found comes back). rc 0 for
-# the first answer.
-function fuADOPT_ASK () {   # $1 = question, $2 = the answer that goes on, $3 = the one that cancels
-	local myPICK="" myTRAP=""
-	myTRAP=$(trap -p INT)
-	myADOPT_INT=""
-	trap 'myADOPT_INT="1"' INT
-	myPICK=$(fuUI_CHOOSE --selected cancel "$1" "$2:adapt" "$3:cancel") || myPICK=""
-	eval "${myTRAP:-trap - INT}"
-	[ "${myPICK}" == "adapt" ] && [ -z "${myADOPT_INT}" ]
-}
-
-# Adapt the compose file of your own? --adapt-compose says yes, at a terminal the choice (default:
-# cancel), a Ctrl+C there is a no; without a terminal no. -y never chooses. rc 0 for adapt.
-function fuADOPT_CHOICE () {
-	if [ -n "${myADAPT_COMPOSE}" ];
-	  then
-	    fuUI_HINT "--adapt-compose: back up your compose file and adapt it to this release; the kept-out list above is not carried over."
-	    return 0
-	fi
-	if [ ! -t 0 ];
-	  then
-	    fuUI_HINT "Not adapted: no terminal. $(fuADAPT_COMMAND) adapts it, -y does not."
-	    return 1
-	fi
-	fuADOPT_ASK "What should the update do with your compose file?" "Back up and adapt automatically" \
-	  "Cancel and adapt it myself" || return 1
-	myADAPT_COMPOSE="1"
-	fuUI_HINT "Adapting: the backup of the update keeps your file."
-}
-
-# The list shown before the choice (fuADOPT_LOSSES), in myTMPDIR: what the yes covered. Kept as it is once
-# it is there; a restarted update.sh takes the one of the first pass (TPOT_UPDATE_ADOPT_SHOWN, fuSELFUPDATE).
-function fuADOPT_SHOWN_SAVE () {
-	[ ! -f "${myTMPDIR}/adopt_shown" ] || return 0
-	if [ -n "${myPREPARED}" ] && [ -n "${TPOT_UPDATE_ADOPT_SHOWN+set}" ];
-	  then
-	    printf '%s\n' "${TPOT_UPDATE_ADOPT_SHOWN}" > "${myTMPDIR}/adopt_shown"
-	  else
-	    fuADOPT_LOSSES > "${myTMPDIR}/adopt_shown"
-	fi
-}
-
-# Does the adaptation of the release lose more than the list shown before the choice (the dry run before
-# the pull knows only the catalogue that ran)? The new items in myADOPT_NEW. At a terminal they are shown
-# and asked about again (default cancel); without one --adapt-compose goes on, the summary names them
-# (the backup keeps your file). rc 1 for cancel.
-function fuADOPT_GREW () {
-	local myLINE=""
-	myADOPT_NEW=()
-	[ -f "${myTMPDIR}/adopt_shown" ] || return 0
-	while IFS= read -r myLINE;
-	  do
-	    [ -n "${myLINE}" ] || continue
-	    grep -qxF -e "${myLINE}" "${myTMPDIR}/adopt_shown" || myADOPT_NEW+=("${myLINE}")
-	  done < <(fuADOPT_LOSSES)
-	[ "${#myADOPT_NEW[@]}" -gt 0 ] || return 0
-	fuUI_WARN "The adaptation to this release leaves out more than the list shown before the choice:"
-	for myLINE in "${myADOPT_NEW[@]}";
-	  do
-	    fuUI_HINT "  not carried over: ${myLINE}"
-	  done
-	if [ ! -t 0 ];
-	  then
-	    fuUI_HINT "No terminal: --adapt-compose goes on, the backup keeps your file."
-	    return 0
-	fi
-	fuADOPT_ASK "Adapt your compose file all the same?" "Adapt it, the backup keeps my file" \
-	  "Cancel and put the release before back"
-}
-
-# The adopted file in place of ~/tpotce/docker-compose.yml, with what it did: the report, the diff against
-# your file in the archive, each item it did not carry over in the summary (the ones not in the list shown
-# before the choice say so). rc 1 when it could not be copied.
-function fuADOPT_WRITE () {   # $1 = v1 | own | sensor
-	local myLINE="" myITEM="" myNOTE="" myWHAT="Your docker-compose.yml is adapted to this release"
-	[ "$1" != "v1" ] || myWHAT="Your docker-compose.yml of the customizer before v2 is rebuilt for this release"
-	[ "$1" != "sensor" ] || myWHAT="Your docker-compose.yml now sends with Fluent Bit instead of Logstash"
-	if ! cp "${myTMPDIR}/adopted.yml" "$HOME/tpotce/docker-compose.yml";
-	  then
-	    fuUI_ERROR "The adapted docker-compose.yml could not be put in place."
-	    return 1
-	fi
-	fuUI_WARN "${myWHAT} (compose/customizer.py --adopt), the backup keeps your file. What changed:"
-	fuADOPT_REPORT after
-	fuUI_HINT "Compare it with: tar xOf ${myARCHIVE} docker-compose.yml | diff - $HOME/tpotce/docker-compose.yml"
-	fuDID ok "${myWHAT} (compose/customizer.py --adopt), the backup ${myARCHIVE} keeps your file."
-	# in the summary as well: it names the archive by its final name (fuARCHIVE_RENAMED)
-	fuDID info "Compare it with: tar xOf ${myARCHIVE} docker-compose.yml | diff - $HOME/tpotce/docker-compose.yml"
-	for myLINE in ${myADOPT_LINES[@]+"${myADOPT_LINES[@]}"};
-	  do
-	    [ "${myLINE#info: }" == "${myLINE}" ] || fuDID info "${myLINE#info: }"
-	  done
-	while IFS= read -r myLINE;
-	  do
-	    [ -n "${myLINE}" ] || continue
-	    myNOTE=""
-	    for myITEM in ${myADOPT_NEW[@]+"${myADOPT_NEW[@]}"};
-	      do
-	        [ "${myITEM}" != "${myLINE}" ] || myNOTE=" (not in the list shown before)"
-	      done
-	    fuDID warn "Not carried over from your docker-compose.yml${myNOTE}: ${myLINE}"
-	  done < <(fuADOPT_LOSSES)
-}
-
-# A compose file that is no edition and not built by compose/customizer.py from v2 on (fuCOMPOSE_KIND):
-# - V1, a file of the customizer before v2, is rebuilt for the release (compose/customizer.py --adopt)
-#   without a question; one it cannot adopt (exit 2, 3 or another) counts as one of your own;
-# - OWN, a compose file of your own, gets none of the changes of a release: it is adapted only after a
-#   yes (fuADOPT_CHOICE), with the list of what the adaptation does not carry over before the choice;
-#   a longer list after the pull asks again (fuADOPT_GREW). A no or a failed adaptation stops the update
-#   (fuADOPT_CANCEL).
-# check: fuCHECK_EDITION before the stop, the backup and the pull, on ~/tpotce/docker-compose.yml: it only
-# decides. restore: fuRESTORE_EDITION after the pull, on the file of the archive: it writes
-# ~/tpotce/docker-compose.yml; the question comes here when it was not asked before the pull (a handover).
-function fuADOPT_COMPOSE () {   # $1 = the compose file before the update, $2 = check | restore
-	local myKIND="" myCUSTOMIZER="" myRC=0
-	fuTMPDIR
-	myADOPT_NEW=()
-	myKIND=$(fuCOMPOSE_KIND "$1")
-	myCUSTOMIZER=$(fuADOPT_CUSTOMIZER "$2")
-	if [ "${myKIND}" == "V1" ];
-	  then
-	    if [ "$2" == "check" ];
-	      then
-	        fuADOPT_RUN "$1" "${myTMPDIR}/adopted.yml" "${myCUSTOMIZER}" --dry-run || myRC=$?
-	        if [ "${myRC}" -eq 0 ];
-	          then
-	            fuUI_OK "docker-compose.yml was written by the customizer before v2 (# T-Pot: CUSTOM EDITION), the update rebuilds it for this release."
-	            return 0
-	        fi
-	      else
-	        fuUI_HINT "Now rebuilding your docker-compose.yml of the customizer before v2 for this release."
-	        fuADOPT_RUN "$1" "${myTMPDIR}/adopted.yml" "${myCUSTOMIZER}" || myRC=$?
-	        if [ "${myRC}" -eq 0 ] && fuADOPT_WRITE v1;
-	          then
-	            return 0
-	        fi
-	    fi
-	    fuUI_WARN "Your docker-compose.yml of the customizer before v2 is not rebuilt ($(fuADOPT_WHY "${myRC}")), it counts as a compose file of your own."
-	fi
-	# a compose file of your own: the question, unless it was answered before the pull
-	if [ "$2" == "check" ] || [ -z "${myADOPT_DECIDED}" ];
-	  then
-	    myRC=0
-	    fuADOPT_RUN "$1" "${myTMPDIR}/adopted.yml" "${myCUSTOMIZER}" --dry-run || myRC=$?
-	    fuUI_WARN "Your docker-compose.yml is a compose file of your own: the changes of this release do not reach it (mem_limit, volumes, new and removed services), T-Pot may not run properly with it."
-	    if fuSENSOR_RUNS_LOGSTASH "$1" "$(fuADOPT_TYPE)";
-	      then
-	        fuUI_WARN "${mySENSOR_REASON}"
-	        mySENSOR_LOGSTASH="1"
-	    fi
-	    if [ "${myRC}" -ne 0 ];
-	      then
-	        fuUI_HINT "It cannot be adapted automatically: $(fuADOPT_WHY "${myRC}"), see above."
-	        fuADOPT_CANCEL "$2"
-	    fi
-	    fuUI_HINT "Back up and adapt automatically: your file goes into the backup of the update, compose/customizer.py builds it anew from your services for this release. This may lose changes of yours, the list below is not carried over."
-	    fuADOPT_REPORT before
-	    fuADOPT_SHOWN_SAVE
-	    fuADOPT_CHOICE || fuADOPT_CANCEL "$2"
-	    myADOPT_DECIDED="1"
-	    [ "$2" != "check" ] || return 0
-	fi
-	myRC=0
-	fuUI_HINT "Now adapting your docker-compose.yml to this release."
-	fuADOPT_RUN "$1" "${myTMPDIR}/adopted.yml" "${myCUSTOMIZER}" || myRC=$?
-	if [ "${myRC}" -ne 0 ];
-	  then
-	    fuUI_ERROR "Your docker-compose.yml could not be adapted ($(fuADOPT_WHY "${myRC}")), see above."
-	    fuADOPT_CANCEL restore
-	fi
-	fuADOPT_GREW || fuADOPT_CANCEL restore
-	fuADOPT_WRITE own || fuADOPT_CANCEL restore
-	return 0
-}
-
-# E9: a SENSOR sends with Fluent Bit from this release on, the HIVE refuses the events of Logstash. The one
-# test (tpotinit's fuCOMPOSE_HAS, tpotctl.settings.logstash_on_sensor): TPOT_TYPE SENSOR and a service
-# logstash in the compose file. rc 0 for such a SENSOR.
-myCUSTOM_KEPT_TEXT="Your custom docker-compose.yml is put back as it was, the changes of this release are not in it: run compose/customizer.py again."
-mySENSOR_REASON="This SENSOR runs Logstash: from this release on a SENSOR sends with Fluent Bit and the HIVE refuses the events of Logstash. The adaptation puts fluentbit in its place."
-function fuSENSOR_RUNS_LOGSTASH () {   # $1 = compose file, $2 = TPOT_TYPE
-	[ "$2" == "SENSOR" ] && grep -qE "^  logstash:" "$1" 2>/dev/null
-}
-
-# A word for a command line shown to the user: in single quotes, a leading ~/ stays outside for the shell
-function fuSHELL_WORD () {   # $1 = word
-	local myWORD="$1" myHEAD=""
-	if [ "${myWORD:0:2}" == "~/" ];
-	  then
-	    myHEAD="~/"
-	    myWORD="${myWORD:2}"
-	fi
-	printf "%s'%s'" "${myHEAD}" "${myWORD//\'/\'\\\'\'}"
-}
-
-# The warning of E9 for a compose file ($1 as the .env names it); another file than docker-compose.yml gets
-# the command that writes the adapted file next to it with the Python of fuCUSTOMIZER_PYTHON (the file stays
-# the only copy of the user until they put the new one in place).
-function fuSENSOR_E9 () {   # $1 = compose file
-	local myPYTHON=""
-	if [ "$1" == "docker-compose.yml" ];
-	  then
-	    echo "This SENSOR still runs Logstash: the HIVE refuses its events until docker-compose.yml uses fluentbit (tpot customize or update.sh --adapt-compose)."
-	  else
-	    myPYTHON=$(fuCUSTOMIZER_PYTHON)
-	    [ "${myPYTHON}" == "python3" ] || myPYTHON=$(fuSHELL_WORD "${myPYTHON}")
-	    echo "This SENSOR still runs Logstash: the HIVE refuses its events until $1 uses fluentbit (cd ~/tpotce && ${myPYTHON} compose/customizer.py --adopt $(fuSHELL_WORD "$1") --tpot-type SENSOR -o $(fuSHELL_WORD "$1.fluentbit") writes the adapted file next to it; check it, then put it in place of $1)."
-	fi
-}
-
-# After fuRESTORE_EDITION, before the pull (the image of fluentbit comes in the same run): a SENSOR whose
-# compose file still runs Logstash (an edition copy of another type, a customizer file edited by hand, a
-# file of an older release) is offered the adaptation of compose/customizer.py --adopt, which puts
-# fluentbit in place of logstash. --adapt-compose adapts, at a terminal the question (default: keep), no
-# terminal keeps; -y never chooses. A kept file or a failed adaptation only warns, the update goes on: the
-# honeypots keep running. A TPOT_DOCKER_COMPOSE of another file is never written, only warned about. Not
-# with --backup-only, on an older checkout or a release without fluentbit in its catalogue.
-function fuSENSOR_SHIPPER () {
-	local myCONFIG="" myFILE="$HOME/tpotce/docker-compose.yml" myRC=0 myADAPT="" myITEM=""
-	local myKEEP=()
-	[ -z "${myOLDER_CHECKOUT}" ] && [ -z "${myBACKUP_ONLY}" ] || return 0
-	grep -qE "^  fluentbit:" "$HOME/tpotce/compose/tpot_services.yml" 2>/dev/null || return 0
-	[ "$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_TYPE)" == "SENSOR" ] || return 0
-	myCONFIG=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_DOCKER_COMPOSE)
-	if [ -n "${myCONFIG}" ] && [ "$(basename "${myCONFIG}")" != "docker-compose.yml" ];
-	  then
-	    case "${myCONFIG}" in
-	      /*) myFILE="${myCONFIG}" ;;
-	      "~/"*) myFILE="$HOME/${myCONFIG#\~/}" ;;
-	      *) myFILE="$HOME/tpotce/${myCONFIG#./}" ;;
-	    esac
-	    if fuSENSOR_RUNS_LOGSTASH "${myFILE}" SENSOR;
-	      then
-	        fuUI_WARN "$(fuSENSOR_E9 "${myCONFIG}")"
-	        fuDID warn "$(fuSENSOR_E9 "${myCONFIG}")"
-	    fi
-	    return 0
-	fi
-	fuSENSOR_RUNS_LOGSTASH "${myFILE}" SENSOR || return 0
-	echo
-	fuUI_INFO "Checking the log shipper of this SENSOR ..."
-	fuUI_WARN "${mySENSOR_REASON}"
-	fuTMPDIR
-	myADOPT_NEW=()
-	fuADOPT_RUN "${myFILE}" "${myTMPDIR}/adopted.yml" "$(fuADOPT_CUSTOMIZER restore)" || myRC=$?
-	if [ "${myRC}" -ne 0 ];
-	  then
-	    fuUI_HINT "It cannot be adapted automatically: $(fuADOPT_WHY "${myRC}"), see above."
-	  else
-	    fuUI_HINT "Back up and adapt it for Fluent Bit: your file goes into the backup of the update, compose/customizer.py builds it anew from your services with fluentbit in place of logstash. This may lose changes of yours, the list below is not carried over."
-	    fuADOPT_REPORT before
-	    if [ -n "${myADAPT_COMPOSE}" ];
-	      then
-	        fuUI_HINT "--adapt-compose: back up your compose file and adapt it for Fluent Bit; the kept-out list above is not carried over."
-	        myADAPT="1"
-	    elif [ ! -t 0 ];
-	      then
-	        fuUI_HINT "Not adapted: no terminal. $(fuADAPT_COMMAND) adapts it, -y does not."
-	    elif fuADOPT_ASK "What should the update do with the compose file of this SENSOR?" \
-	           "Back up and adapt it for Fluent Bit" "Keep it, adapt it myself";
-	      then
-	        myADAPT="1"
-	    fi
-	    if [ -n "${myADAPT}" ] && fuADOPT_WRITE sensor;
-	      then
-	        # the adopted file is a customizer file of this release: stamped as such, and the warning of
-	        # fuRESTORE_CUSTOM that the release is not in it no longer holds
-	        if [ -n "${myCOMPOSE_KEPT}" ];
-	          then
-	            myCOMPOSE_KEPT=""
-	            myKEEP=()
-	            for myITEM in ${myDONE[@]+"${myDONE[@]}"};
-	              do
-	                [ "${myITEM}" == "warn:${myCUSTOM_KEPT_TEXT}" ] || myKEEP+=("${myITEM}")
-	              done
-	            myDONE=(${myKEEP[@]+"${myKEEP[@]}"})
-	        fi
-	        return 0
-	    fi
-	fi
-	fuUI_WARN "$(fuSENSOR_E9 docker-compose.yml)"
-	fuDID warn "$(fuSENSOR_E9 docker-compose.yml)"
-	return 0
-}
-
 # myEDITION is UNKNOWN in fuRESTORE_EDITION: the compose file of the archive decides. After a handover
 # without an edition (TPOT_UPDATE_EDITION empty) the env of the archive tells first: a TPOT_DOCKER_COMPOSE
 # of another file leaves the one here as it is, an archive without a docker-compose.yml gets the edition
-# of its TPOT_TYPE. rc 0 when it is done (adapted, rebuilt, left, or not readable), rc 1 when it found
-# the edition (myEDITION) and fuRESTORE_EDITION goes on with it.
+# of its TPOT_TYPE. rc 0 when it is done (left, or not readable), rc 1 when fuRESTORE_EDITION goes on:
+# with the edition it found (myEDITION), or with UNKNOWN for a file that is no edition and no file of the
+# customizer, which fuRESTORE_EDITION puts back as it is.
 function fuRESTORE_UNKNOWN () {
 	local myCOMPOSE="" myTYPE="" myKIND="" myCOMMIT="" myTEMPLATE=""
 	fuTMPDIR
@@ -4891,11 +2967,11 @@ function fuRESTORE_UNKNOWN () {
 	    myEDITION_MISSING="1"
 	    return 0
 	fi
-	myKIND=$(fuCOMPOSE_KIND "${myTMPDIR}/docker-compose.yml")
+	myKIND=$(fuCOMPOSE_EDITION "${myTMPDIR}/docker-compose.yml")
 	case "${myKIND}" in
-	  V1|OWN)
-	    fuADOPT_COMPOSE "${myTMPDIR}/docker-compose.yml" restore
-	    return 0 ;;
+	  "")
+	    myEDITION="UNKNOWN"
+	    return 1 ;;
 	  CUSTOM)
 	    myEDITION="CUSTOM"
 	    fuCUSTOM_CHECKSUM "${myTMPDIR}/docker-compose.yml" || myCOMPOSE_CUSTOMIZED="1"
@@ -4916,45 +2992,6 @@ function fuRESTORE_UNKNOWN () {
 	esac
 	fuUI_OK "Edition ${myEDITION}${myCOMPOSE_CUSTOMIZED:+ (customized)}, from the docker-compose.yml of the backup."
 	return 1
-}
-
-# A compose file of your own, for --check-data-loss: the update adapts it only after a yes
-# (--adapt-compose without a terminal), and the adaptation may lose what fuADOPT_LOSSES names (a dry
-# --adopt, as the run will show it before the choice). A file of the customizer before v2 is rebuilt
-# without a question, it is no finding.
-function fuCOMPOSE_LOSS () {
-	local myCOMPOSE="" myKIND="" myLINE="" myITEMS="" myRC=0
-	local myFILE="$HOME/tpotce/docker-compose.yml"
-	myCOMPOSE=$(grep -E "^TPOT_DOCKER_COMPOSE=" "$HOME/tpotce/.env" 2>/dev/null | tail -1 | cut -d "=" -f2-)
-	[ "$(basename "${myCOMPOSE:-./docker-compose.yml}")" == "docker-compose.yml" ] && [ -f "${myFILE}" ] || return 0
-	myKIND=$(fuCOMPOSE_KIND "${myFILE}")
-	fuTMPDIR
-	if [ "${myKIND}" == "V1" ];
-	  then
-	    if fuADOPT_RUN "${myFILE}" "${myTMPDIR}/adopted.yml" "$(fuADOPT_CUSTOMIZER check)" --dry-run;
-	      then
-	        fuUI_OK "docker-compose.yml was written by the customizer before v2, the update rebuilds it for this release."
-	        return 0
-	    fi
-	    myKIND="OWN"
-	fi
-	[ "${myKIND}" == "OWN" ] || return 0
-	fuADOPT_RUN "${myFILE}" "${myTMPDIR}/adopted.yml" "$(fuADOPT_CUSTOMIZER check)" --dry-run || myRC=$?
-	if [ "${myRC}" -ne 0 ];
-	  then
-	    fuLOSS_ADD compose "Your docker-compose.yml is a compose file of your own and cannot be adapted to the release automatically ($(fuADOPT_WHY "${myRC}")): the update stops before it changes anything."
-	    return 0
-	fi
-	while IFS= read -r myLINE;
-	  do
-	    [ -z "${myLINE}" ] || myITEMS="${myITEMS:+${myITEMS}; }${myLINE}"
-	  done < <(fuADOPT_LOSSES)
-	if [ -n "${myITEMS}" ];
-	  then
-	    fuLOSS_ADD compose "Your docker-compose.yml is a compose file of your own: the update adapts it to the release only after a yes (--adapt-compose), the backup keeps your file. Not carried over: ${myITEMS}."
-	  else
-	    fuLOSS_ADD compose "Your docker-compose.yml is a compose file of your own: the update adapts it to the release only after a yes (--adapt-compose), the backup keeps your file. Every setting of it is carried over."
-	fi
 }
 
 # Put the edition back that fuCHECK_EDITION found, using this release's template so
@@ -5036,8 +3073,8 @@ function fuRESTORE_EDITION () {
 	        return
 	    fi
 	    fuUI_OK "Your own docker-compose.yml is restored from the backup."
-	    fuUI_WARN "Your docker-compose.yml does not match any edition in compose/, so the changes of this release were not applied to it."
-	    fuDID warn "Your docker-compose.yml matches no edition, the changes of this release are not in it."
+	    fuUI_WARN "docker-compose.yml is not a T-Pot or customizer file; it was kept as it is."
+	    fuDID warn "docker-compose.yml is not a T-Pot or customizer file; it was kept as it is."
 	fi
 	echo
 }
@@ -5160,7 +3197,7 @@ function fuRESTORE_CUSTOM () {
 	fuUI_OK "Your docker-compose.yml is restored from the backup."
 	fuUI_WARN "The changes of this release were not applied to it. Run the customizer again to build it anew:"
 	fuUI_HINT "  cd $HOME/tpotce/compose && python3 customizer.py"
-	fuDID warn "${myCUSTOM_KEPT_TEXT}"
+	fuDID warn "Your custom docker-compose.yml is put back as it was, the changes of this release are not in it: run compose/customizer.py again."
 }
 
 function fuSTAMP_RUNTIME_ENV () {
@@ -5203,7 +3240,7 @@ function fuSTAMP_RUNTIME_COMPOSE () {
 	    fuDID warn "The compose file was not rebuilt; its previous source fingerprint is kept."
 	    return 0
 	fi
-	local myFILE="$HOME/tpotce/docker-compose.yml" myCONFIG="" myKIND=""
+	local myFILE="$HOME/tpotce/docker-compose.yml" myCONFIG=""
 	myCONFIG=$(fuENV_VALUE "$HOME/tpotce/.env" TPOT_DOCKER_COMPOSE)
 	if [ -n "${myCONFIG}" ] && [ "$(basename "${myCONFIG}")" != "docker-compose.yml" ];
 	  then
@@ -5211,17 +3248,8 @@ function fuSTAMP_RUNTIME_COMPOSE () {
 	    return 0
 	fi
 	[ -f "${myFILE}" ] || return 0
-	myKIND=$(fuCOMPOSE_KIND "${myFILE}")
-	case "${myKIND}" in
-	  OWN)
-	    fuUI_WARN "docker-compose.yml is self-managed; release compatibility is not checked."
-	    fuDID warn "docker-compose.yml is self-managed; release compatibility is not checked."
-	    return 0 ;;
-	  V1)
-	    fuUI_WARN "Your docker-compose.yml needs to be rebuilt by the current customizer before its sources can be stamped."
-	    fuDID warn "The old customizer file has no current source fingerprint; regenerate it with the customizer."
-	    return 0 ;;
-	esac
+	# a file that is no edition and no file of the customizer is kept as it is (fuRESTORE_EDITION says so)
+	[ -n "$(fuCOMPOSE_EDITION "${myFILE}")" ] || return 0
 	if ! python3 "$HOME/tpotce/tpotctl/generated.py" stamp-compose --file "${myFILE}" --root "$HOME/tpotce";
 	  then
 	    fuUI_ERROR "docker-compose.yml could not be stamped for this release."
@@ -5270,67 +3298,6 @@ function fuREMOVE_DROPPED_SERVICES () {
 	    fuUI_WARN "Your previous file is in the backup: tar xOf ${myARCHIVE} docker-compose.yml"
 	done
 	[ -n "${myFOUND}" ] && echo
-}
-
-# The sshd drop-in of an earlier T-Pot takes COLORTERM only, the playbook of this release (which
-# update.sh does not run) adds the LC_TERMINAL of iTerm2. Only the very file an earlier T-Pot wrote
-# is changed: sshd -t checks it (with its privilege separation directory, as the playbook), a failed
-# check puts the old line back. Any other file there is yours and stays as it is.
-# AlmaLinux, Fedora, RHEL and Rocky keep the folder at 0700 root: there only sudo sees the file.
-function fuSSHD_DROPIN () {
-	local myDROPIN="${myTPOT_SSHD_DROPIN:-/etc/ssh/sshd_config.d/tpot.conf}"
-	local myRUN="${myTPOT_SSHD_RUN:-/run/sshd}"
-	local myOLD="AcceptEnv COLORTERM"
-	local myNEW="AcceptEnv COLORTERM LC_TERMINAL LC_TERMINAL_VERSION"
-	local mySSHD="" myOUT="" myUNIT="" myTEXT="" myDIR="${myDROPIN%/*}"
-	local myAS=""
-	[ -d "${myDIR}" ] || return 0
-	if [ ! -x "${myDIR}" ];
-	  then
-	    myAS="sudo"
-	    if ! sudo test -d "${myDIR}" 2>/dev/null;
-	      then
-	        fuUI_WARN "Could not look into ${myDIR}, not even with sudo."
-	        fuDID warn "SSH may still not take LC_TERMINAL along: ${myDIR} could not be read, not even with sudo (see README, True colours over SSH)."
-	        echo
-	        return 0
-	    fi
-	fi
-	{ ${myAS} test -f "${myDROPIN}" && ! ${myAS} test -L "${myDROPIN}"; } || return 0
-	# the whole file with its line end: exactly what the playbook of an earlier T-Pot wrote
-	myTEXT="$(${myAS} cat "${myDROPIN}" 2>/dev/null; echo x)"
-	[ "${myTEXT}" == "${myOLD}"$'\n'"x" ] || return 0
-	mySSHD=$(PATH="${PATH}:/usr/sbin:/sbin" command -v sshd) || return 0
-	fuUI_INFO "Letting SSH bring LC_TERMINAL along (iTerm2) in ${myDROPIN} ..."
-	if ! printf '%s\n' "${myNEW}" | sudo tee "${myDROPIN}" > /dev/null;
-	  then
-	    fuUI_WARN "Could not write ${myDROPIN}, it stays as it was."
-	    fuDID warn "SSH does not take LC_TERMINAL along, ${myDROPIN} could not be written."
-	    echo
-	    return 0
-	fi
-	[ -d "${myRUN}" ] || sudo install -d -m 0755 "${myRUN}"
-	if ! myOUT=$(sudo "${mySSHD}" -t 2>&1);
-	  then
-	    printf '%s\n' "${myOLD}" | sudo tee "${myDROPIN}" > /dev/null
-	    fuUI_WARN "sshd -t did not accept it, ${myDROPIN} is back as it was:"
-	    fuUI_HINT "${myOUT}"
-	    fuDID warn "SSH does not take LC_TERMINAL along, sshd -t did not accept it (see above)."
-	    echo
-	    return 0
-	fi
-	# the unit the playbook restarts: ssh on Debian and Ubuntu, sshd elsewhere
-	for myUNIT in ssh sshd;
-	  do
-	    if systemctl is-active --quiet "${myUNIT}";
-	      then
-	        sudo systemctl reload "${myUNIT}" || fuUI_WARN "Could not reload ${myUNIT}, its next start takes it."
-	        break
-	    fi
-	done
-	fuUI_OK "SSH takes LC_TERMINAL along from the next login on."
-	fuDID ok "SSH takes LC_TERMINAL along (iTerm2 shows true colours from the next login on)."
-	echo
 }
 
 # The automatic updates on Debian (Raspberry Pi OS 64-bit included, its ID is debian), as the playbook of
@@ -5424,7 +3391,7 @@ function fuLOSS_TARGET () {
 # fuLOSS_ADD line each, read the way the run itself will see it. Changes nothing, a git fetch at
 # most. rc 0 for none, 3 for some, 1 when it cannot tell.
 function fuCHECK_DATA_LOSS () {
-	local myREF="" myNEW="" myOLD="" myREPO="" myNEWREPO="" myCURRENT="" myKEEP="" myIMAGE="" myDATA=""
+	local myREF="" myNEWREPO="" myCURRENT="" myKEEP="" myIMAGE=""
 	local myLOCAL=() myPULLABLE=() myBUILT=() myUNSURE=()
 	local myGIT=(git -C "$HOME/tpotce")
 	myLOSSES=0
@@ -5435,52 +3402,7 @@ function fuCHECK_DATA_LOSS () {
 	    fuUI_INFO "Checking what the update brings ..."
 	    myREF=$(fuLOSS_TARGET) || return 1
 	    fuUI_HINT "The update goes to $("${myGIT[@]}" rev-parse --short "${myREF}" 2>/dev/null) (${myREF})."
-	    # a compose file of your own, as fuCHECK_EDITION will see it before the stop
-	    fuCOMPOSE_LOSS
 	    myCURRENT=$(grep -E "^TPOT_VERSION=" "$HOME/tpotce/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
-	    myREPO=$(grep -E "^TPOT_REPO=" "$HOME/tpotce/.env" 2>/dev/null | tail -1 | cut -d= -f2-)
-	    # as fuRESTORE: the old default dtagdevsec moves to the registry of env.example
-	    myNEWREPO=$("${myGIT[@]}" show "${myREF}:env.example" 2>/dev/null | sed -n "s/^TPOT_REPO=//p" | tail -1)
-	    if [ "${myREPO}" == "dtagdevsec" ] && [ -n "${myNEWREPO}" ] && [ "${myNEWREPO}" != "dtagdevsec" ];
-	      then
-	        myREPO="${myNEWREPO}"
-	    fi
-	    # Elasticsearch, as fuCHECK_ELASTIC will see it. Never with the archive of the update.sh of the
-	    # tag 24.04.1 (fuOLD_RELEASE_BACKUP): this check runs for a T-Pot that is past that release, the
-	    # data in such an archive belongs to an update before this one
-	    if fuCOMPOSE_HAS elasticsearch;
-	      then
-	        myNEW=$("${myGIT[@]}" show "${myREF}:docker/elk/elasticsearch/Dockerfile" 2>/dev/null | sed -n "s/^ARG ES_VER=//p" | head -1)
-	        myOLD=$(fuOLD_ES_VERSION "${myREPO}" "${myCURRENT}")
-	        myDATA=$(fuDATA_PATH)
-	        if [ -z "${myNEW}" ];
-	          then
-	            fuUI_WARN "Cannot tell which Elasticsearch version the update ships, the update skips its check as well."
-	          elif [ "${myOLD}" == "${myNEW}" ];
-	            then
-	              fuUI_OK "Elasticsearch stays on ${myNEW}."
-	          # the step through 8.19 changes the data for good with any backup: it always asks; without
-	          # room for the data in the backup the run refuses it then
-	          elif fuES_NEEDS_STEP "${myOLD}" "${myNEW}";
-	            then
-	              if [ -z "${myFULL}" ] && ! fuES_DATA_FITS "${myDATA}" "$(fuBACKUP_SIZE)";
-	                then
-	                  fuUI_HINT "The backup of the run cannot take the Elasticsearch data, the run refuses the step then: ${myES_FITS_WHY}"
-	              fi
-	              fuLOSS_ADD elastic-step "$(fuES_STEP_TEXT "${myOLD}" "${myNEW}" "${myDATA}")"
-	          elif [ -n "${myFULL}" ] && [ -e "${myDATA}/elk/data" ];
-	            then
-	              fuUI_OK "Elasticsearch ${myOLD:-?} -> ${myNEW}, --full takes its data into the backup."
-	          # the run adds the data to its backup by itself where there is room (fuAPPEND_ES_DATA),
-	          # after the regular backup it writes first
-	          elif fuES_DATA_FITS "${myDATA}" "$(fuBACKUP_SIZE)";
-	            then
-	              fuUI_OK "Elasticsearch ${myOLD:-?} -> ${myNEW}, the run adds its data to the backup (about $(( myES_NEED / 1048576 )) MB, $(( myES_FREE / 1048576 )) MB free)."
-	          else
-	            fuUI_HINT "The backup of the run cannot take the Elasticsearch data: ${myES_FITS_WHY}"
-	            fuLOSS_ADD elastic "$(fuES_UPGRADE_TEXT "${myOLD}" "${myNEW}" "${myDATA}")"
-	        fi
-	    fi
 	    # The images of every other tag go after the pull, as fuREMOVEOLDIMAGES will see them: the
 	    # tag of env.example, unless .env pins one that is no release (as fuRESTORE)
 	    myKEEP=$("${myGIT[@]}" show "${myREF}:env.example" 2>/dev/null | sed -n "s/^TPOT_VERSION=//p" | tail -1)
@@ -5538,10 +3460,8 @@ for myARG in "$@";
       --start) myARGV+=("-s") ;;
       --backup-only) myARGV+=("-o") ;;
       --check-data-loss) myCHECK_LOSS=1 ;;
-      --check-migration-hold) myCHECK_HOLD=1 ;;
       --accept-data-loss) myACCEPT_LOSS=1 ;;
       --accept-data-loss-file) myACCEPT_FILE_NEXT=1 ;;
-      --adapt-compose) myADAPT_COMPOSE=1 ;;
       --help)  myARGV+=("-h") ;;
       --?*)    fuUI_USAGE_ERROR "Unknown option ${myARG}." update.sh; exit 1 ;;
       *)      myARGV+=("${myARG}") ;;
@@ -5591,11 +3511,6 @@ while getopts ":yFsob:r:B:h" opt; do
   esac
 done
 
-# TPOT_ES_STEP_WAIT: whole seconds, 60 to 86400 (the step through Elasticsearch 8.19 computes with
-# it); anything else stops here, before anything changes, as a wrong option does. After a handover
-# T-Pot is stopped already: 1200 s then, with a warning
-fuCHECK_STEP_WAIT || exit 1
-
 # A T-Pot host is Linux: elsewhere nothing of this works, it stops before any sudo, docker or
 # git; a checkout on macOS (configurations, ISO, images) follows its branch with git pull
 ( fuUI_LINUX_ONLY update.sh ) || {
@@ -5643,14 +3558,6 @@ myLOSS_ARGS=()
 [ -z "${myACCEPT_LOSS}" ] || myLOSS_ARGS+=(--accept-data-loss)
 [ -z "${myACCEPT_FILE}" ] || myLOSS_ARGS+=(--accept-data-loss-file "${myACCEPT_FILE}")
 
-# The Manager calls this only for an explicit action, never from its polling. It must work
-# before a 24.04.1 checkout has the new modules and must create no lock or other state.
-if [ -n "${myCHECK_HOLD}" ];
-  then
-    fuCHECK_MIGRATION_HOLD
-    exit "$?"
-fi
-
 # --check-data-loss: no -y needed, it changes nothing and asks nothing. It runs for the T-Pot
 # Manager without a terminal, so sudo never asks either: without -B a sudo that needs no
 # password, otherwise the sizes as this user sees them
@@ -5665,7 +3572,7 @@ if [ -n "${myCHECK_LOSS}" ];
     fi
     if [ -z "${myBACKUP_ONLY}" ];
       then
-        if ! fuCHECK_MIGRATION_HOLD || ! fuCHECK_HOST_PLATFORM update;
+        if ! fuCHECK_HOST_PLATFORM update;
           then
             [ -z "${myTMPDIR}" ] || rm -rf "${myTMPDIR}"
             exit 1
@@ -5698,23 +3605,12 @@ if ! sudo true;
     exit 1
 fi
 fuLOG_START
-# a TPOT_ES_STEP_WAIT that fuCHECK_STEP_WAIT replaced after a handover
-fuSTEP_WAIT_WARN
 
 # --backup-only: the backup of an update, nothing else (i.e. before tpot uninstall)
 if [ -n "${myBACKUP_ONLY}" ];
   then
     [ -n "${myPREPARED}" ] || myWAS_ACTIVE=$(systemctl is-active tpot 2>/dev/null)
     fuMARK phase check Checking the edition and the space
-    if fuMIGRATION_HELD;
-      then
-        myMIGRATION_HOLD="1"
-        fuUI_INFO "A migration holds T-Pot stopped (${myMIGRATION_GUARD}), the backup leaves it stopped."
-        fuMIGRATION_HINTS
-    elif [ "${myMIGRATION_HOLD}" = "unknown" ];
-      then
-        fuUI_WARN "The migration guard cannot be checked; the backup will not start T-Pot."
-    fi
     fuOLD_UPDATER_CONFIG
     fuCHECK_EDITION
     fuCHECK_BACKUP_SPACE
@@ -5722,22 +3618,13 @@ if [ -n "${myBACKUP_ONLY}" ];
     fuEXPORT_ELASTIC
     fuSTOP_TPOT
     fuBACKUP
-    if [ "${myMIGRATION_HOLD}" = "unknown" ];
-      then
-        fuDID warn "The backup is written; the migration guard could not be checked, T-Pot stays stopped."
-    elif [ -n "${myMIGRATION_HOLD}" ];
-      then
-        fuDID next "A migration holds T-Pot stopped, the backup is written."
-    elif [ -n "${mySTART}" ];
+    if [ -n "${mySTART}" ];
       then
         fuMARK phase start Starting T-Pot
-        fuSTART_TPOT
-        case "$?" in
-          0) fuDID ok "T-Pot is started again." ;;
-          2) fuDID next "A migration holds T-Pot stopped, the backup is written." ;;
-          3) fuDID warn "The backup is written; the migration guard could not be checked, T-Pot stays stopped." ;;
-          *) fuDID warn "T-Pot did not start again, please start it yourself." ;;
-        esac
+        if fuSTART_TPOT;
+          then fuDID ok "T-Pot is started again."
+          else fuDID warn "T-Pot did not start again, please start it yourself."
+        fi
       else
         fuDID next "T-Pot is stopped, 'sudo systemctl start tpot' brings it back."
     fi
@@ -5750,8 +3637,7 @@ fuMARK phase check Checking the version and the source
 # the update.sh of the tag 24.04.1 and the one of the branch master of 2026-08-24 reset .env and
 # docker-compose.yml before they restarted into this one without a handover
 fuOLD_UPDATER_CONFIG
-fuCHECK_MIGRATION_HOLD || fuPLATFORM_REFUSED hold
-fuCHECK_HOST_PLATFORM update || fuPLATFORM_REFUSED platform
+fuCHECK_HOST_PLATFORM update || fuPLATFORM_REFUSED
 # The service state is read only after the platform gate, so an unsupported host
 # is refused before the update's operational probes.
 [ -n "${myPREPARED}" ] || myWAS_ACTIVE=$(systemctl is-active tpot 2>/dev/null)
@@ -5766,20 +3652,17 @@ fuEXPORT_ELASTIC
 fuSTOP_TPOT
 fuBACKUP
 fuMARK phase selfupdate Updating the checkout
-# --adapt-compose also when the answer at the terminal was "adapt" (fuADOPT_CHOICE): the restarted script does not ask again
-fuSELFUPDATE "$@" ${myLOSS_ARGS[@]+"${myLOSS_ARGS[@]}"} ${myADAPT_COMPOSE:+--adapt-compose}
+fuSELFUPDATE "$@" ${myLOSS_ARGS[@]+"${myLOSS_ARGS[@]}"}
 fuINSTALL_GIT_HOOKS || true
 # The config and the edition have to be back in place before the images are
 # pulled, `docker compose pull` reads both.
 fuMARK phase restore Putting your configuration back
 fuRESTORE
 fuSTAMP_RUNTIME_ENV || exit 1
-# PyYAML and the venv module before the compose file is adapted (fuRESTORE_EDITION): installed also when
-# the run is refused later on (a cancel of the compose file, the Elasticsearch checks), the release needs
-# them either way
+# PyYAML and the venv module before a file of the customizer is rebuilt (fuRESTORE_EDITION): installed
+# also when the run is refused later on, the release needs them either way
 fuCUSTOMIZER_DEPS
 fuRESTORE_EDITION
-fuSENSOR_SHIPPER
 fuREMOVE_DROPPED_SERVICES
 fuSTAMP_RUNTIME_COMPOSE || exit 1
 
@@ -5803,13 +3686,8 @@ if [ -n "${myOLDER_CHECKOUT}" ];
     exit 1
 fi
 
-# Still before the image pull: the images of the previous version tell which
-# Elasticsearch version ran so far. And before tpot gets the packages of the new
-# release: a rollback here leaves tpot as it was.
-fuCHECK_ELASTIC
 fuTPOT_SETUP
 fuISO_COMPLETE
-fuSSHD_DROPIN
 fuAUTO_UPDATES
 fuMARK phase pull Pulling the images
 fuUPDATER
@@ -5828,16 +3706,6 @@ if [ -n "${mySTART}" ];
       then
         fuMARK phase "done" Done
         fuDID ok "T-Pot is started."
-    elif [ "${myMIGRATION_HOLD}" = "unknown" ];
-      then
-        myEND_TITLE="T-Pot is updated, but the start could not be checked"
-        fuDID fail "The update is through, but the migration guard could not be checked; T-Pot was not started."
-        exit 1
-    elif [ -n "${myMIGRATION_HOLD}" ];
-      then
-        myEND_TITLE="T-Pot is updated, but held by a migration"
-        fuDID fail "The update is through, but a migration holds T-Pot stopped."
-        exit 1
       else
         fuUI_ERROR "The update is through, but T-Pot is not running."
         [ -z "${myPULLOK}" ] && fuUI_HINT "The image pull failed earlier, which is the likely reason."

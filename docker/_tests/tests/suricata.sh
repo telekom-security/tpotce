@@ -446,7 +446,8 @@ main() {
   test_info "Using image: ${IMAGE}"
   test_require_image "${IMAGE}" "docker compose -f docker/${TEST_NAME}/docker-compose.yml build ${TEST_NAME}"
 
-  local token="suricata-test-$(date +%s)-$$"
+  local token
+  token="suricata-test-$(date +%s)-$$"
   prepare_suricata_harness "${token}"
   test_enable_cleanup
 

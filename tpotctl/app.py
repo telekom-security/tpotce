@@ -25,7 +25,7 @@ from textual.widgets.option_list import Option
 
 from tpotctl.widgets import nav
 from tpotctl.widgets.nav import DialogTitle, NavDataTable, NavInput, NavModal, NavOptionList, NavScroll
-from tpotctl import glyphs, logo, menu, ops, prefs, theme
+from tpotctl import glyphs, menu, ops, prefs, theme
 from tpotctl.bootstrap import REPO_DIR
 from tpotctl.elastic import EVENTS, RETENTIONS, Retention
 from tpotctl.commands import TpotCommands
@@ -68,9 +68,6 @@ class Backend:
     def update_platform(self) -> ops.UpdatePlatform:
         return ops.update_platform(installed_dir=ops.installation())
 
-    def migration_hold(self) -> str:
-        return ops.migration_hold(ops.installation())
-
     def backup_infos(self):
         return [ops.backup_info(path) for path in ops.backups()]
 
@@ -80,12 +77,6 @@ class Backend:
 
     def tpot_type(self) -> str:
         return ops.env_values().get("TPOT_TYPE", "HIVE")
-
-    def shipper_problem(self) -> str:
-        """E9: the warning of a SENSOR whose compose file still runs Logstash, "" for none."""
-        from tpotctl import envschema, settings
-        env = ops.env_values()
-        return settings.logstash_on_sensor(env, envschema.compose_services(ops.compose_path(env=env)))
 
     def users(self):
         from tpotctl import users
@@ -595,11 +586,6 @@ class StatusPane(Vertical):
         except ops.OpsError as err:
             groups = {}
             problem = "\n".join(part for part in (problem, str(err)) if part)
-        try:
-            shipper = backend.shipper_problem()
-        except Exception:      # a .env or compose file that cannot be read leaves Status as it is
-            shipper = ""
-        problem = "\n".join(part for part in (problem, shipper) if part)
         try:
             last_check, check_problem = backend.check_result(), ""
         except (ResultError, OSError, RuntimeError) as err:
@@ -2323,9 +2309,9 @@ class ChecksPane(Vertical):
     def show_hold(self) -> None:
         """What ewsposter says of its hold (<data>/ews/hold.state): stuck is a warning."""
         try:
-            state, age = self.app.backend.ews_state()
+            state, _age = self.app.backend.ews_state()
         except Exception:                   # noqa: BLE001 - the line only informs
-            state, age = "unknown", None
+            state = "unknown"
         try:
             quarantined = self.app.backend.ews_quarantine() if state == "normal" else []
         except Exception:                   # noqa: BLE001 - the line only informs
@@ -3244,36 +3230,16 @@ def retention_unknown(value: str, host: bool = True, retention: Retention = EVEN
             f"the events less long; {then}")
 
 
-# What a yes does for a finding beyond its line (ops.LOSS_KEYS)
-LOSS_NOTES = {
-    "compose": "Adapt lets update.sh back up your compose file and adapt it to this release (update.sh "
-               "--adapt-compose): what the line names as not carried over is not in the new file, the backup "
-               "keeps your file. Back changes nothing; adapt it yourself (tpot edition set, compose/customizer.py "
-               "or by hand), then update again.",
-    "elastic-step": "Yes lets update.sh take the step through Elasticsearch 8.19: the data goes into the backup "
-                    "of the update first, then Elasticsearch 8.19 (and Kibana 8.19 where the edition has it) runs "
-                    "once on it, then the new release. Should the step not go through, the update says how that "
-                    "backup puts the data from before back.",
-}
-
-
 def data_loss_text(items) -> Text:
     """The body of the question before an update that loses data: one line per finding of
-    update.sh --check-data-loss (with what yes does where LOSS_NOTES says more), then what yes means."""
+    update.sh --check-data-loss, then what yes means."""
     text = Text()
-    for key, line in items:
+    for _key, line in items:
         text.append(f"{glyphs.g('fail')} ", style=theme.color("error"))
         text.append(f"{line}\n", style=theme.color("mist"))
-        if key in LOSS_NOTES:
-            text.append(f"  {LOSS_NOTES[key]}\n", style=theme.color("ash"))
-    if any(key != "compose" for key, _line in items):
-        yes = "Adapt" if any(key == "compose" for key, _line in items) else "Yes"
-        text.append(f"\nThe backup of the update cannot bring this back. {yes} confirms these and nothing else "
-                    "(update.sh --accept-data-loss-file): a loss the run finds beyond them is refused.",
-                    style=f"bold {theme.color('wax')}")
-    else:
-        text.append("\nAdapt confirms the adaptation of your compose file and nothing else (update.sh "
-                    "--adapt-compose).", style=f"bold {theme.color('wax')}")
+    text.append("\nThe backup of the update cannot bring this back. Yes confirms these and nothing else "
+                "(update.sh --accept-data-loss-file): a loss the run finds beyond them is refused.",
+                style=f"bold {theme.color('wax')}")
     return text
 
 
@@ -3352,23 +3318,6 @@ def doomed_text(doomed, closing: str = "") -> Text:
     return text
 
 
-MIGRATION_PACKAGE = "~/tpot-migration.tar"
-HISTORY_PACKAGE = "~/tpot-history.tar"
-# the way to a supported host (README: Migrating to a Supported Debian Host)
-MIGRATION_WAY = (f"The way to a supported host: Export for a migration ({MIGRATION_PACKAGE}, with the Elasticsearch "
-                 f"history {HISTORY_PACKAGE}), install Debian 13 on a new host (Raspberry Pi OS Lite 64-bit / Trixie "
-                 "for T-Pot Mobile), clone T-Pot there and run 'tpot migrate import FILE', then "
-                 "'./install.sh --migration'.")
-
-
-def history_export_text() -> Text:
-    return Text(f"The export with the history stops T-Pot and keeps it stopped, also after a reboot, while it "
-                f"writes a snapshot of Elasticsearch and the Kibana objects into {HISTORY_PACKAGE}. It stays "
-                "stopped afterwards: import the package on the new host, or press Resume the source here to start "
-                "this T-Pot again (then export anew). The daily reboot of T-Pot 24.04.1 (00:00 to 04:59) does not "
-                "know the start guard: export outside that time.", style=theme.color("mist"))
-
-
 class UpdatePane(Vertical):
 
     def compose(self) -> ComposeResult:
@@ -3379,11 +3328,8 @@ class UpdatePane(Vertical):
             yield Button("Restore a backup", id="run-restore")
             yield Button("Uninstall ...", id="run-uninstall", variant="error")
         with Horizontal(classes="actions"):
-            yield Checkbox("Full backup with data/ (for a newer Elastic Stack)", False, id="update-full")
+            yield Checkbox("Full backup with data/", False, id="update-full")
             yield Button("Rebuild the Manager's packages", id="run-setup")
-        with Horizontal(classes="actions"):
-            yield Button("Export for a migration ...", id="run-export")
-            yield Button("Resume the source", id="run-resume")
         yield NavDataTable(id="backups", cursor_type="row")
 
     def on_mount(self) -> None:
@@ -3391,27 +3337,16 @@ class UpdatePane(Vertical):
         self.show()
 
     def show(self) -> None:
-        from tpotctl import sensor_probe
         info = Text()
         info.append("update.sh stops T-Pot, writes a backup, pulls the release of your branch and puts your "
                     "edition and settings back. restore.sh brings a backup back.", style=theme.color("mist"))
         # what update.sh would refuse, said before it runs (the app checks again on every Update)
-        hold = self.app.backend.migration_hold()
         found = self.app.backend.update_platform()
-        if hold == "unknown":
-            info.append("\n\n" + ops.MIGRATION_UNKNOWN.format(guard=sensor_probe.HOLD), style=theme.color("warn"))
-        elif hold:
-            info.append("\n\n" + ops.MIGRATION_HELD.format(guard=sensor_probe.HOLD), style=theme.color("warn"))
-            for hint in ops.MIGRATION_HINTS + (ops.MIGRATION_BACKUP_HINT,):
-                info.append(f"\n{hint}", style=theme.color("mist"))
         if found.refusal:
             info.append(f"\n\n{found.refusal}", style=theme.color("error"))
             info.append(f"\n{ops.UPDATE_BACKUP_HINT}", style=theme.color("mist"))
-            info.append(f"\n{MIGRATION_WAY}", style=theme.color("glass"))
-        if found.transition:
-            info.append(f"\n\n{found.transition}", style=theme.color("warn"))
+            info.append(f"\n{ops.NEW_HOST}", style=theme.color("glass"))
         self.query_one("#update-info", Static).update(info)
-        self.query_one("#run-resume", Button).display = hold == "source"
         self.app.update_buttons()
         table = self.query_one(DataTable)
         table.clear()
@@ -3430,10 +3365,6 @@ class UpdatePane(Vertical):
             self.app.run_update(["-y", "-s"] + full)
         elif event.button.id == "run-restore":
             self.app.run_restore()
-        elif event.button.id == "run-export":
-            self.app.run_export()
-        elif event.button.id == "run-resume":
-            self.app.run_resume()
         elif event.button.id == "run-setup":
             from tpotctl.screens.task import Task
             self.app.run_task(Task("Rebuild the Python packages of the T-Pot Manager", [LAUNCHER, "setup", "--force"],
@@ -3921,18 +3852,12 @@ class TpotApp(App):
             return
         block = self.update_block()
         if block:
-            # the page may be older than the host (the palette, a migration started since): update.sh would
+            # the page may be older than the host (the palette, a change of the host since): update.sh would
             # refuse it, the check for a loss of data is not even asked
             self.notify(block, title="Update", severity="error", timeout=10)
             for pane in self.query(UpdatePane):
                 pane.show()
             return
-        if self.backend.migration_hold() == "unknown":
-            code = self.runner(ops.script_command("update.sh", ["--check-migration-hold"]))
-            if code:
-                self.notify("The migration guard check did not allow an update; nothing was changed.",
-                            title="Update", severity="error", timeout=10)
-                return
         self.update_checking = True
         self.update_buttons()
         # the check fetches and asks the registry, it may take a while
@@ -3940,10 +3865,7 @@ class TpotApp(App):
         self.run_worker(self.checked_update(args), group="update-check")
 
     def update_block(self) -> str:
-        """Known refusals, guard before platform. An unknown guard is checked with sudo on the action."""
-        from tpotctl import sensor_probe
-        if self.backend.migration_hold() in ("source", "held"):
-            return ops.MIGRATION_HELD.format(guard=sensor_probe.HOLD)
+        """The refusal of the host that update.sh would give, "" when it takes it."""
         return self.backend.update_platform().refusal
 
     def update_buttons(self) -> None:
@@ -3953,68 +3875,6 @@ class TpotApp(App):
         disabled = self.update_checking or bool(self.update_block())
         for button in buttons:
             button.disabled = disabled
-
-    def run_export(self) -> None:
-        """tpot migrate export of the installed T-Pot in the task screen: the configuration (it keeps running) or,
-        on a HIVE after a question, the complete Elasticsearch history (it stops T-Pot and keeps it stopped)."""
-        from tpotctl.screens.dialogs import ChoiceDialog
-        if self.backend.tpot_type() == "SENSOR":
-            # a SENSOR has no Elasticsearch: its history is exported on its HIVE
-            body = Text(f"Write the configuration and identity to {MIGRATION_PACKAGE}?\n\n"
-                        "The package includes credentials and private keys. An existing package is not overwritten. "
-                        "T-Pot keeps running.", style=theme.color("glass"))
-            self.push_screen(ConfirmDialog("Export for a migration?", body, yes="Export", no="Back"),
-                             lambda yes: self.start_export(False) if yes else None)
-            return
-
-        def chosen(index) -> None:
-            if index == 0:
-                self.start_export(False)
-            elif index == 1:
-                self.push_screen(ConfirmDialog("Stop T-Pot for the history export?", history_export_text(),
-                                               yes="Stop and export", no="Back"),
-                                 lambda yes: self.start_export(True) if yes else None)
-
-        self.push_screen(ChoiceDialog("Export for a migration",
-                                      [f"Configuration and identity ({MIGRATION_PACKAGE}, T-Pot keeps running)",
-                                       f"With the complete Elasticsearch history ({HISTORY_PACKAGE}, stops T-Pot)"]),
-                         chosen)
-
-    def start_export(self, history: bool) -> None:
-        from tpotctl.screens.task import Task
-        package = HISTORY_PACKAGE if history else MIGRATION_PACKAGE
-        command = [LAUNCHER, "migrate", "export", "--source", ops.installation(),
-                   "--output", os.path.expanduser(package)]
-        intro = Text(f"tpot migrate export writes the configuration and identity of this T-Pot into {package}",
-                     style=theme.color("glass"))
-        if history:
-            command += ["--history", "-y"]
-            intro.append(", with a snapshot of the Elasticsearch history and the Kibana objects. T-Pot is "
-                         "stopped for it and stays stopped.", style=theme.color("glass"))
-        else:
-            intro.append(", T-Pot keeps running.", style=theme.color("glass"))
-        intro.append(f"\nAn existing {package} is never overwritten: move it away first. The package holds "
-                     "secrets (.env, password hashes, TLS keys), copy it over a trusted channel only.",
-                     style=theme.color("mist"))
-        self.run_task(Task("Export for a migration", command, become="-B" if history else "", intro=intro,
-                           done=f"The package is {package}: import it on the new Debian 13 host."),
-                      lambda _code: self.query_one("#update", UpdatePane).show())
-
-    def run_resume(self) -> None:
-        """tpot migrate resume-source in the task screen, after a question: T-Pot of the source starts again."""
-        from tpotctl.screens.task import Task
-        body = Text("tpot migrate resume-source removes the start guard of the history export and starts this "
-                    "T-Pot again. Its events go on from here: a package exported before no longer holds all of "
-                    "them, export anew for a migration.", style=theme.color("mist"))
-
-        def confirmed(yes: bool) -> None:
-            if yes:
-                self.run_task(Task("Resume the source", [LAUNCHER, "migrate", "resume-source", "--source",
-                                                         ops.installation(), "-y"], become="-B",
-                                   done="T-Pot runs again; export anew for a migration."),
-                              lambda _code: self.query_one("#update", UpdatePane).show())
-
-        self.push_screen(ConfirmDialog("Start the source T-Pot again?", body, yes="Resume", no="Back"), confirmed)
 
     async def checked_update(self, args: List[str]) -> None:
         import asyncio
@@ -4033,25 +3893,13 @@ class TpotApp(App):
             self.notify("The check for a loss of data is done, but another screen was open: press Update again.",
                         title="Update", severity="warning", timeout=10)
             return
-        if not ok and self.backend.migration_hold() == "unknown":
-            self.notify(f"The update check failed while the migration guard is not readable: {why}",
-                        title="Update", severity="error", timeout=10)
-            return
         if ok and not items:
             self.start_update(args)
             return
         # a yes confirms what the dialog shows and nothing else: the lines of the check, in a file
         # (--accept-data-loss-file); never the bare --accept-data-loss, which confirms any loss
         confirmed = ""
-        if ok and any(key == "compose" for key, _line in items):
-            # a compose file of your own: Adapt is --adapt-compose, the other findings go into the file as ever
-            others = [(key, line) for key, line in items if key != "compose"]
-            # Adapt also confirms the other losses: a title that names them all
-            title = "Go on with these changes?" if others else "Adapt your compose file?"
-            dialog = ConfirmDialog(title, data_loss_text(items), yes="Adapt", no="Back")
-            confirmed = loss_lines(others)
-            args = list(args) + ["--adapt-compose"]
-        elif ok:
+        if ok:
             dialog = ConfirmDialog("Accept this loss of data?", data_loss_text(items), yes="Update and lose it",
                                    no="Back")
             confirmed = loss_lines(items)

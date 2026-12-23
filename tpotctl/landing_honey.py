@@ -10,7 +10,6 @@ import gzip
 import hashlib
 import json
 import math
-import os
 import re
 import sys
 import xml.etree.ElementTree as ET

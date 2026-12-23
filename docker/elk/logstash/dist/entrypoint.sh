@@ -18,7 +18,7 @@ fi
 # Fluent Bit sends the logs of a SENSOR; it never asks Listbot or touches /etc/listbot
 if [ "$TPOT_TYPE" == "SENSOR" ];
   then
-    echo "Logstash does not run on a SENSOR: Fluent Bit sends its logs, adapt docker-compose.yml (tpot customize or update.sh --adapt-compose)." >&2
+    echo "Logstash does not run on a SENSOR: Fluent Bit sends its logs, adapt docker-compose.yml (tpot customize)." >&2
     exit 1
 fi
 
@@ -44,7 +44,7 @@ mySITES=$1
 error=0
 for i in $mySITES;
   do
-    curl "${myCURLOPTS[@]}" --connect-timeout 5 -Is $i 2>&1 > /dev/null
+    curl "${myCURLOPTS[@]}" --connect-timeout 5 -Is $i > /dev/null 2>&1
       if [ $? -ne 0 ];
         then
           let error+=1

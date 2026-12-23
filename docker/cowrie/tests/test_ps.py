@@ -394,7 +394,7 @@ class FixRoundOneTest(PsTest):
         top = session.run("Command_top", "-bn1").out
         self.assertRegex(top, r"\n +640 root .* agetty\n")
         # the persona package: the same rule
-        from tpot_personas import common, kthreads
+        from tpot_personas import common
         self.assertFalse(common.is_login_shell(AGETTY))
         self.assertTrue(common.is_login_shell(PS[5]))
 

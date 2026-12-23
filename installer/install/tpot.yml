@@ -1445,7 +1445,6 @@
         path: /usr/local/sbin/tpot-auto-updates
       register: tpot_auto_updates_helper
 
-    # the guard of a migration (tpot migrate) holds tpot.service for hours of export or restore: no reboot then
     - name: Setup a randomized daily reboot (All)
       become: true
       cron:
@@ -1453,7 +1452,7 @@
         user: root
         minute: "{{ random_minute }}"
         hour: "{{ random_hour }}"
-        job: "bash -c 'test -e /etc/systemd/system/tpot.service.d/90-tpot-migration.conf && exit 0; systemctl stop tpot.service && docker container prune -f; docker image prune -f; docker volume prune -f; {{ auto_updates_step }}/usr/sbin/shutdown -r +1 \"T-Pot Daily Reboot\"'"
+        job: "bash -c 'systemctl stop tpot.service && docker container prune -f; docker image prune -f; docker volume prune -f; {{ auto_updates_step }}/usr/sbin/shutdown -r +1 \"T-Pot Daily Reboot\"'"
         state: present
       when: ansible_facts.distribution in ["AlmaLinux", "Debian", "Fedora", "openSUSE Tumbleweed", "RedHat", "Rocky", "Ubuntu"]
 

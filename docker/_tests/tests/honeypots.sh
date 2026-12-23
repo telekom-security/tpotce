@@ -15,9 +15,6 @@ LOG_DIR=""
 
 PROBED_PROTOCOLS=(ftp telnet pop3 imap smtp http https socks5 elastic)
 declare -A CONFIG_PORTS=()
-declare -A CONFIG_USERS=()
-declare -A CONFIG_PASSWORDS=()
-declare -A CONFIG_LOG_FILES=()
 declare -A MAPPED_PORTS=()
 
 usage() {
@@ -88,15 +85,9 @@ validate_args() {
 load_config_summary() {
   local protocol=""
   local port=""
-  local username=""
-  local password=""
-  local log_file=""
 
-  while IFS=$'\t' read -r protocol port username password log_file; do
+  while IFS=$'\t' read -r protocol port _; do
     CONFIG_PORTS["${protocol}"]="${port}"
-    CONFIG_USERS["${protocol}"]="${username}"
-    CONFIG_PASSWORDS["${protocol}"]="${password}"
-    CONFIG_LOG_FILES["${protocol}"]="${log_file}"
   done < <(
     python3 - "${CONFIG_FILE}" "${PROBED_PROTOCOLS[@]}" <<'PY'
 import json

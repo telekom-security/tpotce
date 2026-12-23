@@ -382,7 +382,8 @@ main() {
   MAPPED_HTTP_PORT="$(test_get_mapped_port "${TEST_NAME}" "9200")" || test_die "Could not resolve mapped host port for 9200/tcp"
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_HTTP_PORT} maps to container port 9200/tcp"
 
-  local token="elasticpot-test-$(date +%s)-$$"
+  local token
+  token="elasticpot-test-$(date +%s)-$$"
 
   test_info "Running Elasticsearch-shaped HTTP probes with token: ${token}"
   run_elasticsearch_probes_with_retries "${token}" || test_die "ElasticPot HTTP probes failed on ${TEST_BIND_IP}:${MAPPED_HTTP_PORT}"

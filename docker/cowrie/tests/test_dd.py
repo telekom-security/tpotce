@@ -2,7 +2,6 @@
 BusyBox dd count them, and their status lines per version (coreutils 8.22 / 8.26 / 9.1, BusyBox 1.14
 and 1.19 and later; references of round 4: debian:12, debian:9, centos:7, busybox:1.27.2 / 1.31.1 /
 1.36.1 and the BusyBox sources)."""
-import re
 import shutil
 import subprocess
 import sys

@@ -23,6 +23,8 @@ import sys
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Tuple
 
+from tpotctl.retired import tracked as _tracked
+
 ROOT = Path(__file__).resolve().parent.parent
 # the number a place carries: digits first, then word characters, dashes and inner dots
 # (a dot that ends a sentence is not part of it)
@@ -83,8 +85,7 @@ PLACES = (
     Place(("docker/*/docker-compose.yml", "docker/*/*/docker-compose.yml"),
           r'^\s*image:\s*"?' + IMAGE + r'"?\s*$', "image tags of the standalone compose file of each service",
           skip=("docker/_builder/docker-compose.yml",           # takes ${TPOT_VERSION} of docker/_builder/.env
-                "docker/deprecated/*/docker-compose.yml",       # see EXCLUDED
-                "docker/tpotinit/macvlan/docker-compose.yml")),  # a macvlan example with the upstream nginx
+                "docker/deprecated/*/docker-compose.yml")),     # see EXCLUDED
     Place(("CITATION.cff",), r"^title: T-Pot " + V + r"\s*$", "CITATION.cff title"),
     Place(("CITATION.cff",), r"^\s*https://github\.com/telekom-security/tpotce/releases/tag/" + V + r"\s*$",
           "CITATION.cff release URL"),
@@ -118,23 +119,12 @@ EXCLUDED = (
               "documentation examples, the docs are reviewed by hand for a release"),
     Exclusion(("SECURITY.md",), None, "the support policy (which releases get fixes) is decided at the release"),
     Exclusion(("update.sh",), r"^\s*#", "comments of update.sh are migration history (\"until ...\", Beelzebub note)"),
-    Exclusion(("update.sh",), r"^myES_STEP_VERSION=", "Elasticsearch step version for old data"),
-    Exclusion(("update.sh",),
-              r'^\s*(?:if \[ "\$\{myINSTALLED\}" != "24\.04\.1"|elif \[ "\$\{myTARGET\}" != "24\.04\.2"|'
-              r'myWHY="(?:Debian 12 updates require an existing T-Pot 24\.04\.1 or 24\.04\.2 installation\.|'
-              r'Debian 12 is qualified only for the T-Pot 24\.04\.2 transition\.|'
-              r'T-Pot updates are supported on Debian 13; Debian 12 is allowed only for the qualified '
-              r'24\.04\.2 transition\.)")',
-              "the qualified Debian 12 T-Pot update transition"),
     Exclusion(("docker/deprecated/**/*",), None, "deprecated services are not built, their images exist only at the last tag"),
     Exclusion(("tpotctl/tests/**/*", "compose/tests/**/*", "docker/tpotinit/tests/**/*"), None,
               "test data, fixed so the tests do not change with a release"),
     Exclusion(("docker/**/*.ndjson",), None, "Kibana saved objects carry their own version fields"),
-    Exclusion(("docker/cowrie/tests/**/*",), r"ubuntu\d+(\.\d+)*\.24\.04\.\d", "Ubuntu package versions of noble"),
+    Exclusion(("docker/cowrie/tests/test_packages.py",), r"ubuntu\d+(\.\d+)*\.24\.04\.\d", "Ubuntu package versions of noble"),
     Exclusion(("tpotctl/sensors.py",), r"^SHIPPER_SINCE = ", "first release with Fluent Bit on SENSORs"),
-    Exclusion(("tpotctl/migration.py",), r"24\.04\.[12]", "supported T-Pot source releases for migration"),
-    Exclusion(("tpotctl/ops.py",), r"^DEBIAN_12_RELEASES, DEBIAN_12_TARGET = ",
-              "the qualified Debian 12 T-Pot update transition (update.sh fuCHECK_PLATFORM)"),
 )
 
 # the scripts and modules that must read the version (fuUI_VERSION, the file `version`)
@@ -352,6 +342,30 @@ def _counting_sigint(interrupts: List[int]):
 def _excluded(root):
     """[(set of paths, compiled pattern or None)] of EXCLUDED."""
     return [(set(files_of(ex, root)), re.compile(ex.pattern) if ex.pattern else None) for ex in EXCLUDED]
+
+
+def stale_exclusions(root=ROOT, excluded=EXCLUDED) -> List[str]:
+    """Exclusions that no longer exclude anything: `<paths>: no tracked file` when their globs
+    meet no tracked file, `<path>: <pattern>` for each file where their pattern meets no line.
+    Needs a git checkout (tracked files only)."""
+    try:
+        tracked = set(_tracked(str(root)))
+    except subprocess.CalledProcessError as error:
+        raise ReleaseError("git ls-files failed: " + error.stderr.decode("utf-8", "replace").strip()) from None
+    out = []
+    for ex in excluded:
+        files = [rel for rel in files_of(ex, root) if rel in tracked]
+        if not files:
+            out.append(f"{','.join(ex.paths)}: no tracked file")
+            continue
+        if ex.pattern is None:
+            continue
+        regex = re.compile(ex.pattern)
+        # read leniently: a binary file under an exclusion is searched, never an error
+        out += [f"{rel}: {ex.pattern}" for rel in files
+                if not any(regex.search(line) for line in
+                           Path(root, rel).read_bytes().decode("utf-8", "replace").split("\n"))]
+    return out
 
 
 def _uncovered(root, rel, lines, version, covered, excluded) -> List[str]:

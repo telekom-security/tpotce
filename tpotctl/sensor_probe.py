@@ -10,9 +10,6 @@ import re
 import subprocess
 from typing import List, Optional
 
-# the guard of a migration (tpotctl.migration_runtime), update.sh refuses while it is there
-HOLD = "/etc/systemd/system/tpot.service.d/90-tpot-migration.conf"
-
 
 def _setting(key: str):
     """A line of the .env as docker compose reads it (it hands the file to tpotinit and Fluent Bit of a
@@ -106,13 +103,12 @@ def _services(repo: str, settings: Optional[str]) -> List[str]:
     return result.stdout.splitlines()
 
 
-def probe(home: str, os_release: str = "/etc/os-release", hold: str = HOLD) -> dict:
+def probe(home: str, os_release: str = "/etc/os-release") -> dict:
     repo = os.path.join(home, "tpotce")
     settings = _read(os.path.join(repo, ".env"))
     return {
         "version": (_read(os.path.join(repo, "version")) or "").strip(),
         "os_id": _last(OS_ID, _read(os_release)) or "",
-        "hold": os.path.lexists(hold),
         "update_locked": _update_locked(home),
         "hive_ip": _last(HIVE_IP, settings),
         "services": _services(repo, settings),

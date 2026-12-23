@@ -518,7 +518,7 @@ FALLBACK = r'''    fuUI_INIT () { return 0; }
       done
       local myHEADER="${1:-}"
       [ "$#" -eq 0 ] || shift
-      local -a myLABELS=() myVALUES=() myON=() myNEW=()
+      local -a myLABELS=() myVALUES=() myON=() myNEW_ON=()
       for myI in "$@"; do
         myLABELS+=("${myI%:*}")
         myVALUES+=("${myI##*:}")
@@ -542,18 +542,18 @@ FALLBACK = r'''    fuUI_INIT () { return 0; }
           a|A) for myI in "${!myON[@]}"; do myON[myI]=1; done; break ;;
           n|N) for myI in "${!myON[@]}"; do myON[myI]=""; done; break ;;
         esac
-        myNEW=()
+        myNEW_ON=()
         myOK=1
-        for myI in "${!myON[@]}"; do myNEW[myI]=""; done
+        for myI in "${!myON[@]}"; do myNEW_ON[myI]=""; done
         if [[ "${myPICK}" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]]; then
           for myPART in ${myPICK//,/ }; do
             myA=$((10#${myPART%-*})) myB=$((10#${myPART#*-}))
             if [ "${myA}" -lt 1 ] || [ "${myB}" -gt "${myN}" ] || [ "${myA}" -gt "${myB}" ]; then myOK=""; break; fi
-            for ((myI = myA; myI <= myB; myI++)); do myNEW[myI - 1]=1; done
+            for ((myI = myA; myI <= myB; myI++)); do myNEW_ON[myI - 1]=1; done
           done
         else myOK=""
         fi
-        if [ -n "${myOK}" ]; then myON=("${myNEW[@]}"); break; fi
+        if [ -n "${myOK}" ]; then myON=("${myNEW_ON[@]}"); break; fi
         echo "### [WARNING] - Not a choice: ${myPICK}" >&2
       done
       for myI in "${!myVALUES[@]}"; do
@@ -587,14 +587,17 @@ FALLBACK_END = "# <<< plain fallback"
 
 
 def _fallback_files() -> Tuple[str, ...]:
-    """The scripts at the top of the checkout and in the folders of docker/ with a fallback block
-    (update.sh, restore.sh, deploy.sh and the image builder; tests/test_ui.py names them).
-    Found by the mark, so a new script gets its block from the generator too."""
+    """The scripts at the top of the checkout, in release/ and in the folders of docker/ with a
+    fallback block (update.sh, restore.sh, deploy.sh, release/ci.sh and the image builder;
+    tests/test_ui.py names them). Found by the mark, so a new script gets its block from the
+    generator too."""
     found = []
     docker = os.path.join(REPO, "docker")
-    folders = [REPO] + sorted(os.path.join(docker, name) for name in
-                              (os.listdir(docker) if os.path.isdir(docker) else [])
-                              if os.path.isdir(os.path.join(docker, name)))
+    release = os.path.join(REPO, "release")
+    folders = [REPO] + ([release] if os.path.isdir(release) else [])
+    folders += sorted(os.path.join(docker, name) for name in
+                      (os.listdir(docker) if os.path.isdir(docker) else [])
+                      if os.path.isdir(os.path.join(docker, name)))
     for folder in folders:
         for name in sorted(os.listdir(folder)):
             path = os.path.join(folder, name)

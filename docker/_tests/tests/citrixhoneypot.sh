@@ -287,7 +287,8 @@ main() {
   MAPPED_HTTPS_PORT="$(test_get_mapped_port "${TEST_NAME}" "443")" || test_die "Could not resolve mapped host port for 443/tcp"
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_HTTPS_PORT} maps to container port 443/tcp"
 
-  local token="citrixhoneypot-test-$(date +%s)-$$"
+  local token
+  token="citrixhoneypot-test-$(date +%s)-$$"
 
   test_info "Running CVE-shaped HTTPS probe with token: ${token}"
   run_https_probe_with_retries "${token}" || test_die "HTTPS probe failed on ${TEST_BIND_IP}:${HTTPS_PORT}"

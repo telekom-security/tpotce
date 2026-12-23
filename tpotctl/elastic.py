@@ -6,7 +6,7 @@ it is "foreign" and T-Pot leaves it alone, so that nobody loses events they chos
 as long as .env says (then T-Pot adopts it, only the marker is new). Without `shorten`, the rule never
 writes a shorter retention: tpotinit never shortens, the Manager asks first. tpotinit applies the same
 rule on every start (docker/tpotinit/dist/bin/es_retention.sh), both pass the cases in
-docker/tpotinit/tests/ilm_cases.yml. Standard library only: update.sh runs
+docker/tpotinit/tests/ilm_cases.yml. Standard library only: restore.sh runs
 `python3 -m tpotctl.elastic value-of FILE` with the python3 of the system.
 """
 

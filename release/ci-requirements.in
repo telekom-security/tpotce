@@ -1,0 +1,4 @@
+ruff==0.17.7
+# cowrie-commit: 085ed091a84ae1cee7f15b6e8aa549d11826a0f7 (the pins of Cowrie's requirements.txt there)
+twisted[conch]==26.4.0
+lark==1.3.1

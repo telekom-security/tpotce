@@ -75,6 +75,12 @@ class Harness(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as out:
                 out.write(text)
             os.chmod(path, 0o755)
+        # the scripts' python3 is the Python of this run: a host python3 without PyYAML would make
+        # the customizer build the venv of the T-Pot Manager from the network (bootstrap.ensure)
+        path = os.path.join(self.bin, "python3")
+        with open(path, "w", encoding="utf-8") as out:
+            out.write(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        os.chmod(path, 0o755)
         if not shutil.which("flock"):
             path = os.path.join(self.bin, "flock")
             with open(path, "w", encoding="utf-8") as out:
@@ -242,62 +248,21 @@ class UpdateShTest(Harness):
         self.assertFalse(linked, out)
         self.assertTrue("[WARNING]" in out and "leaves it alone" in out, out)
 
-    def test_the_elastic_check_comes_before_the_tpot_setup(self):
-        main = read("update.sh").split("\nfuREMOVE_DROPPED_SERVICES\n", 1)[1]     # the main section
-        self.assertLess(main.index("\nfuCHECK_ELASTIC\n"), main.index("\nfuTPOT_SETUP\n"))
-
-    @staticmethod
-    def check_elastic():
-        return re.search(r"function fuCHECK_ELASTIC \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
-
-    def test_the_trap_only_covers_the_question(self):
-        """Ctrl+C at the question of the Elasticsearch upgrade is a no (DataLossTest runs it)."""
-        text = self.check_elastic()
-        self.assertTrue(re.search(r"trap fuELASTIC_REFUSED INT\n\s*if fuLOSS_CONFIRM elastic .*\n\s*then\n"
-                                  r"\s*trap - INT\n", text), text[-900:])
-        refused = re.search(r"function fuELASTIC_REFUSED \(\) \{\n\ttrap - INT\n", read("update.sh"))
-        self.assertTrue(refused)
-        # the append of the Elasticsearch data (Ctrl+C is a no there as well) puts back the trap it found
-        # on both of its ways out, the rest of update.sh has the five above
-        append = re.search(r"function fuAPPEND_ES_DATA \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
-        self.assertEqual(len(re.findall(r'eval "\$\{myTRAP:-trap - INT\}"', append)), 2)
-        # the step through 8.19: INT, TERM and HUP only end it, its cleanup cannot be stopped, the traps it
-        # found come back; Ctrl+C from its question up to the step is a refusal, after it the trap goes
-        step = re.search(r"function fuES_STEP_819 \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
-        self.assertIn("trap 'myES_STEP_STOPPED=\"1\"' INT TERM HUP", step)
-        self.assertTrue(re.search(r"trap '' INT TERM HUP\n\tfuES_STEP_CLEANUP \"\$1\"\n"
-                                  r"\teval \"\$\{myTRAP_INT:-trap - INT\}\"\n\teval \"\$\{myTRAP_TERM:-trap - TERM\}\"\n"
-                                  r"\teval \"\$\{myTRAP_HUP:-trap - HUP\}\"", step), step)
-        block = re.search(r"trap fuES_STEP_REFUSED INT\n\s*fuLOSS_CONFIRM elastic-step .*?\n\s*trap - INT\n"
-                          r"\s*fuDID ok \"Elasticsearch data upgraded", text, re.S)
-        self.assertTrue(block, text[-900:])
-        self.assertEqual(re.findall(r"trap .*INT", block.group(0)), ["trap fuES_STEP_REFUSED INT", "trap - INT"])
-        self.assertTrue(re.search(r"function fuES_STEP_REFUSED \(\) \{\n\ttrap - INT\n", read("update.sh")))
-        # the question about a compose file of your own: Ctrl+C there is a no, the trap it found comes back;
-        # its cancel lets the rollback finish
-        choice = re.search(r"function fuADOPT_ASK \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
-        self.assertEqual(re.findall(r"trap .*INT", choice), ["trap -p INT", "trap 'myADOPT_INT=\"1\"' INT",
-                                                             "trap - INT"])
-        self.assertIn('eval "${myTRAP:-trap - INT}"', choice)
-        cancel = re.search(r"function fuADOPT_CANCEL \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
-        self.assertTrue(re.search(r"trap '' INT\n\s*fuROLLBACK_CHECKOUT \|\| myRC=\$\?\n\s*trap - INT\n", cancel), cancel)
+    def test_the_trap_only_covers_the_way_back(self):
         # the way back after a refusal behind an earlier updater cannot be stopped halfway
         refused = re.search(r"function fuPLATFORM_REFUSED \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
         self.assertEqual(re.findall(r"trap .*INT.*", refused), ["trap '' INT TERM HUP", "trap - INT TERM HUP"])
-        rest = read("update.sh").replace(append, "").replace(step, "").replace(choice, "").replace(cancel, "")
-        rest = rest.replace(refused, "")
-        self.assertEqual(len(re.findall(r"trap .*INT", rest)), 8)
+        rest = read("update.sh").replace(refused, "")
+        self.assertEqual(re.findall(r"trap .*INT", rest), [])
 
     def test_the_refusal_never_names_full(self):
         """The update.sh of the release before makes room for --full by deleting older backups without a
-        question: no hint or summary item of the Elasticsearch check sends anyone there."""
+        question: no hint or summary item of a refusal sends anyone there."""
         text = read("update.sh")
-        for name in ("fuCHECK_ELASTIC", "fuELASTIC_REFUSED", "fuES_ROOM_TEXT", "fuES_ACCEPT_TEXT",
-                     "fuAPPEND_ES_DATA", "fuRESTART_AFTER_REFUSAL", "fuES_STEP_REFUSED_ITEMS", "fuES_STEP_RESTORE_ITEMS",
-                     "fuES_STEP_MANUAL", "fuES_STEP_ROOM", "fuES_STEP_819", "fuES_STEP_RESTORE_TEXT"):
+        for name in ("fuRESTART_AFTER_REFUSAL",):
             body = re.search(rf"function {name} \(\) \{{.*?\n\}}", text, re.S).group(0)
             said = [line for line in body.splitlines()
-                    if re.search(r"fuUI_(HINT|WARN|ERROR|OK)|fuDID|echo \"|myTEXT=|myES_APPEND_WHY=", line)]
+                    if re.search(r"fuUI_(HINT|WARN|ERROR|OK)|fuDID|echo \"|myTEXT=", line)]
             with self.subTest(name=name):
                 self.assertTrue(said)
                 self.assertFalse([line for line in said if "--full" in line], said)
@@ -725,6 +690,7 @@ class RestoreRetentionTest(RestoreScriptHarness):
         result = self.bash(script, terminal=terminal)
         return result.stdout + result.stderr
 
+
     def test_a_shorter_policy_without_terminal_is_not_put_back(self):
         out = self.elastic("365d", "30d")
         self.assertEqual(self.puts(), "", out)
@@ -1019,192 +985,6 @@ class RestoreRetentionTest(RestoreScriptHarness):
         result = self.run_script(os.path.join(REPO, "restore.sh"), "--nonsense")
         self.assertEqual(result.returncode, 1)
         self.assertIn("--nonsense", result.stdout + result.stderr)
-
-
-# compose/customizer.py --adopt for restore.sh: the call into HOME/calls, the report on stdout, a SENSOR file
-# with fluentbit in -o (exit code from HOME/adopt_rc)
-RESTORE_ADOPT_STUB = textwrap.dedent('''\
-    import os, sys
-    home = os.environ["HOME"]
-    args = sys.argv[1:]
-    with open(os.path.join(home, "calls"), "a") as out:
-        out.write("customizer " + " ".join(args) + "\\n")
-    rc = int(open(os.path.join(home, "adopt_rc")).read()) if os.path.exists(os.path.join(home, "adopt_rc")) else 0
-    print("info: logstash replaced by fluentbit: a SENSOR sends its logs with Fluent Bit")
-    print("kept-out: logstash: environment X=1")
-    if rc == 0:
-        with open(args[args.index("-o") + 1], "w") as out:
-            out.write("# T-Pot: CUSTOM\\n# customizer: version=2 base=SENSOR\\nservices:\\n  fluentbit:\\n    image: x\\n")
-    sys.exit(rc)
-''')
-
-
-class RestoreSensorShipperTest(RestoreScriptHarness):
-    """E9: an archive of a SENSOR whose docker-compose.yml runs Logstash (24.04.1): restore.sh offers the
-    adaptation to fluentbit at a terminal (no is the default, -y does not adapt), otherwise the restored file
-    stays and the summary warns."""
-
-    E9 = ("This SENSOR still runs Logstash: the HIVE refuses its events until docker-compose.yml uses fluentbit "
-          "(tpot customize or update.sh --adapt-compose).")
-    LOGSTASH = "# T-Pot: SENSOR\nservices:\n  logstash:\n    image: dtagdevsec/logstash:24.04.1\n"
-
-    def setUp(self):
-        super().setUp()
-        compose = os.path.join(self.tpotce, "compose")
-        os.makedirs(compose)
-        with open(os.path.join(compose, "customizer.py"), "w", encoding="utf-8") as out:
-            out.write(RESTORE_ADOPT_STUB)
-        with open(os.path.join(compose, "tpot_services.yml"), "w", encoding="utf-8") as out:
-            out.write("services:\n  fluentbit:\n    image: x\n  logstash:\n    image: x\n")
-        # the venv of the T-Pot Manager: this Python
-        venv = os.path.join(self.home, "data", "tpotce", "venv", "bin")
-        os.makedirs(venv)
-        with open(os.path.join(venv, "python3"), "w", encoding="utf-8") as out:
-            out.write(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
-        os.chmod(os.path.join(venv, "python3"), 0o755)
-
-    def restore(self, env="TPOT_TYPE=SENSOR\n", compose=LOGSTASH, terminal=False):
-        manifest = MANIFEST.replace("24.04.2", "24.04.1")
-        members = {"MANIFEST": manifest, "env": env}
-        if compose is not None:
-            members["docker-compose.yml"] = compose
-        archive = make_backup(self.home, members)
-        result = self.bash(f"export XDG_DATA_HOME=\"$HOME/data\"\nmyARCHIVE='{archive}' myDO_CONFIG=1\n"
-                           "fuTMPDIR; fuTOC\nfuDO_CONFIG\nfuEND\n", terminal=terminal)
-        return result.stdout + result.stderr
-
-    def compose(self):
-        with open(os.path.join(self.tpotce, "docker-compose.yml"), encoding="utf-8") as handle:
-            return handle.read()
-
-    def calls(self):
-        path = os.path.join(self.home, "calls")
-        if not os.path.exists(path):
-            return ""
-        with open(path, encoding="utf-8") as handle:
-            return handle.read()
-
-    @unittest.skipUnless(yaml, "PyYAML is not installed")
-    def test_at_a_terminal_yes_adapts_to_fluentbit(self):
-        open(os.path.join(self.home, "yes"), "w").close()
-        out = self.restore(terminal=True)
-        self.assertIn("ASKED: --default no", out)
-        self.assertIn("  fluentbit:", self.compose())
-        self.assertNotIn("logstash", self.compose())
-        self.assertIn("--tpot-type SENSOR", self.calls())
-        self.assertIn("logstash replaced by fluentbit: a SENSOR sends its logs with Fluent Bit", out)
-        self.assertIn("not carried over: logstash: environment X=1", out)
-        self.assertIn("docker-compose.yml now sends with Fluent Bit instead of Logstash", out)
-        self.assertNotIn(f"[WARNING] - The configuration (.env and docker-compose.yml): {self.E9}", out)
-
-    @unittest.skipUnless(yaml, "PyYAML is not installed")
-    def test_no_at_a_terminal_or_no_terminal_keeps_the_file_and_warns(self):
-        for terminal in (True, False):
-            with self.subTest(terminal=terminal):
-                out = self.restore(terminal=terminal)
-                self.assertEqual(self.compose(), self.LOGSTASH)
-                self.assertEqual("ASKED: --default no" in out, terminal, out)
-                self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): "
-                                           f"{self.E9}"), 1, out)
-        # the customizer fails: the same warning
-        with open(os.path.join(self.home, "adopt_rc"), "w", encoding="utf-8") as out:
-            out.write("3")
-        open(os.path.join(self.home, "yes"), "w").close()
-        out = self.restore(terminal=True)
-        self.assertEqual(self.compose(), self.LOGSTASH)
-        self.assertNotIn("ASKED:", out)
-        self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): {self.E9}"),
-                         1, out)
-
-    def test_another_compose_file_with_logstash_only_warns(self):
-        """The restored .env names another compose file (never written by restore.sh): one that still runs
-        Logstash gets the summary warning of update.sh with its command, one without nothing."""
-        mine = "services:\n  logstash:\n    image: mine\n"
-        path = os.path.join(self.tpotce, "my-sensor.yml")
-        with open(path, "w", encoding="utf-8") as out:
-            out.write(mine)
-        env = "TPOT_TYPE=SENSOR\nTPOT_DOCKER_COMPOSE=./my-sensor.yml\n"
-        python = os.path.join(self.home, "data", "tpotce", "venv", "bin", "python3")
-        text = ("This SENSOR still runs Logstash: the HIVE refuses its events until ./my-sensor.yml uses fluentbit "
-                f"(cd ~/tpotce && '{python}' compose/customizer.py --adopt './my-sensor.yml' --tpot-type SENSOR "
-                "-o './my-sensor.yml.fluentbit' writes the adapted file next to it; check it, then put it in place "
-                "of ./my-sensor.yml).")
-        for compose in (self.LOGSTASH, "# T-Pot: SENSOR\nservices:\n  fluentbit:\n    image: x\n"):
-            with self.subTest(compose=compose):
-                out = self.restore(env=env, compose=compose, terminal=True)
-                self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): {text}"),
-                                 1, out)
-                self.assertNotIn("ASKED:", out)
-                self.assertEqual(self.calls(), "")
-                with open(path, encoding="utf-8") as handle:
-                    self.assertEqual(handle.read(), mine)
-        with open(path, "w", encoding="utf-8") as out:
-            out.write("services:\n  fluentbit:\n    image: x\n")
-        self.assertNotIn("Logstash", self.restore(env=env, terminal=True))
-
-    def test_env_only_archive_warns(self):
-        """An archive with .env but no docker-compose.yml: the .env naming a compose file that runs Logstash
-        still gets the summary warning, once."""
-        with open(os.path.join(self.tpotce, "other.yml"), "w", encoding="utf-8") as out:
-            out.write("services:\n  logstash:\n    image: mine\n")
-        python = os.path.join(self.home, "data", "tpotce", "venv", "bin", "python3")
-        text = ("This SENSOR still runs Logstash: the HIVE refuses its events until ./other.yml uses fluentbit "
-                f"(cd ~/tpotce && '{python}' compose/customizer.py --adopt './other.yml' --tpot-type SENSOR "
-                "-o './other.yml.fluentbit' writes the adapted file next to it; check it, then put it in place "
-                "of ./other.yml).")
-        out = self.restore(env="TPOT_TYPE=SENSOR\nTPOT_DOCKER_COMPOSE=./other.yml\n", compose=None)
-        self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): {text}"), 1, out)
-
-    def test_env_only_archive_does_not_adapt_the_present_compose_file(self):
-        """An archive without docker-compose.yml: the checkout's docker-compose.yml that runs Logstash is no file
-        this restore wrote and no archive holds, so it is not adapted (no --adopt, no question), even with a yes
-        at hand; the summary warns."""
-        with open(os.path.join(self.tpotce, "docker-compose.yml"), "w", encoding="utf-8") as out:
-            out.write(self.LOGSTASH)
-        open(os.path.join(self.home, "yes"), "w").close()
-        out = self.restore(compose=None, terminal=True)
-        self.assertEqual(self.compose(), self.LOGSTASH)
-        self.assertNotIn("ASKED:", out)
-        self.assertEqual(self.calls(), "")
-        self.assertNotIn("archive keeps", out)
-        self.assertIn("WARN: This SENSOR runs Logstash: from this release on a SENSOR sends with Fluent Bit", out)
-        self.assertIn("HINT: This restore did not write docker-compose.yml, so it is not adapted here.", out)
-        self.assertEqual(out.count(f"### [WARNING] - The configuration (.env and docker-compose.yml): {self.E9}"),
-                         1, out)
-
-    def test_no_check_when_the_configuration_was_not_restored(self):
-        """docker-compose.yml of the archive or its .env could not be restored: no shipper check at all."""
-        with open(os.path.join(self.tpotce, ".env"), "w", encoding="utf-8") as out:
-            out.write("TPOT_TYPE=SENSOR\n")
-        with open(os.path.join(self.tpotce, "docker-compose.yml"), "w", encoding="utf-8") as out:
-            out.write(self.LOGSTASH)
-        open(os.path.join(self.home, "yes"), "w").close()
-        real = shutil.which("tar") or "/usr/bin/tar"
-        for name, member in (("compose not restored", "docker-compose.yml"), ("env not restored", "env")):
-            with self.subTest(name):
-                self.fake("tar", f'#!/bin/sh\nfor a; do l="$a"; done\n[ "$1" = xf ] && [ "$l" = {member} ] '
-                                 f'&& exit 2\nexec {real} "$@"\n')
-                out = self.restore(terminal=True)
-                self.assertIn(f"Could not restore {'.env' if member == 'env' else member}.", out)
-                self.assertEqual(self.compose(), self.LOGSTASH)
-                self.assertEqual(self.calls(), "")
-                self.assertNotIn("Logstash", out)
-
-    def test_nothing_to_do(self):
-        """A HIVE with logstash, a SENSOR with fluentbit, a checkout without fluentbit: no question, no warning."""
-        fluent = "# T-Pot: SENSOR\nservices:\n  fluentbit:\n    image: x\n"
-        for name, env, compose, catalogue in (("HIVE", "TPOT_TYPE=HIVE\n", self.LOGSTASH, True),
-                                              ("fluentbit", "TPOT_TYPE=SENSOR\n", fluent, True),
-                                              ("older checkout", "TPOT_TYPE=SENSOR\n", self.LOGSTASH, False)):
-            with self.subTest(name):
-                if not catalogue:
-                    with open(os.path.join(self.tpotce, "compose", "tpot_services.yml"), "w",
-                              encoding="utf-8") as out:
-                        out.write("services:\n  logstash:\n    image: x\n")
-                out = self.restore(env=env, compose=compose, terminal=True)
-                self.assertEqual(self.compose(), compose)
-                self.assertEqual(self.calls(), "")
-                self.assertNotIn("Logstash", out)
 
 
 # tar for restore.sh: what extracts data/* is recorded in HOME/tar_calls and does nothing, the rest
@@ -1858,142 +1638,6 @@ class BuilderTest(Harness):
             self.assertTrue("no such file" in handle.read())
 
 
-class MigrateRetentionTest(unittest.TestCase):
-    """update.sh fuMIGRATE_RETENTION: the retention of the existing ILM policy goes into .env once."""
-
-    def run_migration(self, old_env, policy, read_only=False):
-        with tempfile.TemporaryDirectory() as tmp:
-            env, old, export = (os.path.join(tmp, n) for n in (".env", "old.env", "ilm_policy_tpot.json"))
-            with open(env, "w") as h:
-                h.write("TPOT_PERSISTENCE_CYCLES=30\nTPOT_ES_RETENTION=30\nTPOT_TYPE=HIVE\n")
-            if read_only:
-                os.chmod(env, 0o444)
-            if old_env is not None:                                    # None: the archive has no .env
-                with open(old, "w") as h:
-                    h.write(old_env)
-            if isinstance(policy, str):
-                with open(export, "w") as h:
-                    h.write(policy)
-            elif policy is not None:
-                with open(export, "w") as h:
-                    json.dump({"policy": policy}, h)
-            script = textwrap.dedent(f"""
-                fuUI_OK() {{ echo "OK: $*"; }}; fuUI_WARN() {{ echo "WARN: $*"; }}; fuUI_HINT() {{ echo "HINT: $*"; }}
-                eval "$(sed -n '/^function fuENV_VALUE ()/,/^}}/p; /^function fuMIGRATE_RETENTION ()/,/^}}/p' update.sh)"
-                fuMIGRATE_RETENTION '{env}' '{old}' '{export}'
-            """)
-            out = subprocess.run(["bash", "-c", script], cwd=REPO, capture_output=True, text=True).stdout
-            with open(env) as h:
-                return h.read(), out
-
-    def policy(self, min_age):
-        return {"phases": {"hot": {"min_age": "0ms", "actions": {}},
-                           "delete": {"min_age": min_age, "actions": {"delete": {}}}}}
-
-    def test_takes_the_days_of_the_policy(self):
-        env, out = self.run_migration("TPOT_PERSISTENCE_CYCLES=30\n", self.policy("365d"))
-        self.assertIn("TPOT_ES_RETENTION=365\n", env)
-        self.assertIn("365", out)
-
-    def test_no_delete_phase_is_off(self):
-        env, _ = self.run_migration("TPOT_TYPE=HIVE\n", {"phases": {"hot": {"min_age": "0ms", "actions": {}}}})
-        self.assertIn("TPOT_ES_RETENTION=off\n", env)
-
-    def test_keeps_a_value_the_old_env_already_had(self):
-        env, out = self.run_migration("TPOT_ES_RETENTION=30\n", self.policy("365d"))
-        self.assertIn("TPOT_ES_RETENTION=30\n", env)
-        self.assertEqual(out.strip(), "")
-
-    def test_without_export_it_is_left_empty_and_it_says_why(self):
-        # empty: T-Pot leaves the unknown policy alone, nothing can shorten it by one click
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", None)
-        self.assertIn("TPOT_ES_RETENTION=\n", env)
-        self.assertIn("WARN: TPOT_ES_RETENTION is left empty, T-Pot leaves the ILM policy tpot as it is; "
-                      "tpot elastic retention shows it, --adopt lets T-Pot manage it.", out)
-        self.assertNotIn("OK:", out)
-
-    def test_not_derivable_is_left_empty(self):
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", self.policy("36h"))
-        self.assertIn("TPOT_ES_RETENTION=\n", env)
-        self.assertIn("WARN: TPOT_ES_RETENTION is left empty", out)
-
-    def test_an_unreadable_export_is_left_empty(self):
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", "not json")
-        self.assertIn("TPOT_ES_RETENTION=\n", env)
-        self.assertIn("WARN: TPOT_ES_RETENTION is left empty", out)
-
-    def test_ok_only_when_the_value_was_written(self):
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", self.policy("365d"), read_only=True)
-        self.assertIn("TPOT_ES_RETENTION=30\n", env)
-        self.assertNotIn("OK:", out)
-        self.assertIn("WARN", out)
-
-    def test_without_the_old_env_nothing_is_written(self):
-        # whether the release before had the key is unknown, so the function leaves .env alone
-        env, out = self.run_migration(None, self.policy("365d"))
-        self.assertIn("TPOT_ES_RETENTION=30\n", env)
-        self.assertEqual(out.strip(), "")
-
-    def test_a_failed_write_of_the_same_value_is_no_ok_either(self):
-        env, out = self.run_migration("TPOT_TYPE=HIVE\n", self.policy("30d"), read_only=True)
-        self.assertIn("TPOT_ES_RETENTION=30\n", env)
-        self.assertNotIn("OK:", out)
-        self.assertIn("WARN: TPOT_ES_RETENTION could not be written", out)
-
-    def export_of(self, stage: bool, archive: bool):
-        """fuRETENTION_EXPORT with a stage file and/or an archive that has elastic/ilm_policy_tpot.json."""
-        with tempfile.TemporaryDirectory() as tmp:
-            work, src = os.path.join(tmp, "work"), os.path.join(tmp, "src")
-            os.makedirs(os.path.join(src, "elastic"))
-            os.makedirs(work)
-            with open(os.path.join(src, "elastic", "ilm_policy_tpot.json"), "w") as h:
-                json.dump({"policy": self.policy("365d")}, h)
-            with open(os.path.join(src, "env"), "w") as h:
-                h.write("TPOT_TYPE=HIVE\n")
-            tarball = os.path.join(tmp, "backup.tgz")
-            subprocess.run(["tar", "czf", tarball, "-C", src, "env"] + (["elastic"] if archive else []), check=True)
-            staged = os.path.join(work, "stage", "elastic", "ilm_policy_tpot.json")
-            if stage:
-                os.makedirs(os.path.dirname(staged))
-                with open(staged, "w") as h:
-                    json.dump({"policy": self.policy("90d")}, h)
-            script = textwrap.dedent(f"""
-                myTMPDIR='{work}'
-                eval "$(sed -n '/^function fuRETENTION_EXPORT ()/,/^}}/p' update.sh)"
-                fuRETENTION_EXPORT '{staged}' '{tarball}'
-            """)
-            result = subprocess.run(["bash", "-c", script], cwd=REPO, capture_output=True, text=True)
-            path = result.stdout.strip()
-            content = ""
-            if path:
-                with open(path) as h:
-                    content = json.load(h)["policy"]["phases"]["delete"]["min_age"]
-            return path, content, work
-
-    def test_export_from_the_stage(self):
-        path, content, work = self.export_of(stage=True, archive=True)
-        self.assertEqual(path, os.path.join(work, "stage", "elastic", "ilm_policy_tpot.json"))
-        self.assertEqual(content, "90d")
-
-    def test_export_from_the_archive_when_the_stage_has_none(self):
-        # a restarted run (fuSELFUPDATE) has a new myTMPDIR without the stage
-        path, content, work = self.export_of(stage=False, archive=True)
-        self.assertEqual(path, os.path.join(work, "elastic", "ilm_policy_tpot.json"))
-        self.assertEqual(content, "365d")
-
-    def test_no_export_anywhere(self):
-        path, _content, _work = self.export_of(stage=False, archive=False)
-        self.assertEqual(path, "")
-
-    def test_restore_uses_the_export_function(self):
-        with open(os.path.join(REPO, "update.sh")) as h:
-            text = h.read()
-        body = text[text.index("function fuRESTORE ()"):]
-        body = body[:body.index("\n}\n")]
-        self.assertIn("fuRETENTION_EXPORT", body)
-        self.assertNotIn('-C "${myTMPDIR}" elastic/', body)
-
-
 # A df of GNU coreutils (-B1 --output=size|avail|pcent): the sizes in the files df_size and df_avail
 # of HOME (plus what the archives of HOME/sizes that are gone took, unless HOME/df_frozen), the
 # use in df_pcent. macOS has no -B1, the T-Pot host runs GNU
@@ -2004,24 +1648,10 @@ DF = ('#!/bin/sh\ncase "$*" in\n  *size*) echo "1B-blocks"; cat "$HOME/df_size" 
       '    fi\n    echo "$a" ;;\n'
       '  *pcent*) echo "Use%"; cat "$HOME/df_pcent" 2>/dev/null || echo " 40%" ;;\nesac\n')
 # du -k <file>: the KiB of the file from HOME/sizes ("<name> <kib>" per line); du -scb (fuBACKUP_SIZE)
-# says what HOME/need holds; du -sb (fuES_DATA_FITS, the Elasticsearch data) what HOME/es_need holds,
-# without it the size cannot be read. It answers for any path, also one that does not exist
+# says what HOME/need holds. It answers for any path, also one that does not exist
 DU = ('#!/bin/sh\nfor a; do f="$a"; done\n'
-      'case "$1" in -sb) [ -f "$HOME/es_need" ] || exit 1; printf "%s\\t%s\\n" "$(cat "$HOME/es_need")" "$f"; exit 0 ;; esac\n'
       'case "$1" in -s*b) echo "$(cat "$HOME/need" 2>/dev/null || echo 1)\ttotal"; exit 0 ;; esac\n'
       'k=$(sed -n "s|^${f##*/} ||p" "$HOME/sizes" 2>/dev/null)\necho "${k:-1}\t$f"\n')
-
-
-# The functions of update.sh that put the Elasticsearch data into the archive of the run (fuCHECK_ELASTIC)
-# and start T-Pot again after a refusal
-ES_APPEND = ("fuSAME_DIR", "fuSAME_FS", "fuES_DATA_FITS", "fuARCHIVE_HAS_ES_DATA", "fuARCHIVE_NAME",
-             "fuARCHIVE_LIST", "fuROTATE", "fuARCHIVE_RENAMED", "fuAPPEND_ES_DATA", "fuRESTART_AFTER_REFUSAL",
-             "fuDONE_ROLLED_BACK", "fuES_COPY_TO", "fuES_UPGRADE_TEXT",
-             "fuES_ROOM_TEXT", "fuES_ACCEPT_TEXT", "fuES_STEP_REFUSED_ITEMS", "fuES_STEP_RESTORE_ITEMS",
-             # the step of the data of an Elasticsearch before 8.19 through 8.19
-             "fuES_NEEDS_STEP", "fuES_STEP_WHAT", "fuES_STEP_RESTORE_TEXT", "fuES_STEP_TEXT", "fuES_STEP_COMMANDS",
-             "fuES_STEP_LINE", "fuES_STEP_MANUAL",
-             "fuES_STEP_REFUSED", "fuES_STEP_ROOM", "fuES_STEP_WAIT", "fuES_STEP_CLEANUP", "fuES_STEP_819")
 
 
 class DataLossTest(Harness):
@@ -2052,7 +1682,7 @@ class DataLossTest(Harness):
 
     @staticmethod
     def functions(*names):
-        """The functions of update.sh, as the tests of fuMIGRATE_RETENTION take them."""
+        """The functions of update.sh, taken from the file with sed."""
         selectors = " ".join(f"-e '/^function {n} ()/,/^}}/p'" for n in names)
         return f'eval "$(sed -n {selectors} update.sh)"\n'
 
@@ -2162,212 +1792,7 @@ class DataLossTest(Harness):
         self.assertFalse(os.path.exists(self.backups))
         self.assertNotIn("@@tpot loss", result.stdout)
 
-    # --- the Elasticsearch upgrade -----------------------------------------------------------------
-
-    def elastic(self, archive_has_data, extra="", stub_confirm="", env=""):
-        os.makedirs(os.path.join(self.tpotce, "docker", "elk", "elasticsearch"), exist_ok=True)
-        with open(os.path.join(self.tpotce, "docker", "elk", "elasticsearch", "Dockerfile"), "w") as out:
-            out.write("FROM alpine\nARG ES_VER=9.1.0\n")
-        with open(os.path.join(self.tpotce, "docker-compose.yml"), "w") as out:
-            out.write("services:\n  elasticsearch:\n    image: x\n")
-        with open(os.path.join(self.tpotce, ".env"), "w") as out:
-            out.write("TPOT_REPO=ghcr.io/telekom-security\nTPOT_VERSION=24.04.2\n" + env)
-        return textwrap.dedent(f"""
-            myOLDVERSION=24.04.1 myARCHIVE="$HOME/tpot_backups/x.tar"
-            docker () {{ [ "$1 $2" = "image inspect" ] && printf 'PATH=/bin\\nES_VER=8.19.0\\n'; }}
-            tar () {{ {"return 0" if archive_has_data else "return 1"}; }}
-            fuROLLBACK_CHECKOUT () {{ echo "ROLLBACK"; return 0; }}
-            fuCAN_ROLLBACK () {{ return 0; }}
-            fuSTART_TPOT () {{ echo "STARTED"; return 0; }}
-            trap '[ -z "${{myTMPDIR}}" ] || rm -rf "${{myTMPDIR}}"' EXIT
-        """) + extra + self.functions("fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuENV_VALUE", "fuDATA_PATH", "fuCOMPOSE_HAS",
-                                      "fuES_IMAGE_VERSION", "fuOLD_ES_VERSION", "fuELASTIC_REFUSED", "fuOLD_RELEASE_BACKUP",
-                                      "fuTMPDIR", "fuOLD_UPDATER_ARCHIVE", "fuOLD_UPDATER_FRESH", "fuOLD_UPDATER_READ",
-                                      "fuOLD_UPDATER_FILE", "fuARCHIVE_MEMBER", "fuARCHIVE_MEMBER_NAME", "fuARCHIVE_ENV",
-                                      *ES_APPEND, "fuCHECK_ELASTIC") \
-            + stub_confirm + 'fuCHECK_ELASTIC\necho "went on"\n'
-
-    def test_elastic_upgrade_without_full_refused_rolls_back(self):
-        result = self.bash(self.elastic(archive_has_data=False))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertIn("ROLLBACK", out)
-        self.assertNotIn("went on", out)
-        self.assertNotIn("ASKED", out)
-        self.assertIn("WARN: Elasticsearch 8.19.0 -> 9.1.0 upgrades the data in "
-                      f"{self.tpotce}/data/elk on the next start. This cannot be undone and the backup "
-                      "of this run does not hold it.", out)
-        self.assertIn("DID: fail: Not updated: the Elasticsearch upgrade was not confirmed, the checkout "
-                      "and the configuration are back.", out)
-        self.assertLess(out.index("sudo cp -a"), out.index("WARN: Elasticsearch 8.19.0"))   # the copy hint first
-
-    def test_elastic_upgrade_with_accept_goes_on(self):
-        result = self.bash(self.elastic(archive_has_data=False, extra="myACCEPT_LOSS=1\n"))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertIn("went on", out)
-        self.assertNotIn("ROLLBACK", out)
-        self.assertIn("(confirmed with --accept-data-loss)", out)
-
-    def test_elastic_upgrade_with_full_archive_needs_no_confirmation(self):
-        result = self.bash(self.elastic(archive_has_data=True))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertIn("went on", out)
-        self.assertNotIn("ASKED", out)
-        self.assertNotIn("ROLLBACK", out)
-        self.assertNotIn("Not confirmed", out)
-
-    def test_ctrl_c_at_the_elastic_question_is_a_no(self):
-        """Ctrl+C reaches bash and the question at once: the checkout goes back as for a no (the plain
-        question of ui.sh reads from a pipe here, the signal needs no terminal)."""
-        import signal
-        import time
-        asked = os.path.join(self.home, "asked")
-        stub = (f'source "{REPO}/installer/lib/ui.sh"; fuUI_INIT\n'
-                + self.HELPERS.replace('fuUI_CONFIRM () { echo "ASKED: $*"; return 1; }', "")
-                + f'fuLOSS_CONFIRM () {{ : > "{asked}"; fuUI_CONFIRM --default no "Accept?" < <(sleep 30 2>/dev/null); }}\n')
-        script = self.elastic(archive_has_data=False, stub_confirm=stub)
-        for attempt in range(5):
-            if os.path.exists(asked):
-                os.remove(asked)
-            proc = subprocess.Popen(["bash", "-c", self.HELPERS + script], cwd=REPO, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, universal_newlines=True, start_new_session=True,
-                                    stdin=subprocess.DEVNULL, env=self.environment())
-            deadline = time.time() + 30
-            while not os.path.exists(asked) and proc.poll() is None and time.time() < deadline:
-                time.sleep(0.01)
-            self.assertTrue(os.path.exists(asked), f"run {attempt}: the question did not come")
-            time.sleep(0.2)
-            os.killpg(proc.pid, signal.SIGINT)
-            out, _err = proc.communicate(timeout=20)
-            self.assertEqual(proc.returncode, 5, f"run {attempt}: {out}")
-            self.assertIn("ROLLBACK", out)
-            self.assertNotIn("went on", out)
-
-    # --- the upgrade from 24.04.1, a refusal with -s, a custom data path with --full -------------
-
-    # tar: the archive of this run has no Elasticsearch data, a .tgz in HOME is read for real
-    REAL_TGZ = 'tar () { case "$*" in *.tgz*) command tar "$@" ;; *) return 1 ;; esac; }\n'
-
-    def old_release_backup(self, member="data/elk/data/nodes/0", age=0, env="TPOT_VERSION=24.04.1\n", prefix=""):
-        """What the update.sh of 24.04.1 wrote: tar cvf of * and .env of ~/tpotce (data included) to
-        HOME/*.tgz; env=None leaves the .env out, prefix="./" names the members ./data, ./.env."""
-        path = os.path.join(self.home, "20261011090000_tpot_backup.tgz")
-        source = os.path.join(self.home, "src")
-        shutil.rmtree(source, ignore_errors=True)
-        os.makedirs(os.path.join(source, os.path.dirname(member)), exist_ok=True)
-        with open(os.path.join(source, member), "w", encoding="utf-8") as out:
-            out.write("x\n")
-        with tarfile.open(path, "w") as archive:           # plain tar despite the name, as 24.04.1 did
-            archive.add(os.path.join(source, member.split("/")[0]), arcname=prefix + member.split("/")[0])
-            if env is not None:
-                with open(os.path.join(source, ".env"), "w", encoding="utf-8", newline="") as out:
-                    out.write(env)
-                archive.add(os.path.join(source, ".env"), arcname=prefix + ".env")
-        if age:
-            os.utime(path, (time.time() - age, time.time() - age))
-        return path
-
-    def first_update(self, env_here=None, **archive):
-        """The run the update.sh of 24.04.1 restarted into: ~/tpotce is the release after its reset (.env of
-        24.04.2, committed), the archive holds the .env of 24.04.1 and the data. As in the run,
-        fuOLD_UPDATER_CONFIG comes first, then myOLDVERSION as fuRESTORE reads it, then the check.
-        env_here: a .env of the user's own after the reset (the second update)."""
-        script = self.elastic(archive_has_data=False, extra=self.REAL_TGZ)
-        with open(os.path.join(self.tpotce, "version"), "w") as out:
-            out.write("24.04.2\n")
-        git = ["git", "-C", self.tpotce, "-c", "user.email=t@t", "-c", "user.name=t"]
-        shutil.rmtree(os.path.join(self.tpotce, ".git"), ignore_errors=True)
-        subprocess.run(["git", "init", "-q", self.tpotce], check=True)
-        subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ["commit", "-q", "-m", "release"], check=True)
-        if env_here is not None:
-            with open(os.path.join(self.tpotce, ".env"), "w") as out:
-                out.write(env_here)
-        path = self.old_release_backup(**archive)
-        restore = read("update.sh").split("function fuRESTORE () {", 1)[1]
-        start = restore.index("\tmyOLDVERSION=$(grep")
-        oldversion = restore[start:restore.index("esac\n", start) + 5]
-        chain = (f'eval "$(sed -n \'/^fuUI_VERSION_GE () {{/,/^}}/p\' {REPO}/installer/lib/ui.sh)"\n'
-                 + self.functions("fuTMPDIR", "fuOLD_UPDATER_NEWEST", "fuOLD_UPDATER_UNREADABLE", "fuOLD_UPDATER_CONFIG")
-                 + 'trap \'[ -z "${myTMPDIR}" ] || rm -rf "${myTMPDIR}"\' EXIT\n'
-                 + 'myPREPARED=""\nfuOLD_UPDATER_CONFIG\n' + oldversion + 'echo "OLDVERSION=${myOLDVERSION}"\n')
-        tail = 'fuCHECK_ELASTIC\necho "went on"\n'
-        self.assertTrue(script.endswith(tail))
-        return path, script[:-len(tail)] + chain + tail
-
-    def test_the_first_update_from_24_04_1_takes_its_archive(self):
-        for name, kwargs in (("as 24.04.1 wrote it", {}),
-                             ("./ members and a quoted version", {"prefix": "./", "env": 'TPOT_VERSION="24.04.1"\n'}),
-                             ("a CR", {"env": "TPOT_VERSION=24.04.1\r\n"})):
-            with self.subTest(name):
-                archive, script = self.first_update(**kwargs)
-                result = self.bash(script)
-                out = result.stdout + result.stderr
-                self.assertEqual(result.returncode, 0, out)
-                self.assertIn(f"Your configuration of 24.04.1 is back from {archive}", out)
-                self.assertIn("OLDVERSION=24.04.1\n", out)
-                self.assertIn("went on", out)
-                self.assertIn(f"OK: The Elasticsearch data is in {archive}", out)
-                self.assertNotIn("ASKED", out)
-                self.assertNotIn("Not confirmed", out)
-
-    def test_the_second_update_after_24_04_1_does_not_take_it(self):
-        """The update after the one from 24.04.1, within a day: .env is the user's of 24.04.2."""
-        _archive, script = self.first_update(env_here="TPOT_REPO=ghcr.io/telekom-security\nTPOT_VERSION=24.04.2\n"
-                                                      "WEB_USER=bWluZQ==\n")
-        result = self.bash(script)
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertNotIn("is back from", out)
-        self.assertIn("OLDVERSION=24.04.2\n", out)
-        self.assertNotIn("The Elasticsearch data is in", out)
-        self.assertIn("ROLLBACK", out)
-
-    def test_a_backup_of_24_04_1_counts_only_fresh_with_the_data_and_the_data_path(self):
-        for name, kwargs, env in (("old", {"age": 25 * 3600}, ""),
-                                  ("no data", {"member": "data/uuid"}, ""),
-                                  ("another data path", {}, f"TPOT_DATA_PATH={self.home}/elsewhere\n")):
-            with self.subTest(name):
-                for left in os.listdir(self.home):
-                    if left.endswith(".tgz"):
-                        os.remove(os.path.join(self.home, left))
-                self.old_release_backup(**kwargs)
-                result = self.bash(self.elastic(archive_has_data=False, extra=self.REAL_TGZ, env=env))
-                self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
-                self.assertNotIn("The Elasticsearch data is in", result.stdout)
-
-    def test_a_backup_of_24_04_1_counts_only_for_the_version_that_ran_before(self):
-        for name, kwargs, old in (("the second update after 24.04.1", {}, "24.04.2"),
-                                  ("an .env of another version", {"env": "TPOT_VERSION=24.04.0\n"}, "24.04.1"),
-                                  ("an .env without the version", {"env": "TPOT_REPO=x\n"}, "24.04.1"),
-                                  ("no .env", {"env": None}, "24.04.1")):
-            with self.subTest(name):
-                for left in os.listdir(self.home):
-                    if left.endswith(".tgz"):
-                        os.remove(os.path.join(self.home, left))
-                self.old_release_backup(**kwargs)
-                script = self.elastic(archive_has_data=False, extra=self.REAL_TGZ).replace(
-                    "myOLDVERSION=24.04.1", f"myOLDVERSION={old}", 1)
-                result = self.bash(script)
-                self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
-                self.assertNotIn("The Elasticsearch data is in", result.stdout)
-
-    def test_no_rollback_says_a_no_cannot_stop_the_upgrade(self):
-        result = self.bash(self.elastic(archive_has_data=False, stub_confirm="fuCAN_ROLLBACK () { return 1; }\n"))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        flat = " ".join(out.split())
-        self.assertIn("The checkout is already the new release", flat)
-        self.assertIn("declining cannot prevent that upgrade on the next start of T-Pot.", flat)
-        self.assertIn(f"copy {self.tpotce}/data/elk/data first (sudo cp -a {self.tpotce}/data/elk/data "
-                      f"{self.backups}/elk_data_8.19.0), then run the update again.", flat)
-        self.assertNotIn("answer no, copy it", out)                   # a no does not keep the data as it is
-        self.assertNotIn("ROLLBACK", out)
-        self.assertNotIn("STARTED", out)
-        self.assertIn("DID: fail: Not updated: the Elasticsearch upgrade was not confirmed. The checkout is already "
-                      "the new release, the next start of T-Pot upgrades the data: T-Pot stays stopped.", out)
+    # --- the rollback after a refusal ---------------------------------------------------------------
 
     def test_can_rollback_is_the_check_of_the_rollback(self):
         function = re.search(r"function fuCAN_ROLLBACK \(\) \{.*?\n\}", read("update.sh"), re.S).group(0)
@@ -2387,38 +1812,6 @@ class DataLossTest(Harness):
                 self.assertIn(f"rc={expected}", result.stdout, result.stdout + result.stderr)
         self.assertIn("if ! fuCAN_ROLLBACK;", re.search(r"function fuROLLBACK_CHECKOUT \(\) \{.*?\n\}",
                                                      read("update.sh"), re.S).group(0))
-
-    def test_a_refusal_with_start_starts_the_old_release(self):
-        result = self.bash(self.elastic(archive_has_data=False, extra="mySTART=1\n"))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertLess(out.index("ROLLBACK"), out.index("STARTED"))
-        self.assertIn("DID: ok: T-Pot runs again, on the release from before this update.", out)
-
-    def test_a_refusal_without_start_keeps_it_stopped(self):
-        result = self.bash(self.elastic(archive_has_data=False))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertNotIn("STARTED", out)
-        self.assertIn("DID: next: Copy ", out)
-
-    def test_a_refusal_with_start_but_no_rollback_does_not_start(self):
-        result = self.bash(self.elastic(archive_has_data=False, extra="mySTART=1\n",
-                                        stub_confirm='fuROLLBACK_CHECKOUT () { echo "ROLLBACK"; return 1; }\n'))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertNotIn("STARTED", out)
-
-    def test_full_with_a_custom_data_path_needs_no_question(self):
-        """The --full archive this run wrote (no handover) holds the data folder that runs, wherever it is."""
-        full = 'myFULL=1 myARCHIVE="$HOME/tpot_backups/20261014101010_tpot_backup_full.tar"\n'
-        result = self.bash(self.elastic(archive_has_data=True, env=f"TPOT_DATA_PATH={self.home}/custom\n",
-                                        extra=full))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, out)
-        self.assertIn("went on", out)
-        self.assertNotIn("Not confirmed", out)
-        self.assertIn("OK: The Elasticsearch data is in", out)
 
     def test_no_pause_left(self):
         text = read("update.sh")
@@ -2474,25 +1867,22 @@ class DataLossTest(Harness):
     # --- the check before an update ----------------------------------------------------------------
 
     def target(self):
-        """An origin one commit ahead of ~/tpotce: Elasticsearch 9.1.0, the images :24.04.3."""
+        """An origin one commit ahead of ~/tpotce: the images :24.04.3."""
         git = ["-c", "user.email=t@t", "-c", "user.name=t"]
         origin = os.path.join(self.home, "origin")
-        os.makedirs(os.path.join(origin, "docker", "elk", "elasticsearch"))
+        os.makedirs(origin)
         subprocess.run(["git", "init", "-q", origin], check=True)
         subprocess.run(["git", "-C", origin, "checkout", "-q", "-b", "master"], check=True)
-        dockerfile = os.path.join(origin, "docker", "elk", "elasticsearch", "Dockerfile")
 
-        def commit(es, tag):
-            with open(dockerfile, "w") as out:
-                out.write(f"ARG ES_VER={es}\n")
+        def commit(tag):
             with open(os.path.join(origin, "env.example"), "w") as out:
                 out.write(f"TPOT_REPO=ghcr.io/telekom-security\nTPOT_VERSION={tag}\n")
             subprocess.run(["git", "-C", origin, "add", "-A"], check=True)
             subprocess.run(["git", "-C", origin] + git + ["commit", "-q", "-m", tag], check=True)
-        commit("8.19.0", "24.04.2")
+        commit("24.04.2")
         shutil.rmtree(self.tpotce)
         subprocess.run(["git", "clone", "-q", origin, self.tpotce], check=True)
-        commit("9.1.0", "24.04.3")
+        commit("24.04.3")
         with open(os.path.join(self.tpotce, ".env"), "w") as out:
             out.write("TPOT_REPO=ghcr.io/telekom-security\nTPOT_VERSION=24.04.2\n")
         with open(os.path.join(self.tpotce, "docker-compose.yml"), "w") as out:
@@ -2502,7 +1892,6 @@ class DataLossTest(Harness):
         return origin
 
     CHECK = textwrap.dedent("""
-        fuCOMPOSE_LOSS () { :; }
         docker () {
           local myA=""
           case "$1 $2" in
@@ -2510,20 +1899,13 @@ class DataLossTest(Harness):
               printf '%s\\n' ghcr.io/telekom-security/elasticsearch:24.04.2 ghcr.io/telekom-security/mine:24.04.2 ;;
             "image inspect")
               for myA; do :; done
-              case "$4" in
-                *Env*) printf 'ES_VER=8.19.0\\n' ;;
-                *) case "${myA}" in *mine*) ;; *) echo "${myA%:*}@sha256:aaa" ;; esac ;;
-              esac ;;
+              case "${myA}" in *mine*) ;; *) echo "${myA%:*}@sha256:aaa" ;; esac ;;
             "buildx imagetools") echo "sha256:aaa" ;;
           esac
         }
     """)
     CHECK_FUNCTIONS = ("fuLOSS_ADD", "fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuDROP_OLDEST", "fuBACKUP_SIZE", "fuNO_ROOM",
-                       "fuCHECK_BACKUP_SPACE", "fuES_DATA_FITS", "fuES_COPY_TO", "fuES_UPGRADE_TEXT", "fuSAME_FS", "fuES_NEEDS_STEP", "fuES_STEP_WHAT", "fuES_STEP_TEXT",
-                       "fuENV_VALUE", "fuDATA_PATH", "fuCOMPOSE_HAS", "fuES_IMAGE_VERSION", "fuOLD_ES_VERSION", "fuIMAGE_PULLABLE", "fuSORT_IMAGES",
-                       # the archive of 24.04.1 is there to be found, the check must not take it
-                       "fuOLD_RELEASE_BACKUP", "fuOLD_UPDATER_ARCHIVE", "fuOLD_UPDATER_FRESH", "fuOLD_UPDATER_READ",
-                       "fuOLD_UPDATER_FILE", "fuARCHIVE_MEMBER", "fuARCHIVE_MEMBER_NAME", "fuARCHIVE_ENV",
+                       "fuCHECK_BACKUP_SPACE", "fuIMAGE_PULLABLE", "fuSORT_IMAGES",
                        "fuLOCAL_IMAGES_TEXT", "fuUNSURE_IMAGES_TEXT", "fuIMAGES", "fuLOSS_TARGET", "fuCHECK_DATA_LOSS")
 
     def check(self, extra=""):
@@ -2537,44 +1919,15 @@ class DataLossTest(Harness):
         return subprocess.run(["git", "-C", self.tpotce, "rev-parse", "HEAD"], capture_output=True,
                               universal_newlines=True).stdout
 
-    def test_check_mode_finds_the_elastic_upgrade_and_the_local_images(self):
+    def test_check_mode_finds_the_local_images(self):
         self.target()
         head = self.head()
         out, lines = self.check()
         self.assertIn("rc=3", out)
-        self.assertEqual([line.split()[2] for line in lines], ["elastic", "images"], out)
-        self.assertIn("8.19.0 -> 9.1.0", lines[0])
+        self.assertEqual([line.split()[2] for line in lines], ["images"], out)
         self.assertIn("1 image(s) built here cannot be pulled again: ghcr.io/telekom-security/mine:24.04.2",
-                      lines[1])
+                      lines[0])
         self.assertEqual(self.head(), head)                             # fetched, not moved
-
-    def test_check_mode_with_full_has_no_elastic_finding(self):
-        self.target()
-        os.makedirs(os.path.join(self.tpotce, "data", "elk", "data"))
-        out, lines = self.check(extra="myFULL=1\n")
-        self.assertEqual([line.split()[2] for line in lines], ["images"], out)
-
-    def test_check_mode_with_full_and_a_custom_data_path_has_no_elastic_finding(self):
-        self.target()
-        custom = os.path.join(self.home, "custom")
-        os.makedirs(os.path.join(custom, "elk", "data"))
-        with open(os.path.join(self.tpotce, ".env"), "a") as out:
-            out.write(f"TPOT_DATA_PATH={custom}\n")
-        out, lines = self.check(extra="myFULL=1\n")
-        self.assertEqual([line.split()[2] for line in lines], ["images"], out)
-
-    def test_check_mode_never_takes_a_backup_of_24_04_1(self):
-        """The check runs for a T-Pot past 24.04.1: a fresh archive of that updater belongs to an update
-        before this one, whatever its .env names."""
-        for version in ("24.04.2", "24.04.1"):
-            with self.subTest(version=version):
-                shutil.rmtree(os.path.join(self.home, "origin"), ignore_errors=True)
-                self.target()
-                archive = self.old_release_backup(env=f"TPOT_VERSION={version}\n")
-                out, lines = self.check()
-                self.assertEqual([line.split()[2] for line in lines], ["elastic", "images"], out)
-                self.assertIn("8.19.0 -> 9.1.0", lines[0])
-                self.assertNotIn(archive, out)
 
     def test_check_mode_says_error_without_a_target(self):
         self.target()
@@ -2665,33 +2018,7 @@ class DataLossTest(Harness):
         # the exit codes of the check: found, nothing found, cannot tell
         self.assertIn("Exit 0: nothing found, 3: found, 1: it cannot tell.", flat)
 
-    def test_help_and_menu_name_adapt_compose(self):
-        """--adapt-compose of update.sh: its help, tpot update -h and the question of the T-Pot Manager say
-        the same: a compose file of your own is adapted after a yes, without a terminal with the option."""
-        result = self.run_script(os.path.join(REPO, "update.sh"), "-h")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(re.search(r"^  --adapt-compose  ", result.stdout, re.M), result.stdout)
-        flat = " ".join(result.stdout.split())
-        self.assertIn("[--accept-data-loss-file <file>] [--adapt-compose]", flat)
-        self.assertIn("For a docker-compose.yml of your own (no edition, not built by compose/customizer.py), and "
-                      "on a SENSOR whose compose file still runs Logstash (adapted to fluentbit): back up your "
-                      "compose file and adapt it to this release without a question; what the run lists as "
-                      "kept-out is not carried over. At a terminal the run asks (default: cancel, on the SENSOR: "
-                      "keep), -y does not choose.", flat)
-        self.assertIn("A file of the customizer before v2 (# T-Pot: CUSTOM EDITION) is rebuilt without a question.",
-                      flat)
-        cli = " ".join(read("tpotctl/cli.py").split())
-        self.assertIn('"your own, or one of a SENSOR that still runs Logstash, it adapts after a yes, " '
-                      '"without a terminal with --adapt-compose)"', cli)
-        app = " ".join(read("tpotctl/app.py").split())
-        self.assertIn("Adapt lets update.sh back up your compose file and adapt it to this release (update.sh "
-                      '" "--adapt-compose)', app)
-        self.assertIn('args = list(args) + ["--adapt-compose"]', app)
-        # the text of the run where the option (or the choice) takes it
-        self.assertIn('"--adapt-compose: back up your compose file and adapt it to this release; the kept-out list '
-                      'above is not carried over."', read("update.sh"))
-
-    # --- one data path, the old Elasticsearch under every registry ---------------------------------
+    # --- one data path -----------------------------------------------------------------------------
 
     def data_path(self, script, line):
         """fuDATA_PATH of update.sh or restore.sh with this TPOT_DATA_PATH line in ~/tpotce/.env."""
@@ -2722,25 +2049,6 @@ class DataLossTest(Harness):
             function = re.search(r"function fuDATA_PATH \(\) \{.*?\n\}", read(script), re.S).group(0)
             return function.split('local myPATH=""', 1)[1]
         self.assertEqual(body("update.sh"), body("restore.sh"))
-
-    def test_the_old_elasticsearch_is_found_under_every_registry(self):
-        """An installation that just moved from dtagdevsec to ghcr: its old images are dtagdevsec's."""
-        docker = ('myREPOS="dtagdevsec ghcr.io/telekom-security"\n'
-                  'docker () { case "$1 $2 $*" in "image inspect"*dtagdevsec/elasticsearch:24.04.1) '
-                  "printf 'ES_VER=8.19.0\\n' ;; esac; }\n")
-        result = self.bash(self.elastic(archive_has_data=False, stub_confirm=docker))
-        out = result.stdout + result.stderr
-        self.assertIn("HINT: Elasticsearch 8.19.0 -> 9.1.0.", out)
-        self.assertNotIn("Cannot tell which Elasticsearch version ran so far", out)
-
-    def test_check_mode_finds_the_old_elasticsearch_under_every_registry(self):
-        self.target()
-        docker = ('myREPOS="dtagdevsec ghcr.io/telekom-security"\n'
-                  'docker () { case "$1 $2 $*" in "image inspect"*Env*dtagdevsec/elasticsearch:24.04.2) '
-                  "printf 'ES_VER=8.19.0\\n' ;; esac; }\n")
-        out, lines = self.check(extra=docker)
-        self.assertEqual([line.split()[2] for line in lines], ["elastic"], out)
-        self.assertIn("8.19.0 -> 9.1.0", lines[0])
 
     # --- review round 1 ----------------------------------------------------------------------------
 
@@ -2860,34 +2168,10 @@ class DataLossTest(Harness):
     def test_check_mode_lists_images_that_cannot_be_told(self):
         self.target()
         out, lines = self.check(extra="myPULLABLE_DEADLINE=0\n")
-        self.assertEqual([line.split()[2] for line in lines], ["elastic", "images"], out)
+        self.assertEqual([line.split()[2] for line in lines], ["images"], out)
         self.assertIn("2 image(s) could not be confirmed as pullable again (registry not reachable or slow): "
                       "ghcr.io/telekom-security/elasticsearch:24.04.2, ghcr.io/telekom-security/mine:24.04.2",
-                      lines[1])
-
-    def test_ctrl_c_during_the_rollback_lets_it_finish(self):
-        """A second Ctrl+C while restore.sh puts the checkout back must not leave it half way."""
-        import signal
-        import time
-        rolling = os.path.join(self.home, "rolling")
-        script = self.elastic(archive_has_data=False, stub_confirm=(
-            f'fuROLLBACK_CHECKOUT () {{ : > "{rolling}"; sleep 2; echo "ROLLBACK DONE"; return 0; }}\n'))
-        for attempt in range(3):
-            if os.path.exists(rolling):
-                os.remove(rolling)
-            proc = subprocess.Popen(["bash", "-c", self.HELPERS + script], cwd=REPO, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, universal_newlines=True, start_new_session=True,
-                                    stdin=subprocess.DEVNULL, env=self.environment())
-            deadline = time.time() + 30
-            while not os.path.exists(rolling) and proc.poll() is None and time.time() < deadline:
-                time.sleep(0.01)
-            self.assertTrue(os.path.exists(rolling), f"run {attempt}: the rollback did not start")
-            time.sleep(0.2)
-            os.killpg(proc.pid, signal.SIGINT)
-            out, _err = proc.communicate(timeout=20)
-            self.assertEqual(proc.returncode, 5, f"run {attempt}: {out}")
-            self.assertIn("ROLLBACK DONE", out)
-            self.assertIn("the checkout and the configuration are back", out)
+                      lines[0])
 
     def test_still_short_after_deleting_stops_before_the_backup(self):
         names = self.archives([20000, 20000, 20000])
@@ -2920,21 +2204,6 @@ class DataLossTest(Harness):
         self.assertNotIn("went on", out)
         self.assertIn("HINT: --accept-data-loss-file does not confirm it: it was not shown like this before the run.",
                       out)
-
-    def test_a_file_with_only_images_refuses_the_elastic_upgrade(self):
-        result = self.bash(self.elastic(archive_has_data=False, extra=self.accept_file(self.IMAGES_ONLY)))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertIn("ROLLBACK", out)
-        self.assertNotIn("went on", out)
-
-    def test_a_partial_elastic_line_does_not_confirm_the_upgrade(self):
-        line = ("@@tpot loss elastic Elasticsearch 8.19.0 -> 9.1.0 upgrades the data in /x/elk on the next start.")
-        result = self.bash(self.elastic(archive_has_data=False, extra=self.accept_file(line)))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 5, out)
-        self.assertNotIn("went on", out)
-        self.assertNotIn("(confirmed with --accept-data-loss-file)", out)
 
     def backups_line(self, *names):
         listed = ", ".join(f"{name} (5 MB)" for name in names)
@@ -3361,27 +2630,21 @@ class OldUpdaterConfigTest(Harness):
         self.assertIn("HINT: Nothing was changed.", out)
 
     def test_the_archive_is_listed_once_and_read_once(self):
-        """One tar tf and one tar xf of both files for the whole run, fuOLD_RELEASE_BACKUP of the same
-        archive included."""
+        """One tar tf and one tar xf of both files for the whole run."""
         real = shutil.which("tar")
         calls = os.path.join(self.home, "tar_calls")
         with open(os.path.join(self.bin, "tar"), "w", encoding="utf-8") as out:
             out.write(f'#!/bin/sh\necho "$*" >> "{calls}"\nexec {real} "$@"\n')
         os.chmod(os.path.join(self.bin, "tar"), 0o755)
         archive = self.archive()
-        os.makedirs(os.path.join(self.home, "src", "data", "elk", "data"))
-        with tarfile.open(archive, "a") as handle:
-            handle.add(os.path.join(self.home, "src", "data", "elk"), arcname="data/elk")
-        extra = DataLossTest.functions("fuOLD_RELEASE_BACKUP")
         script = (f'eval "$(sed -n \'/^fuUI_VERSION_GE () {{/,/^}}/p\' {REPO}/installer/lib/ui.sh)"\n'
-                  + DataLossTest.functions(*self.FUNCTIONS) + extra
+                  + DataLossTest.functions(*self.FUNCTIONS)
                   + 'trap \'[ -z "${myTMPDIR}" ] || rm -rf "${myTMPDIR}"\' EXIT\n'
-                  + f'fuOLD_UPDATER_CONFIG\necho "FOUND=$(fuOLD_RELEASE_BACKUP "{self.tpotce}/data" 24.04.1)"\n')
+                  + 'fuOLD_UPDATER_CONFIG\n')
         environment = dict(os.environ, HOME=self.home, PATH=f"{self.bin}:{os.environ['PATH']}", TPOT_GUM="off")
         result = subprocess.run(["bash", "-c", self.HELPERS + script], cwd=REPO, capture_output=True,
                                 universal_newlines=True, env=environment, stdin=subprocess.DEVNULL, timeout=60)
         out = result.stdout + result.stderr
-        self.assertIn(f"FOUND={archive}\n", out)
         self.assertEqual(self.get(".env"), self.USER_ENV, out)
         with open(calls, encoding="utf-8") as handle:
             named = [line for line in handle.read().splitlines() if archive in line]
@@ -3744,17 +3007,16 @@ class UpdateRepairTest(Harness):
 
     def test_env_side_files_are_not_overwritten(self):
         env = os.path.join(self.tpotce, ".env")
-        self.write(env, "TPOT_TYPE=HIVE\nBEELZEBUB_LLM_MODEL=ollama\nBEELZEBUB_OLLAMA_MODEL=m1\n")
+        self.write(env, "TPOT_TYPE=HIVE\n")
         self.write(os.path.join(self.tpotce, "env.example"), "TPOT_TYPE=HIVE\nNEW_KEY=1\n")
-        mine = {name: f"mine {name}\n" for name in (".env.user", ".env.system", ".env.merge", ".env.beelzebub")}
+        mine = {name: f"mine {name}\n" for name in (".env.user", ".env.system", ".env.merge")}
         for name, text in mine.items():
             self.write(os.path.join(self.tpotce, name), text)
-        script = (self.functions("fuENV_KEYS", "fuENV_VALUE", "fuMERGE_ENV_KEYS", "fuMIGRATE_BEELZEBUB_ENV")
-                  + f'fuMIGRATE_BEELZEBUB_ENV "{env}"; fuMERGE_ENV_KEYS "{env}" "{self.tpotce}/env.example"\n')
+        script = (self.functions("fuENV_KEYS", "fuENV_VALUE", "fuMERGE_ENV_KEYS")
+                  + f'fuMERGE_ENV_KEYS "{env}" "{self.tpotce}/env.example"\n')
         result = self.bash(script)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         text = self.read(env)
-        self.assertIn("BEELZEBUB_LLM_PROVIDER", text)                   # both functions did their work
         self.assertIn("NEW_KEY=1", text)
         for name, kept in mine.items():
             self.assertEqual(self.read(os.path.join(self.tpotce, name)), kept, name)
@@ -3762,22 +3024,21 @@ class UpdateRepairTest(Harness):
 
     def test_a_failed_mktemp_is_a_warning_naming_the_step(self):
         env = os.path.join(self.tpotce, ".env")
-        self.write(env, "TPOT_TYPE=HIVE\nBEELZEBUB_LLM_MODEL=ollama\nBEELZEBUB_OLLAMA_MODEL=m1\n")
+        self.write(env, "TPOT_TYPE=HIVE\n")
         self.write(os.path.join(self.tpotce, "env.example"), "TPOT_TYPE=HIVE\nNEW_KEY=1\n")
         self.stub("mktemp", "#!/bin/sh\nexit 1\n")
-        script = (self.functions("fuENV_KEYS", "fuENV_VALUE", "fuMERGE_ENV_KEYS", "fuMIGRATE_BEELZEBUB_ENV")
-                  + f'fuMIGRATE_BEELZEBUB_ENV "{env}"; fuMERGE_ENV_KEYS "{env}" "{self.tpotce}/env.example"\n')
+        script = (self.functions("fuENV_KEYS", "fuENV_VALUE", "fuMERGE_ENV_KEYS")
+                  + f'fuMERGE_ENV_KEYS "{env}" "{self.tpotce}/env.example"\n')
         result = self.bash(script)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         warns = [line for line in result.stdout.splitlines() if line.startswith("WARN:")]
-        self.assertEqual(len(warns), 2, warns)
-        self.assertTrue(any("Beelzebub" in line for line in warns), warns)
-        self.assertTrue(any("env.example" in line for line in warns), warns)
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn("env.example", warns[0])
         # the summary at the end names them too, with the same text
         summary = [line for line in result.stdout.splitlines() if line.startswith("DID: warn: ")]
         self.assertEqual([line[len("DID: warn: "):] for line in summary],
                          [line[len("WARN: "):] for line in warns], result.stdout)
-        self.assertEqual(self.read(env), "TPOT_TYPE=HIVE\nBEELZEBUB_LLM_MODEL=ollama\nBEELZEBUB_OLLAMA_MODEL=m1\n")
+        self.assertEqual(self.read(env), "TPOT_TYPE=HIVE\n")
 
     # --- the log, the edition ----------------------------------------------------------------------
 
@@ -3800,8 +3061,8 @@ class UpdateRepairTest(Harness):
         self.assertFalse(os.path.exists(os.path.join(backups, "update.log.1")))
 
     def test_unknown_edition_on_a_sensor_is_not_replaced_by_the_template(self):
-        """A compose file of your own on a SENSOR is adapted as a SENSOR (ComposeAdoptTest); on an older
-        checkout, which is no update, it goes back as it was, never replaced by the SENSOR template."""
+        """A compose file of your own on a SENSOR is kept as it is (ComposeKeptTest), on an older checkout,
+        which is no update, too: it goes back as it was, never replaced by the SENSOR template."""
         own = "services: {own: {}}\n"
         self.write(os.path.join(self.tpotce, ".env"), "TPOT_TYPE=SENSOR\n")
         self.write(os.path.join(self.tpotce, "docker-compose.yml"), "# T-Pot: STANDARD\n")
@@ -3849,11 +3110,10 @@ class UpdateRepairTest(Harness):
         self.assertNotIn("Unable to determine", out)
 
     def test_an_edition_line_after_the_first_yaml_line_is_not_taken(self):
-        # no edition: a compose file of your own, the adaptation decides (ComposeAdoptTest)
-        out = self.check_edition("services:\n# T-Pot: STANDARD\n  tpotinit:\n    image: old\n",
-                                 before='fuADOPT_COMPOSE () { echo "ADOPT: $*"; }\n')
+        # no edition: a compose file of your own, kept as it is (ComposeKeptTest)
+        out = self.check_edition("services:\n# T-Pot: STANDARD\n  tpotinit:\n    image: old\n")
         self.assertIn("edition=UNKNOWN customized=", out)
-        self.assertIn(f"ADOPT: {self.tpotce}/docker-compose.yml check", out)
+        self.assertIn("the update keeps it as it is.", out)
 
     def custom_file(self, preamble=""):
         body = "\nservices:\n  tpotinit:\n    image: x\n"

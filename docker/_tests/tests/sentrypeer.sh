@@ -376,7 +376,8 @@ run_response_regression() {
   local transport="$1"
   local port="$2"
   local packet_kind="$3"
-  local token="sentrypeer-${transport}-${packet_kind}-$(date +%s)-$$"
+  local token
+  token="sentrypeer-${transport}-${packet_kind}-$(date +%s)-$$"
 
   assert_process_unchanged "before ${transport} ${packet_kind}"
   test_info "Sending ${transport} ${packet_kind} regression input"
@@ -430,8 +431,10 @@ main() {
   MAPPED_UDP_PORT="$(test_get_mapped_port "${TEST_NAME}" "5060/udp")" || test_die "Could not resolve mapped host port for 5060/udp"
   test_ok "Port ${TEST_BIND_IP}:${MAPPED_UDP_PORT} maps to container port 5060/udp"
 
-  local udp_token="sentrypeer-udp-$(date +%s)-$$"
-  local tcp_token="sentrypeer-tcp-$(date +%s)-$$"
+  local udp_token
+  udp_token="sentrypeer-udp-$(date +%s)-$$"
+  local tcp_token
+  tcp_token="sentrypeer-tcp-$(date +%s)-$$"
 
   test_info "Running UDP SIP OPTIONS probe with token: ${udp_token}"
   run_probe_with_retries "UDP SIP OPTIONS" run_sip_probe "UDP" "${MAPPED_UDP_PORT}" "${udp_token}" || test_die "UDP SIP probe failed on ${TEST_BIND_IP}:${MAPPED_UDP_PORT}"

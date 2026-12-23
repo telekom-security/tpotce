@@ -54,7 +54,7 @@ env bash -c '
 - [Installation](#installation)
   - [Choose your distro](#choose-your-distro)
   - [Raspberry Pi 4 (8GB) Support](#raspberry-pi-4-8gb-support)
-  - [Migrating to a Supported Debian Host](#migrating-to-a-supported-debian-host)
+  - [Moving to a Supported Debian Host](#moving-to-a-supported-debian-host)
   - [T-Pot ISO (preview)](#t-pot-iso-preview)
   - [Get and install T-Pot](#get-and-install-t-pot)
   - [Unattended Installation](#unattended-installation)
@@ -94,7 +94,6 @@ env bash -c '
   - [General Updates](#general-updates)
   - [Automatic Updates (Debian)](#automatic-updates-debian)
   - [Update Script](#update-script)
-  - [Elastic Stack Upgrades](#elastic-stack-upgrades)
   - [Updating From an Older Release](#updating-from-an-older-release)
   - [Restore Script](#restore-script)
   - [Build the Images Yourself](#build-the-images-yourself)
@@ -507,7 +506,7 @@ Starting with T-Pot 24.04.2, the only supported hosts are:
 - **Debian GNU/Linux 13**, on x86-64 or arm64, for T-Pot editions.
 - **Raspberry Pi OS Lite (64-bit, Debian 13 / Trixie)** for the built-in T-Pot Mobile edition only.
 
-Other operating systems are unsupported from 24.04.2; the installer and updater reject them. An existing T-Pot 24.04.1 installation on Debian can be updated normally. Debian 12 (Bookworm, Raspberry Pi OS Bookworm included) only takes the update to 24.04.2 as a transition; later releases need Debian 13, the way there is the [migration package](#migrating-to-a-supported-debian-host) to a fresh Debian 13 host (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile). For an existing installation on another operating system, use the [migration package](#migrating-to-a-supported-debian-host) to move supported configuration and identity, optionally with the complete Elasticsearch history and Kibana objects, to a fresh Debian 13 host. Every supported host needs a **64-bit** userland (x86-64 or arm64); a 64-bit kernel does not make a 32-bit Raspberry Pi OS supported. A [T-Pot ISO](#t-pot-iso-preview) based on Debian's netinst is available as a preview to build from source, not as a released download.
+Other operating systems are unsupported from 24.04.2; the installer and updater reject them. An existing T-Pot 24.04.1 installation on Debian can be updated normally. A host on Debian 12 (Bookworm, Raspberry Pi OS Bookworm included) needs Debian 13: install Debian 13 (Raspberry Pi OS Lite 64-bit / Trixie for T-Pot Mobile) on a new host and install T-Pot there anew, see [Moving to a Supported Debian Host](#moving-to-a-supported-debian-host). The same holds for an existing installation on another operating system; no data is carried over. Every supported host needs a **64-bit** userland (x86-64 or arm64); a 64-bit kernel does not make a 32-bit Raspberry Pi OS supported. A [T-Pot ISO](#t-pot-iso-preview) based on Debian's netinst is available as a preview to build from source, not as a released download.
 
 **Steps to Follow:**
 
@@ -535,22 +534,12 @@ The Mobile edition includes Honeytrap, so the Pi kernel must provide its NFQUEUE
 
 <br>
 
-## Migrating to a Supported Debian Host
+## Moving to a Supported Debian Host
 
 Updates from T-Pot 24.04.1 continue normally on Debian. An existing T-Pot installation on a
-non-Debian host is not updated in place by 24.04.2. Install a fresh Debian 13 host with the same
-CPU architecture (Raspberry Pi OS Lite 64-bit / Trixie for a Mobile source), then move the
-installation with the migration tools. There are two scopes:
-
-|        | Configuration only | Complete history (`--history`) |
-|:-------|:-------------------|:-------------------------------|
-| Moves  | `.env` settings, the active Compose selection, access and identity files (web users, sensor access, TLS keys) | the same, plus the Elasticsearch events (`logstash-*`, `tpot-sensor-heartbeat-*`, `tpot-sensor-status`), the Kibana saved objects and the advanced settings of every space |
-| Source | keeps running | is stopped for the export and stays stopped, also across a reboot |
-| Target | starts with an empty Elasticsearch | restores and verifies the history before T-Pot starts for the first time |
-
-The export always runs on the **old source**, the import always on the **fresh target** before
-T-Pot ever ran there. The migration tools require Python 3.9 or later and Docker access; they do
-not require installing the T-Pot Manager's virtual environment on the old source.
+non-Debian host is not updated in place by 24.04.2: install Debian 13 (Raspberry Pi OS Lite
+64-bit / Trixie for T-Pot Mobile) on a new host and install T-Pot there anew; no data is carried
+over. A sensor on another system: add a new sensor on Debian with `tpot sensors add`.
 
 ### When `update.sh` refuses the host
 
@@ -571,193 +560,11 @@ checkout of another branch, another version in the backup), it changes nothing m
 stopped and the summary names the commands for the way back by hand (`git reset --hard`, then
 `chmod 600 ~/tpotce/.env` before `.env` and `docker-compose.yml` are written back). Should the
 reset or the writing back fail, `update.sh` keeps a private copy of both files in
-`~/tpot_rollback.*` and names it. On the source of a history export, the checkout goes back as
-well, but T-Pot stays stopped; `tpot migrate resume-source` in the tools checkout you exported with
-starts it again (then export anew). Without a safe way back, take the way back by hand first and
-only then run `resume-source`; it refuses the checkout of 24.04.2.
+`~/tpot_rollback.*` and names it.
 
 Running `update.sh` again repeats the stop, the backup, the refusal and the way back. The tgz
 updaters write a full tgz of `~/tpotce`, including `data/`, into your home directory every time:
-watch the free space and remove the extra tgz files. `tpot migrate inspect` and
-`export` refuse a checkout whose `.env` names another `TPOT_VERSION` than its file `version`, the
-state an interrupted update leaves: go back to the release before first, then export.
-
-### 1. Export on the source
-
-Use a separate 24.04.2 tools checkout. Do not replace or update the installed source checkout in
-`~/tpotce`; the export reads it and leaves it unchanged.
-
-```bash
-git clone https://github.com/telekom-security/tpotce ~/tpot-migration-tools
-cd ~/tpot-migration-tools
-./tpot migrate inspect --source ~/tpotce
-# configuration only, the source keeps running:
-./tpot migrate export --source ~/tpotce --output ~/tpot-migration.tar
-# or the complete history, while the source T-Pot runs; this stops it:
-./tpot migrate export --source ~/tpotce --output ~/tpot-history.tar --history
-# If source sudo needs a password, add -B /path/to/private-password-file
-# (--history refuses to start without it, a cached sudo login expires mid-export).
-```
-
-The *Update & backup* page of the T-Pot Manager, also started from the tools checkout
-(`./tpot`), says why `update.sh` would refuse this host, or that a migration holds it, and offers
-the same: *Export for a migration ...* writes `~/tpot-migration.tar`, or, on a HIVE after a
-question, `~/tpot-history.tar` with the history; *Resume the source* appears while a history
-export holds this T-Pot stopped. `inspect`, `validate` and `import` stay on the command line.
-On a SENSOR, the configuration export asks first and names the package path and its sensitive
-contents; an existing package is never overwritten, and T-Pot keeps running.
-
-If this user cannot inspect the start guard, the page says its state is unknown; polling never
-asks for sudo. Choosing Start or Update checks it with sudo first (in the terminal), and a
-failed check prevents the action. `update.sh --check-migration-hold [-B FILE]` performs only
-that read-only check: exit `0` means absent, `1` means held or not verifiable; it creates no
-lock or other file. `tpot start` and `tpot restart`, including the Manager's controls, explain
-an active hold and verify the actual systemd start result. Stop remains available.
-
-`--history` plans a maintenance window: it requires confirmation (`-y` for an unattended run),
-checks the actual source images, versions and Elasticsearch data mount while the source runs,
-then installs a persistent start guard and stops the source. Do not run other administrative
-operations or manually start its containers during this window. The daily reboot of T-Pot
-24.04.1 does not know this guard and reboots between 00:00 and 04:59: start the export well
-outside that time, or disable its line `T-Pot Daily Reboot` with `sudo crontab -e` for the
-export. After an interrupting reboot the guard keeps the source stopped and repeating the
-command resumes. Only isolated maintenance
-containers run, with no published ports or external networking. ILM remains paused while a
-complete snapshot, exact event counts, time ranges, document samples and Kibana objects from every
-space are recorded, including each space's active advanced settings. Other application indices
-are not included. A SENSOR without Elasticsearch has no local history: export that history on its
-HIVE.
-
-The history package contains the configuration and identity files, the snapshot repository and
-its acceptance inventory, not a copy of the live Elasticsearch data directory. On the source,
-allow room for the repository, its inner archive and the final package, plus 512 MiB reserve when
-they share a filesystem. External Elasticsearch configuration mounts require separate
-qualification; they are never silently dropped. The acceptance inventory is limited to 128 MiB;
-exceeding that limit stops the export instead of dropping samples or objects. The snapshot
-repository itself has no such size limit. Earlier draft history inventories (schema 1), which could
-omit the advanced settings, require a new final export; they are not accepted as complete
-inventories.
-
-The source stays stopped after success. While its start guard is there, `update.sh` refuses to
-update it (and `--check-data-loss`), so the source stays the one the export inventoried;
-`update.sh --backup-only` still writes a backup and leaves T-Pot stopped, also with `-s`.
-Repeating the same command resumes packaging from a verified checkpoint; a failed snapshot attempt is retried in a new private repository, after
-the repository, files and archives of the earlier failed attempts were removed from the private
-migration state. Partial snapshots are not published as successful packages.
-
-Every package is unencrypted. It contains `.env`, the active Compose file and selected access and
-identity files, including password hashes and TLS private keys. Transfer it over a trusted,
-protected channel, treat it as a secret and remove extra copies after the migration.
-
-### 2. Import on the fresh target
-
-Prepare the target as a regular user with sudo and get the 24.04.2 checkout, but do **not** run the
-normal installer first: the import refuses a host where T-Pot is installed, `~/tpotce/.env` or
-`~/tpotce/docker-compose.yml` exists or the data folder exists.
-
-```bash
-sudo apt install git
-git clone https://github.com/telekom-security/tpotce ~/tpotce
-cd ~/tpotce
-./tpot migrate validate ~/tpot-history.tar
-./tpot migrate import ~/tpot-history.tar
-./install.sh --migration
-```
-
-`import` requires confirmation before staging a private copy of the package; the checkout stays
-unchanged. `install.sh --migration` shows the target-side report and asks again before applying
-anything. For an unattended run, use `tpot migrate import --yes FILE` and
-`./install.sh --migration --migration-yes -s` only when the package and report have already been
-reviewed.
-
-The importer preserves the target's T-Pot version, repository, data path and Compose path. It
-adapts HIVE/SENSOR Compose through the target release's customizer; Mobile uses the target's
-built-in Mobile Compose, so hand-edited Mobile Compose changes are not transferred. Settings
-unsupported by the target edition or schema are listed in the report. A configuration-only package
-brings no Elasticsearch history, honeypot logs or the rest of `data/`. Failed installations retain
-the private package for retry; successful installation removes the staged package.
-
-With a history package, the report also names the indices, events, their time range, the Kibana
-objects and spaces, the Elasticsearch upgrade route and the target retention. Before the report,
-the installer checks the room it needs: the private staging in `~/.local/share/tpotce/migration`
-needs about twice the size of the snapshot repository (four times with an intermediate version),
-the data folder once that size, plus 512 MiB reserve on each filesystem, in addition to the staged
-package. After the confirmation:
-
-1. A start guard keeps `tpot.service` from starting during the playbook, the image pull and any
-   reboot until the history is verified.
-2. All images are pulled; a failed pull stops here because the restore runs the target's images.
-3. In isolated maintenance containers (internal network, no published ports) the snapshot is
-   restored into the target data folder and upgraded where needed (see the routes below).
-4. Event counts and time ranges per index, document samples and the Kibana objects and advanced
-   settings of every space are compared with the source inventory. Only an exact match releases
-   `tpot.service`; T-Pot then starts after the reboot the installer asks for.
-
-On a failure or Ctrl+C, T-Pot stays held and the package stays staged: fix the cause and run
-`./install.sh --migration` again, it resumes (`update.sh` refuses to run while the guard is
-there). If only the sudo mode fails after the release, run it again before you reboot: once
-T-Pot has started, the retry can no longer finish the migration. A small private journal remains
-in `~/.local/share/tpotce/migration` after success, so a repeated run does not restore twice. Never
-copy Elasticsearch's live data directory to the new host instead; only the verified snapshot route
-is supported.
-
-After completion, the staged package, prepared configuration and snapshot working directories are
-removed; only the private released history journal and its persistent lock are retained. A
-configuration-only import removes its empty staging directory too. Unexpected files are kept and
-reported before the staged package is removed. Cleanup errors are never treated as success; an HTTP
-request failure and any failures removing its temporary request files are reported together.
-
-**Elasticsearch upgrade routes.** A source on Elasticsearch 8.19 or later (the published 24.04.1
-images can already ship 9.x) is restored directly into the target's version. A source before 8.19
-with Kibana first passes through the 8.19 version pinned in the target's `update.sh`, in another
-maintenance container, so Kibana can migrate its objects. Indices created before Elasticsearch 8
-need a separately qualified reindex and are refused, as is a source newer than the target.
-
-**After the migration.** The web users and sensor accounts of the source are kept. Sensors send to
-the address in their `TPOT_HIVE_IP` and check the HIVE against its certificate, so a migrated HIVE
-should take over the address of the old one (see [Planning and Certificates](#planning-and-certificates)).
-With a new address, `tpot sensors hive-address` sets it on the sensors, see
-[Changing the HIVE address](#changing-the-hive-address).
-The restore keeps each index's creation date on the source, which is what ILM measures the retention
-from. If an index is already older than the target retention (`TPOT_ES_RETENTION`, shown in the
-report) at the first start, T-Pot keeps all events until you apply it with
-`tpot elastic retention --force` or on the *Elastic* page (both ask first; `--sensor-history` for
-the sensor history); see [Log Persistence](#log-persistence). The restored
-Kibana objects stay as they are: unless the source chose a `TPOT_KIBANA_OBJECTS` mode, the target
-gets `keep`, as an update does. `tpot elastic status` shows which objects of this release are new
-or would be updated; bring them in on the *Elastic* page or with
-`tpot elastic import --mode update` (`--dry-run` first), see [Kibana Objects](#kibana-objects).
-Keep the old source stopped and decommission it once the target is accepted.
-
-### Returning to the source
-
-To abandon the cutover of a history export and explicitly restart the original source, including
-ILM, from the tools checkout:
-
-```bash
-./tpot migrate resume-source --source ~/tpotce
-```
-
-It removes the start guard and the export's snapshot repository registration, starts the source
-and checks it against its inventory. Do not resume it alongside a productive migrated target.
-After resuming, the source changes again: create a **new final export** under a new output
-filename before migrating. Retained snapshots and packages are not removed by the recovery
-command.
-
-`resume-source` refuses when it cannot prove that the source is the one it stopped, for example
-after `.env` or the images changed during the export, or when the private migration state is gone.
-To return to the source by hand, remove the start guard, start T-Pot and, once Elasticsearch
-answers, restart ILM and remove the export's repository registration if it is still listed with
-the location `/snapshots/original`:
-
-```bash
-sudo rm /etc/systemd/system/tpot.service.d/90-tpot-migration.conf
-sudo systemctl daemon-reload
-sudo systemctl start tpot
-curl -s -XPOST http://127.0.0.1:64298/_ilm/start
-curl -s http://127.0.0.1:64298/_snapshot/migration
-curl -s -XDELETE http://127.0.0.1:64298/_snapshot/migration
-```
+watch the free space and remove the extra tgz files.
 
 <br>
 
@@ -1107,12 +914,9 @@ Lines longer than 1 MB are skipped, each with a warning in `docker logs fluentbi
 **Update the Hive first.** A **Sensor** of 24.04.1 still sends with Logstash in the old format. The **Hive** refuses
 these events, they are not stored, and the *Sensors* page and `tpot sensors list` show the sensor as **update
 needed (events refused)** until 15 minutes after the last refusal; the *Status* page counts it as refused. Update such sensors right
-after the **Hive** (`tpot sensors update`, or `update.sh` on the **Sensor**). The update puts `fluentbit` in the place
-of `logstash` in the **Sensor** edition; a `docker-compose.yml` of your own that still runs Logstash is adapted after
-a question at a terminal, with `update.sh --adapt-compose` or with `tpot customize`. Kept as it is, its honeypots go
-on running and T-Pot warns that the **Hive** refuses its events. A **Sensor** of this release does not send to an
-older **Hive**: the logs since its last T-Pot start wait until the **Hive** is updated, earlier lines stay in the
-rotated log files on the **Sensor** and are not sent.
+after the **Hive** (`tpot sensors update`, or `update.sh` on the **Sensor**). A **Sensor** of this release does not
+send to an older **Hive**: the logs since its last T-Pot start wait until the **Hive** is updated, earlier lines stay
+in the rotated log files on the **Sensor** and are not sent.
 
 ### Sensor Heartbeats
 The *Sensors* page and `tpot sensors list` show **Sensor | Host | Version | Heartbeat | Last event | State**.
@@ -1217,15 +1021,15 @@ tightening modes does not revoke copies: rotate affected passwords and the key.
 The T-Pot configuration file (`.env`) does allow to disable the SSL verification of the connections from Fluent Bit on the **Sensor** to the **Hive** by setting `LS_SSL_VERIFICATION=none` on the **Sensor** (the default is `full`). For security reasons this is only recommended for lab or test environments. Such a **Sensor** checks no certificate, nothing of the above affects it.
 
 ### Changing the HIVE address
-A **Sensor** sends to the address in its `TPOT_HIVE_IP` and checks the **Hive** against the certificate in its `~/tpotce/data/hive.crt`. When the **Hive** moves to another address (i.e. a [migration](#migrating-to-a-supported-debian-host) to a host with a new address), change it on all registered sensors from the **Hive**:
+A **Sensor** sends to the address in its `TPOT_HIVE_IP` and checks the **Hive** against the certificate in its `~/tpotce/data/hive.crt`. When the **Hive** moves to another address (i.e. a new host with a new address), change it on all registered sensors from the **Hive**:
 ```
 tpot sensors hive-address <new address> [NAME ...]
 ```
 or with *HIVE address...* on the *Sensors* page (all registered sensors). Options: `--no-become-pass` (sudo on the sensors needs no password), `-y` (do not ask). It
 1. checks the address (an IPv4 address or a host name with an IPv4 (A) record, as for `tpot sensors add`), the certificate of the **Hive** and that the **Hive** runs (it waits for the sensors in its Elasticsearch),
-2. logs in on each sensor with its SSH key on port `64295` and checks that it is a T-Pot **Sensor** of a known release on Debian, held by no migration and in no update; a sensor of a saved [fleet update](#distributed-deployment) waits until that update is finished (`tpot sensors update --resume`) or dropped (`--discard`). Every sensor it leaves as it is is named with the reason,
+2. logs in on each sensor with its SSH key on port `64295` and checks that it is a T-Pot **Sensor** of a known release on Debian and in no update; a sensor of a saved [fleet update](#distributed-deployment) waits until that update is finished (`tpot sensors update --resume`) or dropped (`--discard`). Every sensor it leaves as it is is named with the reason,
 3. asks once and, where the certificate of the **Hive** does not cover the new address, issues a self-signed one anew for the old and the new addresses and reloads nginx (a certificate of a CA that does not cover it stops it before any change: get one with the new address from the CA first, see [Planning and Certificates](#planning-and-certificates)),
-4. runs the Ansible playbook `installer/install/sensor_hive.yml` on the sensors: it copies the certificate, sets `TPOT_HIVE_IP` and restarts T-Pot there (Ansible asks for the sudo password on the sensors); after a renewal the other sensors of the **Hive** get the new certificate as well (which restarts their Fluent Bit), except those a migration holds, in an update or of a saved fleet update: each is named with `tpot sensors cert --distribute NAME` for when it is done; one it cannot ask is named for by hand,
+4. runs the Ansible playbook `installer/install/sensor_hive.yml` on the sensors: it copies the certificate, sets `TPOT_HIVE_IP` and restarts T-Pot there (Ansible asks for the sudo password on the sensors); after a renewal the other sensors of the **Hive** get the new certificate as well (which restarts their Fluent Bit), except those in an update or of a saved fleet update: each is named with `tpot sensors cert --distribute NAME` for when it is done; one it cannot ask is named for by hand,
 5. waits up to 5 minutes until the **Hive** hears of each sensor at the new address: a heartbeat of its restarted Fluent Bit, for a sensor of 24.04.1 its refused events,
 6. reads `TPOT_HIVE_IP` back on every sensor it changed (also after Ctrl+C), records the new address of each that has it, names what is left to do by hand and the command back to the old address.
 
@@ -1235,9 +1039,9 @@ using the sensor checkout and its `.env`. Networks and volumes do not count as s
 invalid configuration, unavailable Compose or timeout fails the check explicitly; Compose error output
 is not forwarded because it may include credentials.
 
-Before the first run from a new **Hive** (i.e. after a migration) it needs a key login on every sensor: `ssh-keygen` once, then `ssh-copy-id -p 64295 <Sensor_SSH_USER>@<Sensor_IP>`. Sensors deployed with an earlier release need their address first: `tpot sensors set NAME --host <Sensor_IP> --ssh-user <Sensor_SSH_USER>`. Change the address of a sensor of 24.04.1 first, then update it with `tpot sensors update`: the update waits for the heartbeat of the sensor on this **Hive**. Exit codes: `0` every sensor it tried sends to the new address and its registry entry was saved, `1` one does not, none could be tried, a registry entry could not be saved or one that should get the new certificate could not be asked, `2` a wrong option, an address or certificate it cannot take or no terminal to ask (use `-y`), `130` cancelled, including after a registry error.
+Before the first run from a new **Hive** it needs a key login on every sensor: `ssh-keygen` once, then `ssh-copy-id -p 64295 <Sensor_SSH_USER>@<Sensor_IP>`. Sensors deployed with an earlier release need their address first: `tpot sensors set NAME --host <Sensor_IP> --ssh-user <Sensor_SSH_USER>`. Change the address of a sensor of 24.04.1 first, then update it with `tpot sensors update`: the update waits for the heartbeat of the sensor on this **Hive**. Exit codes: `0` every sensor it tried sends to the new address and its registry entry was saved, `1` one does not, none could be tried, a registry entry could not be saved or one that should get the new certificate could not be asked, `2` a wrong option, an address or certificate it cannot take or no terminal to ask (use `-y`), `130` cancelled, including after a registry error.
 
-By hand: first on the **Hive**, if `tpot sensors cert` does not list the new address among those the certificate covers (i.e. after a migration, its `nginx.crt` came along with the old address), issue it anew with the new one: `tpot sensors cert --renew --add <new address>` (a certificate of a CA: reissue it there); a **Sensor** refuses a **Hive** whose certificate does not name the address it sends to. Then on the **Sensor**: set `TPOT_HIVE_IP=<new address>` in `~/tpotce/.env`, copy `~/tpotce/data/nginx/cert/nginx.crt` of the **Hive** to `~/tpotce/data/hive.crt` and restart T-Pot (`sudo systemctl restart tpot`). Then on the **Hive**: `tpot sensors set NAME --hive-address <new address>`, which only records the address, it changes nothing on the sensor.
+By hand: first on the **Hive**, if `tpot sensors cert` does not list the new address among those the certificate covers (i.e. its `nginx.crt` still names only the old address), issue it anew with the new one: `tpot sensors cert --renew --add <new address>` (a certificate of a CA: reissue it there); a **Sensor** refuses a **Hive** whose certificate does not name the address it sends to. Then on the **Sensor**: set `TPOT_HIVE_IP=<new address>` in `~/tpotce/.env`, copy `~/tpotce/data/nginx/cert/nginx.crt` of the **Hive** to `~/tpotce/data/hive.crt` and restart T-Pot (`sudo systemctl restart tpot`). Then on the **Hive**: `tpot sensors set NAME --hive-address <new address>`, which only records the address, it changes nothing on the sensor.
 
 ### Deploying Sensors
 Once you have rebooted the **Sensor** as instructed by the installer, log into the **Hive** and run:
@@ -1440,15 +1244,12 @@ ambiguous events to a particular probe. `--keep` leaves the test events in Elast
 | **Data & maintenance** | | | |
 | `tpot elastic [status]` / `tpot elastic retention [DAYS\|off] [--sensor-history] [--adopt] [--force] [--accept-data-loss]` | *Elastic* | T-Pot host, HIVE | event retention (`TPOT_ES_RETENTION`, policy `tpot`), or with `--sensor-history` heartbeat history (`TPOT_SENSOR_STATUS_RETENTION`, policy `tpot-sensor-status`); a shorter time always asks first (also with `-y`; without a terminal `--accept-data-loss`), T-Pot never shortens it on its own, and lists the indices it deletes; a policy changed in Kibana is left alone until you keep it (`--adopt`, its days go into `.env`) or apply a value to it (`--force` applies the `.env` value, or the given value), `DAYS` alone writes only `.env` then and says so (exit 0), as the pages do; where Elasticsearch cannot be read it says why and writes only `.env`. `status` shows both retentions, `TPOT_KIBANA_OBJECTS` and what an import would bring (new, to update, the same, yours), or why Kibana cannot be read |
 | `tpot elastic export [FILE]` / `tpot elastic import [--mode add\|update\|overwrite] [--dry-run] [-y]` / `tpot elastic import --prune [--dry-run] [-y]` / `tpot elastic restore FILE [-y]` | *Elastic* | T-Pot host, HIVE (with Kibana) | T-Pot's [Kibana objects](#kibana-objects): `export` saves every object into `~/tpot_backups` (or into the new `FILE`); `import` brings T-Pot's objects in as the mode does (default `update`: the missing and the unchanged ones, yours stay), `--dry-run` only shows what it would do, `overwrite` lists the objects of yours it replaces and asks first (`-y` confirms, without a terminal it needs `-y`, exit 2); `import --prune` imports nothing, it lists the unchanged objects of earlier releases that this one no longer ships and removes them after an export and its question (default no, `-y` confirms, without a terminal it needs `-y`, exit 2; with `--mode` exit 2); `restore` checks the file, asks and imports every object of it, the advanced settings too; `restore` and `import` with `update` or `overwrite` export first and import nothing if that fails (`add` replaces nothing and makes no export); exit 1 on an error or an object Kibana refused, "This edition runs no Kibana." where it has none |
-| `tpot migrate inspect --source DIR` / `export --source DIR --output FILE [--history] [-y] [-B FILE]` / `resume-source --source DIR [-y] [-B FILE]` / `validate FILE` / `import FILE [--yes]` | *Update & backup* (*Export for a migration ...*, *Resume the source*; `inspect`, `validate`, `import` on the command line) | Linux source host; import on a fresh supported Debian 13 target | inspect/export configuration and identity, optionally export a frozen history snapshot, explicitly resume its source, validate a package, or stage it for `install.sh --migration`, which restores and verifies a history before T-Pot starts |
 | `tpot install [--classic] [--sudo-nopasswd] [--become-file FILE] [--user-password-file FILE]` | `ctrl+f` *Install T-Pot* | Linux without T-Pot | the installer assistant, see [Get and install T-Pot](#get-and-install-t-pot) (the installer starts it for you) |
 | `tpot restore [OPTIONS]` | *Update & backup* | T-Pot host | runs `~/tpotce/restore.sh` with your options; the menu lets you pick the archive and its parts and asks before it replaces `data/` (naming the size of the Elasticsearch data when the archive holds it) |
 | `tpot setup [--force] [--wheels DIR]` | *Update & backup* (*Rebuild the Manager's packages*) | every host | sets up or refreshes the Python packages of `tpot`; `--force` builds the venv anew, next to the old one, swapped when it works; `--wheels` installs from a folder of wheels first, without the internet (the T-Pot ISO has them, default `TPOT_WHEELS`), PyPI only when they do not fit |
 | `tpot start` / `stop` / `restart` | *Status* | T-Pot host | `sudo systemctl … tpot.service` |
 | `tpot uninstall [--keep-sudo-rule]` | *Update & backup* | T-Pot host | removes T-Pot, with a full backup first if you like; keeps its sudo rule on request or if removing it risks access, see [Uninstall T-Pot](#uninstall-t-pot) |
 | `tpot update [OPTIONS]` | *Update & backup* | T-Pot host | runs `~/tpotce/update.sh` with your options, i.e. `tpot update -y`; the menu runs it with its phases and log, after `--check-data-loss` and a question if the update would [lose data](#loss-of-data) |
-
-`tpot migrate` runs without the Manager's Textual venv. Its cross-host flow and limitations are documented under [Migrating to a Supported Debian Host](#migrating-to-a-supported-debian-host).
 
 The installer links `~/tpotce/tpot` to `/usr/local/bin/tpot` and `update.sh` keeps it up to date. Most `tpot` commands run from a Python venv of their own in `~/.local/share/tpotce/venv`, set up on first use from pinned and hash-checked packages (it needs pypi.org once, and `python3-venv`, which the installer brings along). `update.sh`, `restore.sh` and the other scripts keep working on their own, `tpot` only calls them. Do not run `tpot` as root, it uses `sudo` where needed.
 
@@ -1466,7 +1267,7 @@ The menu shows every page everywhere; a page that cannot work on this host stays
 ### True colours over SSH
 iTerm2 is recognised over SSH by itself: it sets `LC_TERMINAL=iTerm2`, which the ssh of macOS sends along with the other `LC_*` and T-Pot accepts; kitty and Ghostty send a `TERM` of their own, which is enough as well. Other terminals say they can show true colours with `COLORTERM=truecolor`, which SSH does not take along by itself, so on the T-Pot host the T-Pot Manager only learns about 256 colours and uses its palette for them. To bring the true colours along:
 
-1. T-Pot accepts `COLORTERM` and `LC_TERMINAL`: the installer writes `AcceptEnv COLORTERM LC_TERMINAL LC_TERMINAL_VERSION` to `/etc/ssh/sshd_config.d/tpot.conf` (some distributions, e.g. Debian 13, accept them already). On a T-Pot installed before, `update.sh` brings the `AcceptEnv COLORTERM` of an earlier T-Pot to this line (only that file as T-Pot wrote it, checked with `sshd -t`, then SSH is reloaded; a file you changed stays as it is). Without the update, or with a file of your own, add it yourself:
+1. T-Pot accepts `COLORTERM` and `LC_TERMINAL`: the installer writes `AcceptEnv COLORTERM LC_TERMINAL LC_TERMINAL_VERSION` to `/etc/ssh/sshd_config.d/tpot.conf` (some distributions, e.g. Debian 13, accept them already). With a file of your own, add it yourself:
    ```
    echo "AcceptEnv COLORTERM LC_TERMINAL LC_TERMINAL_VERSION" | sudo tee /etc/ssh/sshd_config.d/tpot.conf
    sudo sshd -t && sudo systemctl reload ssh
@@ -1568,11 +1369,6 @@ ZIP with `zip -X kibana_export.ndjson.zip kibana_export.ndjson` in that director
 then regenerate/check the Kibana hash manifest. The Cisco-ASA integration test
 checks that the ZIP contains exactly the shipped NDJSON.
 
-Historical helpers in `docker/tpotinit/dist/bin/deprecated/` remain shipped for
-legacy reference; they are not the supported Manager or wrapper commands.
-`docker/tpotinit/macvlan/docker-compose.yml` is likewise a historical example,
-not a maintained edition. Use the current Manager commands and customizer instead.
-
 The JSON log overlays of Elasticpot and IPPHoney preserve their upstream event
 format while writing each complete record in append mode. This allows the check's
 GeoIP fixtures to be appended without later honeypot writes overwriting them.
@@ -1651,25 +1447,14 @@ The update script will ...
  - restore the T-Pot configuration (`~/tpotce/.env`) from that backup and carry its image tag
    (`TPOT_VERSION`) forward to the one this release ships, so the new compose file does not ask for
    images of the old version. A tag you pinned yourself - `dev`, a branch name - is left alone.
- - move `TPOT_REPO` from `dtagdevsec` to `ghcr.io/telekom-security` if it is still on that old
-   default, which avoids the Docker Hub [rate limits](#docker-images-fail-to-download). A registry
-   you set yourself is left alone.
  - remove docker images of earlier versions, keeping the tag your `.env` now names
  - detect the installed T-Pot edition (i.e. `SENSOR`, `MINI`, `LLM`, `TARPIT`, `MOBILE`) and restore it, using this release's `~/tpotce/compose/<edition>.yml` so that new honeypots and changes of the release are included.
  - rebuild a `docker-compose.yml` made with `~/tpotce/compose/customizer.py` from this release,
-   with the edition and the changes the customizer noted in its header. A file of the customizer
-   before v2 (`# T-Pot: CUSTOM EDITION`) is rebuilt from its services with
-   `compose/customizer.py --adopt`, without a question; the run lists what it did not carry over.
- - ask about a `docker-compose.yml` of your own (no edition, not from the customizer): the changes of
-   a release do not reach it. Before anything is stopped the run lists what an automatic adaptation
-   (`compose/customizer.py --adopt`, your file stays in the backup) would not carry over, then asks:
-   back up and adapt, or cancel (the default) and adapt it yourself (`tpot edition set <edition>`,
-   the customizer, or by hand along `diff -u docker-compose.yml compose/standard.yml`). Without a
-   terminal only `--adapt-compose` adapts it, `-y` does not; otherwise the run stops with exit code 1
-   and nothing changed. After the update.sh of an earlier release restarted into this one the
-   question comes after its pull: a cancel puts the checkout back and starts T-Pot again where
-   `tpot.service` is enabled. `--check-data-loss` reports it as `@@tpot loss compose`, the T-Pot
-   Manager offers *Adapt* or *Back*.
+   with the edition and the changes the customizer noted in its header.
+ - keep a `docker-compose.yml` of your own (no edition, not from the customizer) as it is, and warn
+   in its summary: the changes of a release do not reach it. Adapt it yourself with
+   `tpot edition set <edition>`, the customizer, or by hand along
+   `diff -u docker-compose.yml compose/standard.yml`.
  - keep your previous `docker-compose.yml` in the backup archive. If you made changes to it by hand
    (i.e. removing the `ewsposter` section) you need to add them again - the run tells you how to
    compare the two.
@@ -1681,8 +1466,7 @@ your changes to tracked files, your untracked files, the commit to roll back to,
 `~/tpotce/data` that exist nowhere else - the installation `uuid`, the nginx certificate your sensors
 depend on, `hive.crt`, the `ews` configuration and the honeypot host keys. Everything else in
 `~/tpotce` is tracked and comes back from git, and an update leaves the honeypot data under
-`~/tpotce/data` alone - except for the Elasticsearch data when a release brings a newer Elastic
-Stack, see [Elastic Stack Upgrades](#elastic-stack-upgrades). That keeps the archive at roughly a megabyte, which is why it is not
+`~/tpotce/data` alone. That keeps the archive at roughly a megabyte, which is why it is not
 compressed - on a Raspberry Pi compression would cost time for nothing. Add `--full` if you want
 `~/tpotce/data` in there as well; be aware that on a busy hive this turns a megabyte into tens of
 gigabytes. A `TPOT_DATA_PATH` outside `~/tpotce` is backed up the same way, and files that are hard links of
@@ -1702,7 +1486,7 @@ code 5, leaving T-Pot up and running rather than filling the disk. That includes
 never quietly swapped for the regular backup.
 
 ### Loss of Data
-`update.sh` never deletes data for good without your confirmation. Data counts as lost when the backup of the same run cannot bring it back: the Elasticsearch data of an upgrade that the backup has no room for (without `--full` the run adds that data to its backup by itself where there is room, the archive then has the name of a full one), the step of the data of an Elasticsearch before 8.19 through 8.19 on the way to 9 (key `elastic-step`, see [Elastic Stack Upgrades](#elastic-stack-upgrades)), older backups that are deleted to make room for the new one, and images that cannot be pulled again or that the registry does not confirm in time. Before each of these the script asks (default no) and names what goes. Regular rotation of the backups, the rollback of your checkout, the rewrite of `.env` and of an edition or a file of the customizer are no loss of data, they are only mentioned. A compose file of your own is rewritten only after a yes (key `compose`, `--adapt-compose` without a terminal, never `--accept-data-loss`), the old one stays in the archive.
+`update.sh` never deletes data for good without your confirmation. Data counts as lost when the backup of the same run cannot bring it back: older backups that are deleted to make room for the new one, and images that cannot be pulled again or that the registry does not confirm in time. Before each of these the script asks (default no) and names what goes. Regular rotation of the backups, the rollback of your checkout, the rewrite of `.env` and of an edition or a file of the customizer are no loss of data, they are only mentioned. A compose file of your own is kept as it is.
 
 `-y` confirms the update, it does not confirm a loss of data. Without a terminal `--accept-data-loss` confirms every loss (for the command line and cron, where you typed it), `--accept-data-loss-file <file>` only the losses its lines name:
 ```
@@ -1710,69 +1494,13 @@ never quietly swapped for the regular backup.
 ./update.sh --check-data-loss | grep '^@@tpot loss ' > found   # read it, keep what you accept
 ./update.sh -y --accept-data-loss-file found
 ```
-The file holds the `@@tpot loss <key> <text>` lines of `--check-data-loss` that you accept. A loss of another key is not confirmed. For an Elasticsearch upgrade without a backup of its data (`elastic`), the entire finding must match. Older backups or images are only deleted if the lines name every one of them as a whole name: `cowrie:24.04` does not confirm `cowrie:24.04.1`, `20261010_tpot_backup` does not confirm `20261010_tpot_backup.tar`. What the run finds beyond that counts as not confirmed.
+The file holds the `@@tpot loss <key> <text>` lines of `--check-data-loss` that you accept. A loss of another key is not confirmed. Older backups or images are only deleted if the lines name every one of them as a whole name: `cowrie:24.04` does not confirm `cowrie:24.04.1`, `20261010_tpot_backup` does not confirm `20261010_tpot_backup.tar`. What the run finds beyond that counts as not confirmed.
 
 If you decline (or cannot answer):
  - older backups stay where they are, the update stops before it touches anything with exit code 5 and T-Pot keeps running. Free some space, or confirm.
- - the run exits 5 without upgrading the Elasticsearch data. Where rollback succeeds, the checkout and configuration go back and T-Pot can restart on the earlier release. If the checkout stays on the new release, declining does **not** prevent the next start from upgrading the data. Keep T-Pot stopped and copy `elk/data` from your data directory before starting the new release.
- - the step through Elasticsearch 8.19 does not happen: as for the upgrade, the checkout and your configuration go back, the data was never touched, exit code 5, and the run names the `docker run` lines to take the step by hand.
- - a compose file of your own is not adapted and the update stops with exit code 1: before the stop nothing changed, T-Pot keeps running. After the update.sh of an earlier release already pulled (it restarted into this one), the checkout and your configuration go back, or, without a handover, your configuration and your file are back from its backup; T-Pot starts again where `tpot.service` is enabled. In that run the packages the customizer needs (PyYAML, the venv module of Python) are installed before the question and stay installed, the release needs them either way.
  - images that cannot be pulled again are kept, and the update goes on. An image the registry can supply again (it has an image with the same digest) is removed without a question. One built here (no digest, or another one) and one the registry does not confirm within 90 seconds for all images together (not reachable, too slow) are kept unless you confirm their removal.
 
 `update.sh --check-data-loss` lists what the run would lose and changes nothing (a `git fetch` at most); exit code 0 means nothing found, 3 found, 1 it cannot tell. The T-Pot Manager runs this check before an update from its menu and asks first; a yes there confirms the findings it showed and nothing else (`--accept-data-loss-file`), if the check cannot tell it says why.
-
-### Elastic Stack Upgrades
-When a release ships a newer Elastic Stack, Elasticsearch and Kibana upgrade their data in
-`~/tpotce/data/elk` in place on the first start. ***This cannot be undone*** - the older version
-refuses to start on upgraded data. `update.sh` therefore takes `data/elk/data` into the backup of the
-run before the upgrade, by itself.
-
-Before it pulls the new images `update.sh` compares the Elasticsearch version that ran so far with
-the one of the release and, if they differ,
- - stops if the data partition is 90% full or more - Elasticsearch no longer allocates new indices
-   then. The checkout and your configuration are put back to the state before the update, nothing
-   was pulled, and T-Pot starts again when `tpot.service` is enabled (or with `-s`).
- - warns at 85% and more.
- - takes the data of an Elasticsearch before 8.19 through 8.19 first when the release ships 9 or
-   later: Elasticsearch 9 reads only the data of 8.19. The run says so and asks (default no; without
-   a terminal `--accept-data-loss`, or an `elastic-step` line in `--accept-data-loss-file`), puts
-   `data/elk/data` into its backup (also when the archive holds it already), checks that the Docker
-   root has about 4 GB free for the official images, and then runs Elasticsearch 8.19 once on the
-   data until it is yellow or green; where the edition has Kibana, Kibana 8.19 runs as well until it
-   has migrated its saved objects (MOBILE gets no Kibana). That takes 20 minutes at most
-   (`TPOT_ES_STEP_WAIT=<seconds>`, 60 to 86400, sets another bound; any other value stops the run
-   at once), a cluster that answers red for more than two minutes in a row ends it earlier. Its
-   containers, its network and the images it pulled are removed afterwards, the data belongs to
-   `2000:2000` again, then the update goes on with the new release. A no, Ctrl+C before the step
-   begins, no room for the data or the images, or a failed pull is a refusal as below, with the
-   commands to take the step by hand. A step that does not go through after Elasticsearch 8.19
-   started on the data (a timeout, a red cluster, a stop) puts the checkout back but leaves T-Pot
-   stopped; the summary says how the backup of that run puts the data from before the step back
-   (`restore.sh -f <archive> -g data`, or by hand with the `restore.sh` of the release before) and
-   what to start then. Where the checkout could not go back, the new release cannot read that data:
-   put the checkout back as well, or run the update again, it takes the step again. Copy that
-   archive elsewhere before you run the update again: the rotation of the full backups may remove
-   it. Every refusal of these checks ends with exit code 5, also one that loses nothing.
- - adds `data/elk/data` of the data folder in use (`TPOT_DATA_PATH`) to the backup of the run when
-   it is not in it yet (with `--full` it is). That needs room in `~/tpot_backups`: the size of the
-   data plus 10 %, the reserve of every backup kept free, and, where the backups share the
-   filesystem of the data, that filesystem below 85% afterwards. The archive then has the name of a
-   full one. A copy that fails or is stopped leaves the archive as it was. This also holds after the
-   update.sh of an earlier release restarted into this one.
- - asks only when there is no room, or the archive already holds a `data/elk/data` of another folder
-   (default no), and tells you how to copy it while T-Pot is still stopped. A no, or no terminal
-   without `--accept-data-loss`, puts the checkout and your configuration back and ends with exit
-   code 5; T-Pot starts again on the previous release when `tpot.service` is enabled (or with `-s`).
-   Make room and run the update again, or upgrade without a copy with `--accept-data-loss` (after an
-   earlier update.sh restarted into this one: `./update.sh -y -- --accept-data-loss`, an older
-   update.sh rejects the option without `--`). `-y` does not answer it. Where the checkout cannot go
-   back (it is the new release already, see below), the question says that a no cannot stop the
-   next start from upgrading the data: copy `data/elk/data` first, then update again.
-
-The first start after the upgrade takes longer than usual, give it a few minutes. To go back, stop
-T-Pot and restore the full archive of that update (`_full` in its name) with `restore.sh -f <archive> -y`: it replaces
-`data/elk/data` with the copy from the archive (it asks first; without a terminal `--accept-data-loss`
-confirms it) and brings back the checkout and `.env`, so T-Pot starts on the previous images again.
 
 ### Updating From an Older Release
 When `update.sh` finds a newer version of itself it pulls, restarts, and the new script finishes the
@@ -1809,13 +1537,7 @@ is still the one of the release, or already the one of the archive after a run t
 between; each file only while it is the one of the release) and says so. It reads both files from
 the archive before it writes either; if a write fails, it puts the files of the release back and
 stops, the next run takes both. Otherwise it leaves them, and if `.env` is the one of the release
-without a web user, it names the archive and the command to take your `.env` from it. A release with
-a newer Elasticsearch then takes the archive the old script wrote to `~/*_tpot_backup.tgz` as the
-backup of the Elasticsearch data, if it is younger than 24 hours, holds `data/elk/data` of the data
-folder and its `.env` names the version that ran before this update (`TPOT_VERSION`): the archive of
-an update before that one holds the data of an older release and does not count, and
-`update.sh --check-data-loss` (run by the T-Pot Manager on a T-Pot past 24.04.1) never counts it.
-Otherwise it says that a no cannot stop the upgrade and how to copy the data first.
+without a web user, it names the archive and the command to take your `.env` from it.
 The `update.sh` of `master` of 2026-08-24 restarted the same way, without handing anything
 over, after it wrote its backup to `~/tpot_backups/*_tpot_backup*.tar` (there `.env` is the
 member `env`): the new script takes `.env` and `docker-compose.yml` from the newer of that
@@ -1828,8 +1550,7 @@ starts the new `update.sh`, which goes on from there and restores from that back
 in `~/tpot_backups` holds `MANIFEST`, `rollback.txt`, `tracked.patch`, `env`,
 `docker-compose.yml`, `untracked/` and the Kibana objects and ILM policy in `elastic/` where
 there are any, and the files of `data/` that T-Pot keeps, always from `~/tpotce/data`, whatever
-`TPOT_DATA_PATH` says; `data/elk/data` only with `--full` (the new script adds it where there is
-room, see above). Its `tracked.patch` has no binary changes: a changed binary file in
+`TPOT_DATA_PATH` says; `data/elk/data` only with `--full`. Its `tracked.patch` has no binary changes: a changed binary file in
 `~/tpotce` is not in it, copy it yourself first. The warnings of that first pass are not in the
 summary of the new script, read them in its output above. If it handed over no edition
 (`TPOT_DOCKER_COMPOSE` names another file, or there was no `docker-compose.yml`), the edition
@@ -1931,9 +1652,8 @@ Both the multi-architecture builder and the standalone Compose build use each lo
 By default T-Pot will add a daily reboot including some cleaning up. You can adjust this line with `sudo crontab -e` 
 ```
 #Ansible: T-Pot Daily Reboot
-42 2 * * * bash -c 'test -e /etc/systemd/system/tpot.service.d/90-tpot-migration.conf && exit 0; systemctl stop tpot.service && docker container prune -f; docker image prune -f; docker volume prune -f; /usr/sbin/shutdown -r +1 "T-Pot Daily Reboot"'
+42 2 * * * bash -c 'systemctl stop tpot.service && docker container prune -f; docker image prune -f; docker volume prune -f; /usr/sbin/shutdown -r +1 "T-Pot Daily Reboot"'
 ```
-The first test skips the reboot while the start guard of a migration (`tpot migrate`) is in place, so it does not cut off a running export or restore; keep it if you change the line.
 On Debian the line also runs the update of the Docker Engine before the reboot (it does something on Sundays only, see [Automatic Updates (Debian)](#automatic-updates-debian)); keep `/usr/local/sbin/tpot-auto-updates docker /home/<user>/tpotce;` in front of `/usr/sbin/shutdown` if you change it. `update.sh` puts it back there if it is missing.
 
 ## Known Issues
@@ -2027,8 +1747,6 @@ A policy that was changed in Kibana (make sure to "Include managed system polici
 ![IndexManagement1](doc/kibana_b.png)
 <br>
 If Elasticsearch answers with something T-Pot cannot read (a policy or an index list of a shape it does not know, no answer at all), T-Pot says why (`Why: ...`) next to the waiting text, writes only `.env` and leaves the policy as it is. A closed index is listed as "closed, size unknown", an open one without its primaries (health red) as "size unknown"; neither is counted in the sizes, both are deleted with the others. tpotinit rejects any other value of `TPOT_ES_RETENTION` than the ones `env.schema.yml` accepts (1 to 3650 days, `off` or empty) in its `.env` check and does not start; `es_retention.sh` never touches the policy for a value that still gets through.
-<br>
-`update.sh` writes the retention of an existing policy into `.env` once, so an update keeps the time you set in Kibana before; after the update.sh of the release before restarted into the new one it reads the policy that one exported into its backup. If it cannot read the policy or its time is no whole number of days, it leaves `TPOT_ES_RETENTION` empty: T-Pot then leaves the policy as it is, `tpot elastic retention --adopt` lets T-Pot manage it.
 ![IndexManagement2](doc/kibana_c.png)
 <br><br>
 
@@ -2046,7 +1764,7 @@ T-Pot brings its own Kibana objects: the dashboards, visualizations, saved searc
 | `update` | creates missing T-Pot objects, brings the unchanged ones up to date, the ones you changed stay; an export comes first | always the current dashboards, your changes stay | T-Pot objects you deleted come back on every start; an object you changed gets no more improvements |
 | `overwrite` | brings every T-Pot object to the shipped version, your changes to them are lost; an export always comes first | one known, consistent state | your changes to T-Pot objects are reset on every start, only the export keeps them |
 
-New installs use `update` (the default of `env.example`). An update of an existing install sets `keep`, so nothing changes until you choose; an empty value is `keep` as well. `tpot elastic import --dry-run` shows what an update would bring.
+New installs use `update` (the default of `env.example`); an empty value is `keep`. `tpot elastic import --dry-run` shows what an update would bring.
 <br>
 **The advanced settings** (`config`, `config-global`: the default data view, the theme, ...) are only imported by the first import of a fresh install and by a restore you choose; `add`, `update` and `overwrite` never touch them.
 <br>

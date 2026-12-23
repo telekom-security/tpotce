@@ -134,7 +134,8 @@ main() {
   [[ "$(docker exec "${TEST_CONTAINER_NAME}" id -u)" == "2000" ]] || test_die "Redis does not run as uid 2000"
   test_ok "Redis runs as uid 2000"
 
-  local token="redis-test-$(date +%s)-$$"
+  local token
+  token="redis-test-$(date +%s)-$$"
   [[ "$(redis_cli SET tpot_smoke "${token}")" == "OK" ]] || test_die "SET failed"
   [[ "$(redis_cli GET tpot_smoke)" == "${token}" ]] || test_die "GET did not return the stored value"
   test_ok "SET and GET work on the read-only root file system"

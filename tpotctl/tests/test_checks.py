@@ -260,7 +260,6 @@ class ChecksCliTest(unittest.TestCase):
                 return False
         stdin = mock.Mock()
         stdin.isatty.return_value = False
-        path = trun.result_path
 
         def run(*argv):
             with mock.patch.object(trun, "result_path", lambda environ=None: result_file), \
@@ -640,7 +639,8 @@ def gone(pid: int) -> bool:
 
 class FakeEwsposter:
     """ewsposter as far as the hold goes: once the marker is there, hold.ack is touched (after it);
-    with `text` it is written with that text (the modules it cannot hold)."""
+    with `text` it is written with that text (the modules it cannot hold), into hold.ack.tmp first and
+    renamed into place like fuHOLD_ACK, so a reader never sees it empty."""
 
     def __init__(self, ews_dir: str, delay: float = 0.05, text=None):
         self.ews_dir, self.delay, self.text = ews_dir, delay, text
@@ -650,11 +650,16 @@ class FakeEwsposter:
     def loop(self):
         marker, ack = os.path.join(self.ews_dir, "hold"), os.path.join(self.ews_dir, "hold.ack")
         while not self.stop.wait(self.delay):
-            if os.path.isfile(marker):
-                with open(ack, "a" if self.text is None else "w", encoding="utf-8") as out:
-                    if self.text is not None:
-                        out.write(self.text)
+            if not os.path.isfile(marker):
+                continue
+            if self.text is None:
+                with open(ack, "a", encoding="utf-8"):
+                    pass
                 os.utime(ack, None)
+            else:
+                with open(ack + ".tmp", "w", encoding="utf-8") as out:
+                    out.write(self.text)
+                os.replace(ack + ".tmp", ack)
 
     def __enter__(self):
         self.thread.start()
@@ -1374,12 +1379,13 @@ class EwsHoldShellTest(HoldFolder):
     def test_the_group_of_the_command_ends_before_the_hold(self):
         grandchild = os.path.join(self.data, "grandchild")
         log = os.path.join(self.data, "log")
-        script = (f'sh -c \'trap "" TERM; sleep 1; test -f "{self.marker}" && echo present >> "{log}"\' & '
-                  f'echo $! > "{grandchild}"; wait')
+        # the grandchild names itself once it ignores TERM, so the TERM below cannot come first
+        script = (f'sh -c \'trap "" TERM; echo $$ > "{grandchild}.tmp" && mv "{grandchild}.tmp" "{grandchild}"; '
+                  f'sleep 1; test -f "{self.marker}" && echo present >> "{log}"\' & wait')
         with FakeEwsposter(self.ews):
             # bounds wide enough for a loaded host; the property: the group ends before the hold
             process = self.start_cli("sh", "-c", script, myEWS_HOLD_TIMEOUT="30")
-            self.wait_for(lambda: os.path.isfile(grandchild) and os.path.getsize(grandchild) > 0, 30)
+            self.wait_for(lambda: os.path.isfile(grandchild), 30)
             with open(grandchild, encoding="utf-8") as handle:
                 pid = int(handle.read())
             os.kill(process.pid, signal.SIGTERM)

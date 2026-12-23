@@ -408,7 +408,8 @@ main() {
   assert_optional_python_imports
   test_ok "Optional Python imports succeeded"
 
-  local token="log4pot-test-$(date +%s)-$$"
+  local token
+  token="log4pot-test-$(date +%s)-$$"
 
   test_info "Running Log4Pot HTTP probe with token: ${token}"
   run_http_probe_with_retries "${token}" || test_die "Log4Pot HTTP probe failed on ${TEST_BIND_IP}:${MAPPED_HTTP_PORT}"

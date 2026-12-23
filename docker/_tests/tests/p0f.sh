@@ -479,7 +479,7 @@ PY
 # Offline mode: arguments go to p0f, which reads a pcap and writes NDJSON to stdout
 check_offline_mode() {
   local pcap_dir="${TEST_TMP_ROOT}/pcap"
-  local out="" err=""
+  local out=""
 
   mkdir -p "${pcap_dir}"
   # syn.pcap: calibrated Linux, uncalibrated FreeBSD, fuzzy Linux and an unknown SYN
@@ -636,7 +636,7 @@ PY
 # User-Agent signals in http request events: one HTTP request per connection from the
 # Linux client container, each User-Agent ends with a case tag
 check_ua_signals() {
-  local case_name="" ua="" req=""
+  local case_name="" req=""
   local win_ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36 tpot-win"
   local android_ua="Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36 tpot-android"
   local chrome_ua="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36 tpot-dishonest"
@@ -794,7 +794,8 @@ main() {
   # needs its own SYN+ACK to follow the connection to the HTTP request
   docker exec -d "${TEST_CONTAINER_NAME}" /bin/sh -c "nc -lk -p ${HTTP_PORT} -e /bin/cat"
 
-  local token="p0f-test-$(date +%s)-$$"
+  local token
+  token="p0f-test-$(date +%s)-$$"
   test_info "Generating HTTP traffic from the client container with token: ${token}"
   run_probe_until_logged "${token}" || test_die "p0f did not log the generated HTTP probe"
   test_wait_for_container || test_die "p0f container stopped after HTTP probe"

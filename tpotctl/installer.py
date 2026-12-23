@@ -456,17 +456,15 @@ def engine_env() -> Dict[str, str]:
     return env
 
 
-PHASES = ["checks", "packages", "sudo_prepare", "playbook", "compose", "user", "pull", "history", "sudo", "done"]
+PHASES = ["checks", "packages", "sudo_prepare", "playbook", "compose", "user", "pull", "sudo", "done"]
 PHASE_TITLES = {"checks": "Checking the host", "packages": "Installing the packages", "playbook": "Setting up the host",
                 "compose": "Choosing the edition", "user": "Creating the web user", "pull": "Pulling the images",
-                "history": "Restoring the Elastic history",
                 "sudo_prepare": "Preparing sudo access", "sudo": "Applying the sudo mode",
                 "done": "Done", "failed": "Failed"}
 # where a phase starts on the whole bar, the playbook and the pull fill most of it
 SPANS = {"checks": (0.0, 0.02), "packages": (0.02, 0.05), "sudo_prepare": (0.05, 0.05),
          "playbook": (0.05, 0.78), "compose": (0.78, 0.79),
-         "user": (0.79, 0.80), "pull": (0.80, 0.99), "history": (0.99, 0.99),
-         "sudo": (0.99, 1.0), "done": (1.0, 1.0)}
+         "user": (0.79, 0.80), "pull": (0.80, 0.99), "sudo": (0.99, 1.0), "done": (1.0, 1.0)}
 
 _TASK = re.compile(r"^TASK \[(.*)\]")
 _FAILED = re.compile(r"^(fatal|failed): \[")

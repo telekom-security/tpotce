@@ -1254,7 +1254,8 @@ main() {
   assert_no_mirror
   test_ok "Nothing listens on 42/tcp: the mirror service is not enabled"
 
-  local token="dionaea-test-$(date +%s)-$$"
+  local token
+  token="dionaea-test-$(date +%s)-$$"
   test_info "Running Dionaea protocol probes with token: ${token}"
   run_port_probes "${token}" || test_die "One or more Dionaea port probes failed"
   run_tftp_probe || test_die "TFTP RRQ response probe failed"

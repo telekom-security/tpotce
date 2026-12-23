@@ -1,4 +1,5 @@
 #!/bin/sh
+# shellcheck shell=busybox
 # T-Pot Mailoney entrypoint.
 # Mailoney greets with its server name and puts it into its TLS certificate.
 # Each T-Pot picks a name of its own on the first start and keeps it in

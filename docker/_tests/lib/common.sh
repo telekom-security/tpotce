@@ -253,6 +253,7 @@ test_wait_for_file_text() {
 test_private_subnet() {
   local used=""
   local ids=""
+  local routes=""
 
   ids="$(docker network ls -q 2>/dev/null || true)"
   if [[ -n "${ids}" ]]; then
@@ -261,9 +262,12 @@ test_private_subnet() {
   fi
   if command -v ip >/dev/null 2>&1; then
     used="${used} $(ip -4 route show 2>/dev/null || true)"
+  elif command -v netstat >/dev/null 2>&1; then
+    # macOS: no ip, the routes of netstat name their networks in short forms (192.168.200/21, 192.168.248)
+    routes="$(netstat -rn -f inet 2>/dev/null || true)"
   fi
 
-  python3 - "$$" "${used}" <<'PY'
+  python3 - "$$" "${used}" "${routes}" <<'PY'
 import ipaddress
 import re
 import sys
@@ -272,6 +276,18 @@ taken = []
 for word in re.findall(r"\b\d+\.\d+\.\d+\.\d+(?:/\d+)?\b", sys.argv[2]):
     try:
         taken.append(ipaddress.ip_network(word, strict=False))
+    except ValueError:
+        pass
+# the destinations of netstat: a.b.c/n with its mask, without one a classful network (a.b.c /24, a.b /16,
+# a /8), a.b.c.d a host
+for line in sys.argv[3].splitlines():
+    match = re.fullmatch(r"(\d+(?:\.\d+){0,3})(?:/(\d+))?", (line.split() or [""])[0])
+    if not match:
+        continue
+    octets = match.group(1).split(".")
+    try:
+        taken.append(ipaddress.ip_network("{}/{}".format(".".join(octets + ["0"] * (4 - len(octets))),
+                                                         match.group(2) or 8 * len(octets)), strict=False))
     except ValueError:
         pass
 start = int(sys.argv[1]) % 50

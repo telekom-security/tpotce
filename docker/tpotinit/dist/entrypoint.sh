@@ -163,6 +163,7 @@ write_passwd_file() {
 }
 
 # $1 = the data folder (/data)
+# shellcheck disable=SC2120 # the data folder is an optional argument, the tests pass another one
 create_web_users() {
     local myDATA="${1:-/data}" myKEEP="yes"
     [[ "${TPOT_TYPE}" != MOBILE ]] || return 0
@@ -300,8 +301,7 @@ fuENV_VALIDATE
 # The credentials of the other type are not used, and must not be acted on
 if [ "${TPOT_TYPE}" == "HIVE" ];
   then
-    TPOT_HIVE_USER=""
-    TPOT_HIVE_IP=""
+    export TPOT_HIVE_USER="" TPOT_HIVE_IP=""
 fi
 if [ "${TPOT_TYPE}" == "SENSOR" ];
   then
@@ -317,10 +317,10 @@ if ! fuENV_REPORT;
     echo "# Aborting"
     exit 1
 fi
-# A SENSOR that still runs Logstash, or no fluentbit: a warning, the start goes on
+# A SENSOR without fluentbit: a warning, the start goes on
 if [ "${TPOT_TYPE}" == "SENSOR" ];
   then
-    fuSENSOR_SHIPPER
+    fuSENSOR_FLUENTBIT
 fi
 echo
 

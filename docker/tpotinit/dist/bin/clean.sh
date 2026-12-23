@@ -39,7 +39,7 @@ fuREMOVE_ALL_BUT () {
 fuEMPTY () {
   local myFOLDER=$1
 
-echo $(ls $myFOLDER | wc -l)
+echo "$(( $(ls $myFOLDER | wc -l) ))"
 }
 
 # Let's create a function to setup logrotate config
