@@ -305,10 +305,8 @@ class BuilderHarness(base.Harness):
         return self.builder(*self.url, *args, **extra)
 
     def menu_push(self, answers, **extra):
-        """Drive the existing limit dialog with an explicit target, independent of target selection."""
-        script = self.stub("menu.sh", f'source {shlex.quote(BUILDER)}\n'
-                           'fuPARSE --target url --manifest-out "$HOME/m.json" --push-hub && fuCONFIG && fuMENU\n')
-        return at_terminal([], self.terminal_env(**extra), answers="1\n1\n1\n" + answers, script=script)
+        """Build all, URL, manifest file, Docker Hub only; then the upload limit dialog."""
+        return at_terminal([], self.terminal_env(**extra), answers=f"1\n1\n2\n{self.url[-1]}\n2\n" + answers)
 
     def calls(self):
         path = os.path.join(self.home, "calls")
@@ -2138,8 +2136,8 @@ class SettingsTest(BuilderHarness):
 
 class MenuTest(BuilderHarness):
 
-    # Build all locally for both platforms with cache, two at a time, no smoke tests; keep the repos.
-    WALK = "1\n1\n1\nn\n2\nn\nn\n"
+    # Build all locally for both platforms, log only, no Compose file, cache, two at a time, no tests, keep.
+    WALK = "1\n1\n\n1\n\nn\nn\n2\nn\nn\n"
 
     # main menu: 1 build, 2 builder setup, 3 settings, 4 quit
     QUIT = "4\n"
@@ -2153,26 +2151,26 @@ class MenuTest(BuilderHarness):
         self.assertIn("### Ready to build", out)
         self.assertIn("### Images: all", out)
         self.assertIn("### [NEXT] - The same without the menu:", out)
-        self.assertRegex(out, r"builder\.sh -y\n")
+        self.assertRegex(out, r"builder\.sh -y --target local\n")
         self.assertEqual(self.builds(), [])
         self.assertFalse(any(" build " in line for line in self.calls()))
 
     def test_menu_builds_a_group(self):
-        # groups: nsm (2); this host only; no push; without cache; 4 at a time; no tests; keep; Build
-        answers = "1\n2\n2\n2\ny\n3\nn\nn\n1\n"
+        # groups: nsm (2); local, host only, log only; without cache; 4 at a time; no tests; keep; Build
+        answers = "1\n2\n2\n\n2\n\nn\ny\n3\nn\nn\n1\n"
         rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
         self.assertEqual(rc, 0, out)
-        self.assertIn("builder.sh -y -g nsm -a host -n -j 4", out)
+        self.assertIn("builder.sh -y -g nsm -a host --target local -n -j 4", out)
         self.assertEqual(sorted(self.builds()), ["p0f", "suricata"])
         self.assertIn("### [OK] - 2 of 2 images built", out)
 
     def test_menu_one_platform_build_is_local(self):
-        answers = "1\n1\n2\nn\n2\nn\nn\n1\n"
+        answers = "1\n1\n\n2\n\nn\nn\n2\nn\nn\n1\n"
         rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
         self.assertEqual(rc, 0, out)
         self.assertIn("image: tpot-local/cowrie:26.12-dev.", self.override())
         self.assertNotIn("Upload limit while pushing", out)
-        self.assertRegex(out, r"builder\.sh -y -a host\n")
+        self.assertRegex(out, r"builder\.sh -y -a host --target local\n")
         self.assertFalse(any(line.startswith("docker login") for line in self.calls()), self.calls())
         self.assertEqual(self.builds(), ["cowrie"])
 
@@ -2215,18 +2213,18 @@ class MenuTest(BuilderHarness):
         a value of the environment is in it, one from either config file goes without saying."""
         env = self.terminal_env(STUB_PLATFORMS="linux/amd64", TPOT_BUILDER_JOBS="5", TPOT_BUILDER_ARCH="host",
                                 TPOT_DOCKER_REPO="envrepo")
-        # build; all images; this host only (the default, the second); no push; with cache; 5 at a time (the
+        # build; all images; local; this host only (the default, the second); log only; with cache; 5 at a time (the
         # default, the fourth of 1, 2, 4, 5, 8); no tests; keep; Back; Quit
-        rc, out = at_terminal([], env, answers="1\n1\n2\nn\n4\nn\nn\n2\n" + self.QUIT)
+        answers = "1\n1\n\n2\n\nn\nn\n4\nn\nn\n2\n" + self.QUIT
+        rc, out = at_terminal([], env, answers=answers)
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r"builder\.sh -y -a host -j 5 --docker-repo envrepo\n")
+        self.assertRegex(out, r"builder\.sh -y -a host --target local -j 5 --docker-repo envrepo\n")
         # the same values from builder.settings.conf: implied
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_JOBS=5\nTPOT_BUILDER_ARCH=host\nTPOT_DOCKER_REPO=envrepo\n")
-        rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"),
-                              answers="1\n1\n2\nn\n4\nn\nn\n2\n" + self.QUIT)
+        rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r"builder\.sh -y\n")
+        self.assertRegex(out, r"builder\.sh -y --target local\n")
 
     # a fuUI_CHOOSE that writes its arguments and takes the preselected item, else the first one; a
     # fuUI_CONFIRM that writes its arguments and says no; an empty fuUI_INPUT
@@ -2252,12 +2250,12 @@ class MenuTest(BuilderHarness):
                 self.assertIn(f"Q --selected {jobs} Builds at a time {items}", questions)
 
     def test_menu_no_is_the_default_of_each_yes_no_question(self):
-        """Without the cache, the smoke tests, change the repositories, remove the
+        """Write compose.local.yml, without the cache, smoke tests, change the repositories, remove the
         builder setup: no is what a run without the option does, so enter takes no (gum
         --default=false, an empty answer in plain text)."""
         result = self.bash(self.RECORD + 'fuCONFIG\nmyHOST=amd64\nfuSETTINGS\nfuMENU_OPTIONS')
         confirms = [line for line in result.stderr.splitlines() if line.startswith("C ")]
-        self.assertEqual(len(confirms), 3, result.stderr)
+        self.assertEqual(len(confirms), 4, result.stderr)
         for line in confirms:
             self.assertTrue(line.startswith("C --default no "), line)
         # the builder setup in the main menu: setup, remove, then quit
@@ -2274,29 +2272,30 @@ class MenuTest(BuilderHarness):
         self.assertFalse(any("buildx rm" in line for line in self.calls()))
 
     def test_menu_back_asks_the_options_anew(self):
-        """Back in the summary resets the platform and repository overrides."""
+        """Back in the summary resets the platform, local files and repository overrides."""
         result = self.bash(self.RECORD + 'fuCONFIG\nmyHOST=amd64 myDOCKER_REPO=me '
                            'myGHCR_REPO=ghcr.io/me\nfuSETTINGS\nfuMENU_OPTIONS\n'
                            'echo "$myVER $myHUB $myGHCR"\nfuCOMMAND_LINE')
         lines = result.stdout.strip().splitlines()
         self.assertEqual(lines[-2], f"{VERSION} dtagdevsec ghcr.io/telekom-security", result.stderr)
-        self.assertEqual(lines[-1], f"{BUILDER} -y")
-        answers = "1\n1\n2\nn\n2\nn\ny\nmine\n\n2\n" + self.WALK + "2\n" + self.QUIT
+        self.assertEqual(lines[-1], f"{BUILDER} -y --target local")
+        answers = "1\n1\n\n2\n~/out.json\ny\nn\n2\nn\ny\nmine\n\n2\n" + self.WALK + "2\n" + self.QUIT
         rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64, linux/arm64"), answers=answers)
         self.assertEqual(rc, 0, out)
         first, second = out.split("### Ready to build")[1:3]
-        self.assertIn("-a host --docker-repo mine", first)
+        self.assertIn(f"-a host --target local --manifest-out {self.home}/out.json --compose-local --docker-repo mine",
+                      first)
         self.assertIn(f"### Version {VERSION}, dtagdevsec and ghcr.io/telekom-security", second)
         self.assertNotIn("mine", second)
-        self.assertRegex(second, r"builder\.sh -y\n")
+        self.assertRegex(second, r"builder\.sh -y --target local\n")
         self.assertEqual(self.builds(), [])
 
     def test_menu_compose_names_the_platforms_of_the_menu(self):
         """An old compose for the platforms picked in the menu: the message names that choice, not the
         setting (nor the built-in default) it replaced."""
-        # build; all images; linux/arm64 only; no push; with cache; 2 at a time (enter); no tests; keep; Build
+        # build; all images; local, linux/arm64 only; log only; with cache; 2 at a time (enter); no tests; keep; Build
         rc, out = at_terminal([], self.terminal_env(STUB_COMPOSE_VERSION="2.20.3"),
-                              answers="1\n1\n4\nn\n\nn\nn\n1\n")
+                              answers="1\n1\n\n4\n\nn\nn\n\nn\nn\n1\n")
         self.assertEqual(rc, 3, out)
         self.assertIn("linux/arm64 of the menu needs 2.24.4", out)
         self.assertNotIn("of built in", out)
@@ -2306,14 +2305,14 @@ class MenuTest(BuilderHarness):
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_ARCH=arm64\n")
         rc, out = at_terminal([], self.terminal_env(STUB_COMPOSE_VERSION="2.20.3"),
-                              answers="1\n1\n2\nn\n\nn\nn\n1\n")
+                              answers="1\n1\n\n2\n\nn\nn\n\nn\nn\n1\n")
         self.assertEqual(rc, 3, out)
         self.assertIn("linux/amd64 of the menu needs 2.24.4", out)
         self.assertNotIn("TPOT_BUILDER_ARCH=", out)
         # the check of the builder setup is about the setting (every run without -a), also after this host
         # only was picked for a build: the same, Back; Builder setup, Check; Quit
         rc, out = at_terminal([], self.terminal_env(STUB_COMPOSE_VERSION="2.20.3"),
-                              answers="1\n1\n2\nn\n\nn\nn\n2\n2\n1\n" + self.QUIT)
+                              answers="1\n1\n\n2\n\nn\nn\n\nn\nn\n2\n2\n1\n" + self.QUIT)
         self.assertEqual(rc, 0, out)
         self.assertIn(f"TPOT_BUILDER_ARCH=arm64 of {self.local} needs 2.24.4", out)
         self.assertNotIn("of the menu", out)
@@ -2322,22 +2321,22 @@ class MenuTest(BuilderHarness):
         # TPOT_BUILDER_JOBS=04 of builder.settings.conf is 4: taken as it is (enter), no -j 4 in the command line
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_JOBS=04\n")
-        rc, out = at_terminal([], self.terminal_env(), answers="1\n1\n1\nn\n\nn\nn\n2\n" + self.QUIT)
+        rc, out = at_terminal([], self.terminal_env(), answers="1\n1\n\n1\n\nn\nn\n\nn\nn\n2\n" + self.QUIT)
         self.assertEqual(rc, 0, out)
         self.assertIn("4 builds at a time", out)
-        self.assertRegex(out, r"builder\.sh -y\n")
+        self.assertRegex(out, r"builder\.sh -y --target local\n")
 
     def test_menu_preselects_the_limit_of_the_settings(self):
         """Root pushing: the upload limit of the settings is preselected, enter keeps it."""
-        record = self.RECORD + 'fuPARSE --target url --manifest-out "$HOME/m.json" --push-hub\n'
         for limit in ("40mbit", "800kbit"):
             with self.subTest(limit=limit):
                 with open(self.local, "w", encoding="utf-8") as handle:
                     handle.write(f"TPOT_BUILDER_LIMIT={limit}\n")
-                result = self.bash(record + 'fuCONFIG\nmyHOST=amd64\nfuSETTINGS\nfuMENU_OPTIONS; echo "[$myLIMIT]"')
-                self.assertEqual(result.stdout.strip().splitlines()[-1], f"[{limit}]", result.stderr)
-                self.assertIn(f"Q --selected {limit} Upload limit while pushing {limit}:{limit} No limit:off "
-                              "Another rate:other", result.stderr)
+                rc, out = self.menu_push("\n" * 5 + "2\n" + self.QUIT)
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"Upload limit while pushing\n###   1) {limit}\n###   2) No limit\n"
+                              "###   3) Another rate\n### Choice (1-3, enter = 1):", out)
+                self.assertIn(f"push to Docker Hub (upload {limit})", out)
 
     def test_menu_names_the_builder_by_its_full_path(self):
         """The command lines of the menu run from anywhere (cron starts in HOME): the builder by its full
@@ -2353,7 +2352,7 @@ class MenuTest(BuilderHarness):
         rc, out = at_terminal([], self.terminal_env(), answers=self.WALK + "2\n" + self.QUIT, cwd=folder,
                               script="builder.sh")
         self.assertEqual(rc, 0, out)
-        self.assertIn(f"The same without the menu: {BUILDER} -y\n", out)
+        self.assertIn(f"The same without the menu: {BUILDER} -y --target local\n", out)
         # a push without root, quit to run it with sudo: the hint names it the same way
         rc, out = self.menu_push("2\n", STUB_USER="tester")
         self.assertEqual(rc, 0, out)
@@ -2453,18 +2452,20 @@ class MenuGumTest(BuilderHarness):
         os.makedirs(os.path.join(data, "tpotce", "bin"))
         self.stub("gum", self.GUM % version, os.path.join(data, "tpotce", "bin"))
         env = self.terminal_env(XDG_DATA_HOME=data, TPOT_GUM="on", TPOT_BUILDER_JOBS="4")
-        # gum takes what is preselected, else the first item: build, all images, both platforms, no push,
-        # with cache, 4 at a time, no tests, keep, Build
+        # gum takes what is preselected, else the first item: build, all images, local, both platforms,
+        # log only, no Compose file, with cache, 4 at a time, no tests, keep, Build
         rc, out = at_terminal([], env)
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.builds(), ["cowrie"])
         self.assertIn("4 builds at a time", out)
         calls = self.calls_of_gum()
         confirms = [argv for argv in calls if argv[0] == "confirm"]
-        self.assertEqual(len(confirms), 3, confirms)
+        self.assertEqual(len(confirms), 4, confirms)
         for argv in confirms:
             self.assertIn("--default=false", argv)
         chooses = [argv for argv in calls if argv[0] == "choose"]
+        target = [argv for argv in chooses if "Target" in argv][0]
+        self.assertEqual(self.selected(target), "local: build and load on this host")
         platforms = [argv for argv in chooses if "Platforms" in argv][0]
         self.assertEqual(self.selected(platforms), "linux/amd64 and linux/arm64")
         self.assertEqual(platforms[platforms.index("--") + 1:],

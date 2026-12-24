@@ -304,6 +304,11 @@ def _time(text: str) -> datetime:
     return stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
 
 
+def show_prefix(args: argparse.Namespace) -> None:
+    branch, _ = head(args.root)
+    print(release_tags.prefix_for(branch))
+
+
 def prepare(args: argparse.Namespace) -> None:
     options = Options(**{name: getattr(args, name) for name in Options._fields})
     now = args.now or datetime.now(timezone.utc)
@@ -691,6 +696,9 @@ def finish(args: argparse.Namespace) -> None:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m tpotctl.release_build")
     commands = parser.add_subparsers(required=True)
+    prefix = commands.add_parser("prefix", help="show the branch's tag prefix without contacting origin")
+    prefix.set_defaults(run=show_prefix)
+    prefix.add_argument("--root", required=True)
     build = commands.add_parser("prepare", help="check the build inputs and write plan.json")
     build.set_defaults(run=prepare)
     build.add_argument("--root", required=True)

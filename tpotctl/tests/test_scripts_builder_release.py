@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +12,91 @@ from tpotctl import release_sign
 from tpotctl.release_git import git
 from tpotctl.tests import release_tree
 from tpotctl.tests.test_scripts_builder import BuilderHarness, at_terminal
+
+
+class BuilderMenuTest(BuilderHarness):
+
+    def test_menu_offers_the_targets_and_prints_the_command_line(self):
+        tree = self.fresh_tree()
+        env = self.terminal_env(TPOT_BUILDER_ROOT=tree.root, STUB_SERVICES="cowrie", TPOT_BUILDER_ARCH="host")
+        # Git, both registries, default limit and build options, Build.
+        rc, out = at_terminal([], env, answers="1\n1\n3\n" + "\n" * 6 + "1\n", cwd=self.home)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("local: build and load on this host", out)
+        self.assertIn("url: push, write a signed manifest file", out)
+        self.assertIn("git: push, tag dev/26.12-bN", out)
+        self.assertNotIn("### Platforms", out)
+        self.assertIn("Target: git, label: 26.12-bN, tag: dev/26.12-bN", out)
+        self.assertRegex(out, r"builder\.sh -y -a both --target git\n")
+        self.assertEqual(self.plan()["registries"], ["docker.io/dtagdevsec", "ghcr.io/telekom-security"])
+        self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout.strip(), "dev/26.12-b1")
+
+    def test_menu_url_asks_for_the_manifest_file(self):
+        Path(self.local).write_text("TPOT_BUILDER_ARCH=host\n")
+        env = self.terminal_env(STUB_SERVICES="cowrie")
+        # URL, missing file, retry with a space in the name, GHCR only, defaults, Build.
+        rc, out = at_terminal([], env, answers="1\n1\n2\n\nmy build.json\n3\n" + "\n" * 5 + "1\n",
+                              cwd=self.home)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.count("### Manifest file:"), 2)
+        self.assertNotIn("### Platforms", out)
+        self.assertIn("Target: url, label: 26.12-url.", out)
+        # The command line runs from any folder: the menu names the file by its full path.
+        match = re.search(r"builder\.sh -y -a both --target url --manifest-out (/\S+)/my\\ build\.json --push-ghcr\n", out)
+        self.assertIsNotNone(match, out)
+        self.assertEqual(os.path.realpath(match.group(1)), os.path.realpath(self.home))
+        self.assertEqual(self.plan()["registries"], ["ghcr.io/telekom-security"])
+        self.assertEqual(self.plan()["platforms"], ["linux/amd64", "linux/arm64"])
+        self.assertTrue(Path(self.home, "my build.json.sig").is_file())
+
+    def test_menu_local_compose_local_defaults_to_no(self):
+        env = self.terminal_env()
+        rc, out = at_terminal([], env, answers="1\n1\n" + "\n" * 8 + "1\n", cwd=self.home)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Manifest file (empty: only the log)", out)
+        self.assertIn("Write compose.local.yml? T-Pot then runs the images of this build. (y/N)", out)
+        self.assertIn("Target: local, label: 26.12-dev.", out)
+        self.assertRegex(out, r"builder\.sh -y --target local\n")
+        self.assertFalse(self.plan()["compose_local"])
+        self.assertIsNone(self.plan()["manifest_out"])
+
+    def test_menu_testing_requires_both_registries_and_smoke_tests(self):
+        tree = self.fresh_tree(branch="maint-26.12")
+        env = self.terminal_env(TPOT_BUILDER_ROOT=tree.root)
+        # Git, default limit, cache, jobs and repositories, Back, Quit.
+        rc, out = at_terminal([], env, answers="1\n1\n3\n" + "\n" * 4 + "2\n4\n", cwd=self.home)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("git: push, tag testing/26.12-bN", out)
+        self.assertNotIn("Docker Hub only", out)
+        self.assertNotIn("Run the smoke tests", out)
+        self.assertIn("push to Docker Hub and GHCR", out)
+        self.assertRegex(out, r"builder\.sh -y --target git -T\n")
+        self.assertEqual(self.builds(), [])
+
+    def test_menu_back_forgets_the_push_without_contacting_origin(self):
+        tree = self.fresh_tree(branch="feat/something")
+        trace = Path(self.home, "git.log")
+        env = self.terminal_env(TPOT_BUILDER_ROOT=tree.root, GIT_TRACE=str(trace))
+        # URL, Hub only, no limit, defaults, Back; local defaults, Back, Quit.
+        answers = "1\n1\n2\n~/out.json\n2\n2\n" + "\n" * 4 + "2\n1\n1\n" + "\n" * 8 + "2\n4\n"
+        rc, out = at_terminal([], env, answers=answers, cwd=self.home)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("git: push, tag build/26.12-bN", out)
+        first, second = out.split("### Ready to build")[1:]
+        self.assertIn(f"--target url --manifest-out {self.home}/out.json --push-hub -l off", first)
+        self.assertRegex(second, r"builder\.sh -y --target local\n")
+        self.assertNotIn("push to Docker Hub", second)
+        self.assertNotRegex(trace.read_text(), r"\bgit (?:fetch|ls-remote|push)\b")
+        self.assertFalse(self.state.exists())
+
+    def test_help_names_the_new_options(self):
+        rc, out = self.builder("-h")
+        self.assertEqual(rc, 0, out)
+        for option in ("--target", "--manifest-out", "--compose-local", "--rebuild", "--local-repo NAME=PATH",
+                       "--signing-setup"):
+            self.assertIn(f"\n  {option}", out)
+        self.assertNotIn(" -t ", out)
+        self.assertEqual([line for line in out.splitlines() if len(line) > 76], [])
 
 
 class BuilderGateTest(BuilderHarness):

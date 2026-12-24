@@ -261,6 +261,15 @@
       "except": []
     },
     {
+      "id": "builder-menu-tag",
+      "kind": "function",
+      "pattern": "fuMENU_TAG",
+      "tp": "1C",
+      "state": "done",
+      "why": "the menu asks for a build target instead of an image tag",
+      "except": []
+    },
+    {
       "id": "builder-env-version",
       "kind": "term",
       "pattern": "myENV_VERSION",

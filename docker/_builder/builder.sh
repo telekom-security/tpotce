@@ -339,7 +339,8 @@ myDOCKER_REPO=""
 myGHCR_REPO=""
 myTEST=""
 myMENU=""
-# the platforms were picked in the menu (fuMENU_OPTIONS), for fuARCH_SOURCE
+myMENU_PREFIX=""
+# the platforms were picked in the menu (fuMENU_TARGET), for fuARCH_SOURCE
 myMENU_ARCH=""
 mySET_ITEMS=()
 # the first option of a build and the option of another action (fuBUILD_OPTIONS_OK)
@@ -408,63 +409,67 @@ fuCOMPOSE_SERVICES () {
 
 fuHELP () {
   fuUI_HELP "Image Builder" "./builder.sh [options]" \
-    --about "Builds the images of docker/_builder/docker-compose.yml with buildx for linux/amd64 and
-linux/arm64, pushes them on request and runs the smoke tests of docker/_tests after it.
-With no option at a terminal it shows a menu. Without a terminal it never asks.
-The logs go to docker/_builder/log. It runs on Linux (a build
-host, a VM, WSL2) for any user Docker answers to (root, the docker group, rootless
-Docker); root only for the upload limit while pushing." \
-    --opt "-y, --yes" "Skip the menu and accept untested images, never stale images" \
+    --about "Builds the images of docker/_builder/docker-compose.yml with buildx for
+linux/amd64 and linux/arm64, with optional push and smoke tests.
+With no option at a terminal it shows a menu. No terminal: no questions.
+Logs: docker/_builder/log. Linux only (a build host, a VM, WSL2), for any
+user Docker answers to. Only the upload limit needs root." \
+    --opt "-y, --yes" "Skip the menu and accept untested images,
+never stale images" \
     --opt "-i, --images a,b" "Images by name (-L lists them)" \
-    --opt "-g, --group g,h" "Images by group: ${myGROUP_NAMES// /, }, all
+    --opt "-g, --group g,h" "Groups: ${myGROUP_NAMES// /, }, all
 (default: all; with -i the union)" \
     --opt "-a, --arch ARCH" "amd64, arm64, host (this host only) or both
 (default: both, or TPOT_BUILDER_ARCH)" \
-    --opt "--target local|url|git" "Build locally (default), or push both platforms with an existing docker login.
-The url target needs --manifest-out; git uses a numbered build label." \
-    --opt "--manifest-out FILE" "Destination of the build manifest" \
-    --opt "--compose-local" "Plan a local Compose file (--target local only)" \
+    --opt "--target local|url|git" "Build locally (default) or push both platforms" \
+    --opt "--manifest-out FILE" "Write a manifest (required and signed for url)" \
+    --opt "--compose-local" "Write compose.local.yml (local only)" \
     --opt "--rebuild" "Build selected images even when unchanged" \
-    --opt "--local-repo NAME=PATH" "Use a local checkout as a named build context (repeatable, local only)" \
-    --opt "-p, --push" "Redundant with --target url or git; refused for local builds" \
+    --opt "--local-repo NAME=PATH" "Use a local build context (local, repeatable)" \
+    --opt "--signing-setup" "Set up SSH signing for url and git builds" \
+    --opt "-p, --push" "Redundant for url and git; refused for local" \
     --opt "--push-hub" "Push to Docker Hub only" \
     --opt "--push-ghcr" "Push to GHCR only" \
     --opt "-n, --no-cache" "Build without the cache" \
-    --opt "-j, --jobs N" "Builds at a time, 1-16 (default: ${myDEFAULT_JOBS}, or TPOT_BUILDER_JOBS)" \
-    --opt "-l, --upload-limit RATE" "Upload limit while pushing, tc rate or off (default: ${myDEFAULT_LIMIT},
-or TPOT_BUILDER_LIMIT); needs root" \
-    --opt "--docker-repo REPO" "The Docker Hub repository (default: TPOT_DOCKER_REPO)" \
+    --opt "-j, --jobs N" "Builds at a time, 1-16
+(default: ${myDEFAULT_JOBS}, or TPOT_BUILDER_JOBS)" \
+    --opt "-l, --upload-limit RATE" "Upload limit while pushing, tc rate or off
+(default: ${myDEFAULT_LIMIT}, or TPOT_BUILDER_LIMIT)" \
+    --opt "--docker-repo REPO" "Docker Hub repo (default: TPOT_DOCKER_REPO)" \
     --opt "--ghcr-repo REPO" "The GHCR repository (default: TPOT_GHCR_REPO)" \
-    --opt "-T, --test" "Run the smoke tests of the built images after the build" \
+    --opt "-T, --test" "Run smoke tests after the build" \
     --opt "-L, --list" "List the images by group" \
-    --opt "--check" "Check the buildx builder 'mybuilder' (platforms, QEMU)" \
-    --opt "--setup" "Set up the builder 'mybuilder' and QEMU for multi-arch builds" \
-    --opt "--uninstall" "Remove that setup again (builder, QEMU handlers, images)" \
-    --opt "--set KEY=VALUE" "Keep a setting in docker/_builder/builder.settings.conf (not in git), once per key:
-${mySETTING_KEYS// /, }" \
-    --opt "--unset KEY" "Remove a setting from docker/_builder/builder.settings.conf" \
+    --opt "--check" "Check 'mybuilder' (platforms, QEMU)" \
+    --opt "--setup" "Set up the buildx builder 'mybuilder' and QEMU" \
+    --opt "--uninstall" "Remove the builder, QEMU handlers and images" \
+    --opt "--set KEY=VALUE" "Save a setting (repeatable, see --show-config)
+in docker/_builder/builder.settings.conf" \
+    --opt "--unset KEY" "Remove a setting from builder.settings.conf" \
     --opt "--show-config" "Show every setting and where it comes from" \
     --opt "-h, --help" "Show this help" \
     --example "sudo ./builder.sh -y" "Build every image for both platforms" \
     --example "./builder.sh -i cowrie,tpotinit -a host -T" "Two images for this host, then their smoke tests" \
     --example "./builder.sh --target git -T -l off" "Build, push and test without an upload limit" \
     --example "./builder.sh --set TPOT_DOCKER_REPO=me --set TPOT_BUILDER_JOBS=4" "Build for your own Docker Hub repository, four at a time" \
-    --note "Run these examples from docker/_builder in your checkout. The builder is not installed
-in PATH: use ./builder.sh, not builder.sh (also with sudo). From another folder, use
-its relative or full path, e.g. sudo ~/tpotce/docker/_builder/builder.sh -h." \
-    --note "A setting comes from an option, else the environment, else docker/_builder/builder.settings.conf,
-else docker/_builder/builder.defaults.env, else the built-in default. The version is no setting: the file
-version of the checkout determines the build label. Builds need Python 3.9 or later.
-Local builds load the host platform as tpot-local/IMAGE:LABEL." \
-    --note "Testing builds (main and maint-YY.MM) need -T. Confirm new builds at a terminal or
-with -y. Changed images not selected for a build always need a yes at a terminal.
-For testing tags, release/ci.sh --strict must pass before the build." \
-    --note "Exit codes: 0 done, 1 an image failed, 2 a wrong option, 3 the environment (Linux, Docker,
-builder, QEMU, login, tc, root for the limit), 4 built but a smoke test failed or the
-release checks failed, 130 cancelled. A wrong setting or missing confirmation is 2 as well." \
-    --note "Pushing needs docker compose build --print and docker buildx bake --metadata-file.
-It uses the login there is (docker login, docker login ghcr.io as the user who runs
-the builder); without one it stops instead of asking."
+    --note "Run these examples from docker/_builder in your checkout. The builder is
+not installed in PATH: use ./builder.sh, not builder.sh (also with sudo).
+Elsewhere use its path, e.g. sudo ~/tpotce/docker/_builder/builder.sh -h." \
+    --note "Settings, highest first: option, environment, builder.settings.conf
+(not in git), builder.defaults.env, built-in default. Both files are in
+docker/_builder. Builds need Python 3.9 or later. The checkout's version
+file determines the label. Local builds load this host's platform as
+tpot-local/IMAGE:LABEL. The git target tags the commit by build number." \
+    --note "Testing builds (main and maint-YY.MM) need -T and both registries for a
+push. Confirm new builds at a terminal or with -y. Changed images not
+selected for a build always need a yes at a terminal. For testing tags,
+release/ci.sh --strict must pass before the build." \
+    --note "Exit codes: 0 done, 1 an image failed, 2 a wrong option, 3 the environment
+(Linux, Docker, builder, QEMU, login, tc, root for the limit), 4 built but
+a smoke test failed or the release checks failed, 130 cancelled.
+A wrong setting or missing confirmation is 2 as well." \
+    --note "Pushing needs docker compose build --print and docker buildx bake
+--metadata-file. Log in as the user running the builder (docker login,
+docker login ghcr.io). Without the menu, a missing login stops the build."
 }
 
 fuLIST () {
@@ -1590,14 +1595,18 @@ fuCOMMAND_LINE () {
   myC+=("${mySELF}" -y)
   [ -z "${myGROUPS}" ] || myC+=(-g "${myGROUPS}")
   [ -z "${myIMAGES}" ] || myC+=(-i "${myIMAGES}")
-  [ "${myARCH}" = "${myFILES_BUILDER_ARCH:-${myDEFAULT_ARCH}}" ] || myC+=(-a "${myARCH}")
+  # A push also overrides a one-platform choice in the current environment.
+  if [ "${myARCH}" != "${myFILES_BUILDER_ARCH:-${myDEFAULT_ARCH}}" ] || [ "${myARCH}" != "${myCONF_ARCH}" ]; then
+    myC+=(-a "${myARCH}")
+  fi
+  myC+=(--target "${myTARGET}")
+  [ -z "${myMANIFEST_OUT}" ] || myC+=(--manifest-out "${myMANIFEST_OUT}")
+  [ -z "${myCOMPOSE_LOCAL}" ] || myC+=(--compose-local)
   if fuPUSHING; then
-    myC+=(--target "${myTARGET}")
-    [ -z "${myMANIFEST_OUT}" ] || myC+=(--manifest-out "${myMANIFEST_OUT}")
     [ -n "${myPUSH_GHCR}" ] || myC+=(--push-hub)
     [ -n "${myPUSH_HUB}" ] || myC+=(--push-ghcr)
+    [ "${myLIMIT}" = "${myFILES_BUILDER_LIMIT:-${myDEFAULT_LIMIT}}" ] || myC+=(-l "${myLIMIT}")
   fi
-  if fuPUSHING && [ "${myLIMIT}" != "${myFILES_BUILDER_LIMIT:-${myDEFAULT_LIMIT}}" ]; then myC+=(-l "${myLIMIT}"); fi
   [ -z "${myNO_CACHE}" ] || myC+=(-n)
   [ "${myJOBS}" = "${myFILES_BUILDER_JOBS:-${myDEFAULT_JOBS}}" ] || myC+=(-j "${myJOBS}")
   [ -z "${myTEST}" ] || myC+=(-T)
@@ -2024,19 +2033,57 @@ fuMENU_IMAGES () {
   return 0
 }
 
+fuMENU_PATH () {
+  # The command line of the menu runs from any folder (cron starts in HOME).
+  case "$1" in
+    "" | /*) printf '%s' "$1" ;;
+    "~") printf '%s' "${HOME}" ;;
+    \~/*) printf '%s/%s' "${HOME}" "${1#\~/}" ;;
+    *) printf '%s/%s' "${PWD}" "$1" ;;
+  esac
+}
+
+fuMENU_TARGET () {
+  local myHOSTTEXT myREGISTRIES="both"
+  myMANIFEST_OUT="" myCOMPOSE_LOCAL="" myPUSH_HUB="" myPUSH_GHCR="" myMENU_ARCH=""
+  myMENU_PREFIX=$(fuPY prefix --root "${myROOT}") || return $?
+  fuASK myTARGET fuUI_CHOOSE --selected local "Target" "local: build and load on this host:local" \
+    "url: push, write a signed manifest file:url" "git: push, tag ${myMENU_PREFIX}/${myVER}-bN:git"
+  if ! fuPUSHING; then
+    myHOSTTEXT="This host only"
+    [ -z "${myHOST}" ] || myHOSTTEXT="${myHOSTTEXT} (linux/${myHOST})"
+    fuASK myARCH fuUI_CHOOSE --selected "${myCONF_ARCH}" "Platforms" "linux/amd64 and linux/arm64:both" \
+      "${myHOSTTEXT}:host" "linux/amd64 only:amd64" "linux/arm64 only:arm64"
+    myMENU_ARCH=1
+    fuASK myMANIFEST_OUT fuUI_INPUT "Manifest file (empty: only the log):"
+    myMANIFEST_OUT=$(fuMENU_PATH "${myMANIFEST_OUT}")
+    if fuYES --default no "Write compose.local.yml? T-Pot then runs the images of this build."; then
+      myCOMPOSE_LOCAL=1
+    fi
+    return 0
+  fi
+  myARCH="both"
+  if [ "${myTARGET}" = url ]; then
+    while [ -z "${myMANIFEST_OUT}" ]; do
+      fuASK myMANIFEST_OUT fuUI_INPUT "Manifest file:"
+      myMANIFEST_OUT=$(fuMENU_PATH "${myMANIFEST_OUT}")
+      [ -n "${myMANIFEST_OUT}" ] || fuUI_WARN "The url target needs a manifest file."
+    done
+  fi
+  if [ "${myMENU_PREFIX}" != testing ]; then
+    fuASK myREGISTRIES fuUI_CHOOSE --selected both "Registries" "both:both" "Docker Hub only:hub" "GHCR only:ghcr"
+  fi
+  [ "${myREGISTRIES}" = ghcr ] || myPUSH_HUB=1
+  [ "${myREGISTRIES}" = hub ] || myPUSH_GHCR=1
+}
+
 fuMENU_OPTIONS () {
-  # the options one by one in their order, the settings (fuCONFIG) preselected; no for each
-  # yes / no (what a run without the option does). Each round starts anew: Back in the
-  # summary forgets the repositories of the round before
-  local myOUT myRATE myHOSTTEXT myN
+  # Each round starts anew after Back, with the settings (fuCONFIG) preselected.
+  local myOUT myRATE myN
   local -a myITEMS=()
   myDOCKER_REPO="" myGHCR_REPO=""
   fuSETTINGS || return 3
-  myHOSTTEXT="This host only"
-  [ -z "${myHOST}" ] || myHOSTTEXT="${myHOSTTEXT} (linux/${myHOST})"
-  fuASK myARCH fuUI_CHOOSE --selected "${myCONF_ARCH}" "Platforms" "linux/amd64 and linux/arm64:both" \
-    "${myHOSTTEXT}:host" "linux/amd64 only:amd64" "linux/arm64 only:arm64"
-  myMENU_ARCH=1
+  fuMENU_TARGET || return $?
   myLIMIT="${myCONF_LIMIT}"
   if fuPUSHING && [ "${myCONF_LIMIT}" != "off" ]; then
     if fuOTHER_DOCKER;
@@ -2076,7 +2123,12 @@ fuMENU_OPTIONS () {
   for myN in $(printf '%s\n' 1 2 4 8 "${myCONF_JOBS}" | sort -n -u); do myITEMS+=("${myN}:${myN}"); done
   fuASK myJOBS fuUI_CHOOSE --selected "${myCONF_JOBS}" "Builds at a time" "${myITEMS[@]}"
   myTEST=""
-  if fuYES --default no "Run the smoke tests of the built images afterwards?" "Run them" "No"; then myTEST=1; fi
+  if [ "${myMENU_PREFIX}" = testing ]; then
+    fuUI_INFO "Testing builds require smoke tests (-T)."
+    myTEST=1
+  elif fuYES --default no "Run the smoke tests of the built images afterwards?" "Run them" "No"; then
+    myTEST=1
+  fi
   if fuYES --default no "Change the repositories?" "Change" "Keep them"; then
     fuASK myOUT fuUI_INPUT "Docker Hub repository (enter keeps ${myHUB}):"
     if [ -n "${myOUT}" ]; then
@@ -2110,14 +2162,20 @@ fuMENU_LOGIN () {
 
 fuMENU_BUILD () {
   # images, options and the summary; rc 0 to build, 1 for back
-  local myWHAT myIMAGETEXT
+  local myWHAT myIMAGETEXT myLABEL myTAG="none"
   fuMENU_IMAGES || return 1
   fuMENU_OPTIONS || return 1
   if [ -n "${myIMAGES}${myGROUPS}" ];
     then myIMAGETEXT="${myGROUPS:+groups ${myGROUPS//,/, }}${myGROUPS:+${myIMAGES:+; }}${myIMAGES//,/, }"
     else myIMAGETEXT="all"
   fi
-  fuUI_SUMMARY "Ready to build" "info:Images: ${myIMAGETEXT}" "info:$(fuDESCRIBE)" \
+  case "${myTARGET}" in
+    local) myLABEL="${myVER}-dev.YYYYMMDDThhmmss" ;;
+    url) myLABEL="${myVER}-url.YYYYMMDDThhmmss" ;;
+    git) myLABEL="${myVER}-bN" myTAG="${myMENU_PREFIX}/${myLABEL}" ;;
+  esac
+  fuUI_SUMMARY "Ready to build" "info:Images: ${myIMAGETEXT}" \
+    "info:Target: ${myTARGET}, label: ${myLABEL}, tag: ${myTAG}" "info:$(fuDESCRIBE)" \
     "info:Version ${myVER}, ${myHUB} and ${myGHCR}" \
     "next:The same without the menu: $(fuCOMMAND_LINE)" || true
   fuASK myWHAT fuUI_CHOOSE "Build now?" "Build:build" "Back:back"
