@@ -4,8 +4,8 @@
 # buildx builder 'mybuilder' with QEMU and runs the smoke tests of docker/_tests after
 # the build. A tool for building releases, not part of the T-Pot Manager.
 #
-# With no option at a terminal it asks (a menu), with -y, any option or without a
-# terminal it never asks. -h shows the options and the exit codes. Linux only (a build
+# With no option at a terminal it shows a menu. Testing builds can also ask for
+# confirmation. -h shows the options and the exit codes. Linux only (a build
 # host, a VM, WSL2). Any user Docker answers to (root, the docker group, rootless
 # Docker); root only for the upload limit (tc) while pushing. The settings of a checkout
 # (--set, --unset, --show-config, Settings in the menu) are in docker/_builder/builder.settings.conf
@@ -410,11 +410,11 @@ fuHELP () {
   fuUI_HELP "Image Builder" "./builder.sh [options]" \
     --about "Builds the images of docker/_builder/docker-compose.yml with buildx for linux/amd64 and
 linux/arm64, pushes them on request and runs the smoke tests of docker/_tests after it.
-With no option at a terminal it asks (a menu); with -y, any option or without a
-terminal it never asks. The logs go to docker/_builder/log. It runs on Linux (a build
+With no option at a terminal it shows a menu. Without a terminal it never asks.
+The logs go to docker/_builder/log. It runs on Linux (a build
 host, a VM, WSL2) for any user Docker answers to (root, the docker group, rootless
 Docker); root only for the upload limit while pushing." \
-    --opt "-y, --yes" "Never ask, build at once (all images without other options)" \
+    --opt "-y, --yes" "Skip the menu and accept untested images, never stale images" \
     --opt "-i, --images a,b" "Images by name (-L lists them)" \
     --opt "-g, --group g,h" "Images by group: ${myGROUP_NAMES// /, }, all
 (default: all; with -i the union)" \
@@ -456,9 +456,12 @@ its relative or full path, e.g. sudo ~/tpotce/docker/_builder/builder.sh -h." \
 else docker/_builder/builder.defaults.env, else the built-in default. The version is no setting: the file
 version of the checkout determines the build label. Builds need Python 3.9 or later.
 Local builds load the host platform as tpot-local/IMAGE:LABEL." \
+    --note "Testing builds (main and maint-YY.MM) need -T. Confirm new builds at a terminal or
+with -y. Changed images not selected for a build always need a yes at a terminal.
+For testing tags, release/ci.sh --strict must pass before the build." \
     --note "Exit codes: 0 done, 1 an image failed, 2 a wrong option, 3 the environment (Linux, Docker,
-builder, QEMU, login, tc, root for the limit), 4 built but a smoke test failed, 130
-cancelled. A wrong setting is 2 as well." \
+builder, QEMU, login, tc, root for the limit), 4 built but a smoke test failed or the
+release checks failed, 130 cancelled. A wrong setting or missing confirmation is 2 as well." \
     --note "Pushing needs docker compose build --print and docker buildx bake --metadata-file.
 It uses the login there is (docker login, docker login ghcr.io as the user who runs
 the builder); without one it stops instead of asking."
@@ -1685,10 +1688,35 @@ fuBUILD_IMAGES () {
   return "${myRC}"
 }
 
+fuTESTING_CONFIRM () {
+  local mySTALE myBRANCH myUNTESTED myTEXT
+  local -a myNEW
+  mySTALE=$(fuPY get "${myPLAN}" stale_images) || return $?
+  if [ -n "${mySTALE}" ]; then
+    myBRANCH=$(fuPY get "${myPLAN}" branch) || return $?
+    myTEXT="changed but not chosen on ${myBRANCH}: ${mySTALE//$'\n'/, }"
+    if [ ! -t 0 ] || [ ! -t 1 ] || ! fuYES --default no "${myTEXT}. Tag the earlier images anyway?"; then
+      fuUI_ERROR "${myTEXT}; choose them or answer at a terminal"
+      return 2
+    fi
+  fi
+  [ -z "${myYES}" ] || return 0
+  myUNTESTED=$(fuPY get "${myPLAN}" untested_images) || return $?
+  if [ -n "${myUNTESTED}" ]; then
+    mapfile -t myNEW <<< "${myUNTESTED}"
+    myTEXT="${#myNEW[@]} images were built in this run and tested in no dev or feature build: ${myUNTESTED//$'\n'/, }"
+    if [ ! -t 0 ] || [ ! -t 1 ]; then
+      fuUI_ERROR "${myTEXT}; use -y or answer at a terminal"
+      return 2
+    fi
+    fuYES --default no "${myTEXT}. Tag them anyway?" || return 2
+  fi
+}
+
 fuRUN () {
   # one build run, the same from the menu and without it; the exit code of the table
   # in fuHELP
-  local myRC=0 myIMAGE myLOAD_RC=0
+  local myRC=0 myIMAGE myLOAD_RC=0 myPREFIX
   local -a myOK=() myBUILT=()
   mySUMMARY=()
   fuLOGDIR || return 3
@@ -1708,6 +1736,12 @@ fuRUN () {
   fi
   fuSELECTION || return 3
   fuPLAN || return $?
+  myPREFIX=$(fuPY get "${myPLAN}" prefix) || return $?
+  if [ "${myPREFIX}" = testing ]; then
+    fuTESTING_CONFIRM || return $?
+  elif [ "${myPREFIX}" = dev ] && [ -z "${myTEST}" ]; then
+    fuUI_HINT "Smoke tests are recommended for dev builds (-T)."
+  fi
   if [ "${#myLIST[@]}" -gt 0 ]; then
     if fuLOAD_NEEDED && [ -z "${myHOST}" ]; then
       fuUI_ERROR "Cannot load images: this host is neither amd64 nor arm64."
@@ -1718,6 +1752,7 @@ fuRUN () {
   if fuPUSHING; then
     if [ -n "${myMENU}" ]; then fuMENU_LOGIN || return 3; else fuLOGINS || return 3; fi
   fi
+  fuPY gate "${myPLAN}" || return $?
   if [ "${#myLIST[@]}" -gt 0 ];
     then fuBUILD_IMAGES || myRC=$?
     else fuUI_INFO "No images to build."
@@ -1743,6 +1778,9 @@ fuRUN () {
     fi
     [ "${myRC}" -ne 0 ] || myRC="${myLOAD_RC}"
   fi
+  if [ "${myRC}" -eq 0 ] && [ "${myPREFIX}" = testing ]; then
+    fuPY diff "${myPLAN}" || myRC=$?
+  fi
   if [ "${myRC}" -eq 0 ]; then
     fuPY finish "${myPLAN}" || myRC=$?
     [ "${myRC}" -eq 0 ] || mySUMMARY+=("fail:Could not publish the build manifest")
@@ -1752,7 +1790,11 @@ fuRUN () {
     if [ "${myTARGET}" = git ]; then myVER=$(fuPY get "${myPLAN}" label) || return $?; fi
     mySUMMARY+=("ok:Pushed: $(fuTARGETS | cut -d '|' -f 1 | paste -sd ',' - | sed 's/,/, /g')")
   fi
-  [ "${myRC}" -eq 0 ] || mySUMMARY+=("next:The logs: ${myLOGDIR}")
+  if [ "${myRC}" -ne 0 ]; then
+    mySUMMARY+=("next:The logs: ${myLOGDIR}")
+  elif [ "${myPREFIX}" = testing ]; then
+    mySUMMARY+=("info:Next: test the update from the stable build in a VM before the promotion.")
+  fi
   fuUI_SUMMARY "Image Builder" "info:Version ${myVER}, $(fuDESCRIBE)" "${mySUMMARY[@]}" || true
   return "${myRC}"
 }

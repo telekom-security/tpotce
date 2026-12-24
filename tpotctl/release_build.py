@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 from uuid import uuid4
 
-from tpotctl import release, release_manifest, release_repos, release_sign, release_source, release_tags, say
-from tpotctl.release_git import BuildError, dirty, git, head, upstream_commit
+from tpotctl import release, release_manifest, release_repos, release_sign, release_source, release_tags, retired, say
+from tpotctl.release_git import BuildError, dirty, git, head, run_as_owner, upstream_commit
 from tpotctl.release_tags import Tag
 from tpotctl.schema_check import SchemaError
 
@@ -357,6 +357,20 @@ def get(args: argparse.Namespace) -> None:
             print(item if isinstance(item, str) else json.dumps(item))
 
 
+def gate(args: argparse.Namespace) -> None:
+    data = _read_json(args.plan)
+    if data["target"] != "git" or data["prefix"] != "testing":
+        return
+    root = data["root"]
+    if release_tags.version_key(data["version"]) >= (27, 3):
+        entries = retired.open_entries(retired.load(os.path.join(root, "release", "retired.json")))
+        if entries:
+            raise BuildError("open entries of release/retired.json: " + ", ".join(e.id for e in entries), rc=4)
+    rc = run_as_owner(root, [os.path.join(root, "release", "ci.sh"), "--strict"])
+    if rc:
+        raise BuildError(f"release/ci.sh --strict failed (rc {rc}): no {data['tag']}", rc=4)
+
+
 def _docker(*args: str) -> str:
     try:
         result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60)
@@ -469,6 +483,30 @@ def _images(data: dict) -> Dict[str, dict]:
                     entry["built_in"] = data["label"]
         result[image] = entry
     return result
+
+
+def diff(args: argparse.Namespace) -> None:
+    data = _read_json(args.plan)
+    if data["prefix"] != "testing":
+        return
+    root = data["root"]
+    sources, _ = release_source.reachable_sources(root)
+    stable = next((source for source in sources if source.tag.prefix == "stable"), None)
+    if stable is None:
+        say.info("no stable build yet")
+    else:
+        say.info(f"Changes since {stable.tag.name}:")
+        current = _images(data)
+        for service, record in data["images"].items():
+            image = record["image"]
+            new = current.get(image)
+            old = stable.manifest["images"].get(image, {})
+            if new and new.get("digest") and old.get("digest") != new["digest"]:
+                say.info(f"{service}: {old.get('built_in') or '-'} → {new['built_in'] or data['label']}")
+    build = release_manifest.load_build(root)
+    for field in ("one_way", "min_from_build", "sensor_contract"):
+        value = build[field]
+        say.info(f"{field}: {value if isinstance(value, str) else json.dumps(value)}")
 
 
 def _expected(images: Dict[str, dict]) -> Dict[str, str]:
@@ -674,8 +712,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     read.add_argument("plan")
     read.add_argument("key")
     for command, run, help_text in (
+            ("gate", gate, "run the checks required before a testing build"),
             ("digests", digests, "record the built images' digests"),
             ("labels", labels, "set and check registry labels"),
+            ("diff", diff, "compare a testing build with the latest stable build"),
             ("finish", finish, "write the manifest and publish the build")):
         phase = commands.add_parser(command, help=help_text)
         phase.set_defaults(run=run)

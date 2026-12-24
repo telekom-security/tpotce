@@ -303,6 +303,48 @@ class PlanTest(BuildHarness):
             self.assertEqual(self.prepare("--target", "local")[0], 130)
 
 
+class GateTest(BuildHarness):
+    def gate(self, tree, target="git", ci_rc=0):
+        self.planned("--target", target, "--smoke", "--manifest-out", self.out, tree=tree)
+        self.overrides["STUB_CI_RC"] = str(ci_rc)
+        return self.invoke(tree, "gate", str(self.plan_file))
+
+    def test_gate_by_prefix(self):
+        for branch, ci_rc, expected, calls in (
+                ("main", 1, 4, ["--strict"]), ("main", 0, 0, ["--strict"]),
+                ("maint-26.12", 7, 4, ["--strict"]), ("dev-26.12", 1, 0, []), ("feat/x", 1, 0, [])):
+            with self.subTest(branch=branch, ci_rc=ci_rc):
+                tree = self.fresh_tree(branch=branch)
+                rc, out = self.gate(tree, ci_rc=ci_rc)
+                self.assertEqual(rc, expected, out)
+                log = Path(tree.home, "ci-calls")
+                self.assertEqual(log.read_text().splitlines() if log.exists() else [], calls)
+                if expected:
+                    self.assertIn(f"release/ci.sh --strict failed (rc {ci_rc}): no testing/26.12-b1", out)
+
+    def test_gate_runs_nothing_for_url_and_local(self):
+        tree = self.fresh_tree(branch="main")
+        for target in ("url", "local"):
+            with self.subTest(target=target):
+                rc, out = self.gate(tree, target, ci_rc=1)
+                self.assertEqual(rc, 0, out)
+                self.assertFalse(Path(tree.home, "ci-calls").exists())
+
+    def test_testing_from_27_03_stops_on_open_retired_entries(self):
+        entry = dict(id="old-key", kind="key", pattern="OLD", tp="1", state="open", why="removed")
+        retired = {"entries": [entry, dict(entry, id="done-key", state="done")]}
+        for version, expected in (("27.01", 0), ("27.03", 4), ("27.04", 4)):
+            with self.subTest(version=version):
+                tree = self.fresh_tree(branch="main", version=version)
+                release_tree.commit(tree, files={"release/retired.json": json.dumps(retired)})
+                release_tree.push(tree)
+                rc, out = self.gate(tree)
+                self.assertEqual(rc, expected, out)
+                if expected:
+                    self.assertIn("open entries of release/retired.json: old-key", out)
+                    self.assertNotIn("done-key", out)
+
+
 class OutputTest(BuildHarness):
     mine = "sha256:" + "b" * 64
     theirs = "sha256:" + "c" * 64
@@ -339,6 +381,35 @@ class OutputTest(BuildHarness):
 
     def tags(self):
         return git(self.tree.origin, "tag", env=self.tree.env).stdout.splitlines()
+
+    def test_diff_against_stable(self):
+        self.tree = self.fresh_tree(branch="main")
+        compose = Path(self.tree.root).parent / "compose.json"
+        services = json.loads(compose.read_bytes())["services"]
+        services["cowrie"]["image"] = "owner/ssh-server:old"
+        compose.write_text(json.dumps({"services": services}))
+        build = json.loads(Path(self.tree.root, "release/build.json").read_bytes())
+        build.update(one_way=True, min_from_build="26.12-b1", sensor_contract=2)
+        release_tree.commit(self.tree, files={"release/build.json": json.dumps(build)})
+        release_tree.push(self.tree)
+        plan = self.ready("--smoke")
+        out = self.phase("diff")
+        self.assertIn("no stable build yet", out)
+        for value in ("one_way: true", "min_from_build: 26.12-b1", "sensor_contract: 2"):
+            self.assertIn(value, out)
+
+        images = {item["image"]: dict(image=item["image"], digest=self.mine, source_hash=item["source_hash"],
+                                      platforms=PLATFORMS, built_in="26.12-b1")
+                  for item in plan["images"].values()}
+        for number in (1, 3):
+            if number == 3:
+                images["ssh-server"].update(digest=self.theirs, built_in="26.12-b2")
+            manifest = release_tree.manifest_for(self.tree, "26.12", number, "stable", images)
+            release_tree.tag(self.tree, f"stable/26.12-b{number}", manifest, self.key)
+        self.ready("--smoke", "--rebuild")
+        out = self.phase("diff")
+        self.assertIn("cowrie: 26.12-b2 → 26.12-b4", out)
+        self.assertNotIn("adbhoney:", out)
 
     def other_tag(self, name="dev/26.12-b1", key=None, **changes):
         # A second clone must not create the other maintainer's tag in the builder's checkout.

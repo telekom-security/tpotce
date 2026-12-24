@@ -10,7 +10,85 @@ from unittest.mock import patch
 from tpotctl import release_sign
 from tpotctl.release_git import git
 from tpotctl.tests import release_tree
-from tpotctl.tests.test_scripts_builder import BuilderHarness
+from tpotctl.tests.test_scripts_builder import BuilderHarness, at_terminal
+
+
+class BuilderGateTest(BuilderHarness):
+    args = ("--target", "git", "-T")
+    vm = "Next: test the update from the stable build in a VM before the promotion."
+
+    def fixture(self, branch="main", services="cowrie"):
+        tree = self.fresh_tree(branch=branch)
+        for service in services.split():
+            self.stub(f"{service}.sh", '#!/bin/sh\nexit "${STUB_SMOKE_RC:-0}"\n')
+        return tree, dict(TPOT_BUILDER_ROOT=tree.root, STUB_SERVICES=services, TPOT_BUILDER_TESTS_DIR=self.bin)
+
+    def test_gate_after_login_before_build(self):
+        tree, env = self.fixture(branch="maint-26.12")
+        log = Path(self.home, "ci-calls")
+        rc, out = self.builder(*self.args, "-y", STUB_LOGIN_RC="1", **env)
+        self.assertEqual(rc, 3, out)
+        self.assertFalse(log.exists())
+        rc, out = self.builder(*self.args, "-y", STUB_CI_RC="17", **env)
+        self.assertEqual(rc, 4, out)
+        self.assertIn("release/ci.sh --strict failed (rc 17): no testing/26.12-b1", out)
+        self.assertEqual(log.read_text(), "--strict\n")
+        self.assertEqual(self.builds(), [])
+        self.assertNotIn(self.vm, out)
+        self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout, "")
+
+    def test_untested_images_need_a_yes(self):
+        tree, env = self.fixture(services="cowrie adbhoney")
+        rc, out = self.builder(*self.args, **env)
+        self.assertEqual(rc, 2, out)
+        rc, out = at_terminal(self.args, self.terminal_env(**env), answers="\n", cwd=self.home)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("2 images were built in this run and tested in no dev or feature build: "
+                      "cowrie, adbhoney. Tag them anyway? (y/N)", out)
+        self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout, "")
+        rc, out = self.builder(*self.args, "-y", **env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout.strip(), "testing/26.12-b1")
+
+    def test_stale_images_on_main_need_a_person(self):
+        tree, env = self.fixture(services="cowrie adbhoney")
+        rc, out = self.builder(*self.args, "-y", **env)
+        self.assertEqual(rc, 0, out)
+        self.calls_reset()
+        args = (*self.args, "-y", "-i", "adbhoney")
+        rc, out = self.builder(*args, STUB_CI_RC="1", **env)
+        self.assertEqual(rc, 4, out)
+        self.assertNotIn("imagetools create", "\n".join(self.calls()))
+        release_tree.commit(tree, files={"docker/cowrie/dist/run.sh": "changed\n"})
+        release_tree.push(tree)
+        rc, out = self.builder(*args, **env)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("changed but not chosen on main: cowrie; choose them or answer at a terminal", out)
+        rc, out = at_terminal(args, self.terminal_env(**env), answers="\n", cwd=self.home)
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout.strip(), "testing/26.12-b1")
+        rc, out = at_terminal(args, self.terminal_env(**env), answers="y\n", cwd=self.home)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.builds(), [])
+        self.assertIn("testing/26.12-b2", git(tree.origin, "tag", env=tree.env).stdout)
+
+    def test_main_names_the_vm_test_only_after_success(self):
+        _, env = self.fixture()
+        rc, out = self.builder(*self.args, "-y", STUB_SMOKE_RC="1", **env)
+        self.assertEqual(rc, 4, out)
+        self.assertNotIn(self.vm, out)
+        rc, out = at_terminal(self.args, self.terminal_env(**env), answers="y\n", cwd=self.home)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("no stable build yet", out)
+        self.assertTrue(out.rstrip().endswith(self.vm), out)
+
+    def test_smoke_tests_are_recommended_for_dev(self):
+        _, env = self.fixture(branch="dev-26.12")
+        rc, out = self.builder("--target", "git", **env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Smoke tests are recommended for dev builds (-T).", out)
+        self.assertNotIn(self.vm, out)
+        self.assertFalse(Path(self.home, "ci-calls").exists())
 
 
 class BuilderReleaseTest(BuilderHarness):
