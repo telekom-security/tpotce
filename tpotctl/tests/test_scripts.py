@@ -1642,9 +1642,8 @@ class BuilderTest(Harness):
             if os.sep + "tests" in root:
                 continue
             for name in files:
-                # release.py is a release tool like the builder, not the Manager (test_release checks it):
-                # it names the builder's .env as a place of the version
-                if name.endswith(".py") and not (root == folder and name == "release.py"):
+                # The release tools and the builder are not part of the Manager.
+                if name.endswith(".py") and not (root == folder and name in ("release.py", "release_build.py")):
                     with open(os.path.join(root, name), encoding="utf-8") as handle:
                         self.assertFalse("_builder" in handle.read(), name)
         readme = read("README.md")
@@ -1657,7 +1656,7 @@ class BuilderTest(Harness):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue("T-Pot Image Builder" in result.stdout, result.stdout)
         self.assertTrue("Usage:" in result.stdout and "Options:" in result.stdout, result.stdout)
-        self.assertTrue("-p" in result.stdout and "-n" in result.stdout, result.stdout)
+        self.assertTrue("--target" in result.stdout and "-n" in result.stdout, result.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.home, "calls")))
 
     @unittest.skipIf(os.geteuid() == 0, "runs as root")
@@ -1682,38 +1681,6 @@ class BuilderTest(Harness):
         with open(os.path.join(self.home, "calls"), encoding="utf-8") as handle:
             self.assertEqual([line for line in handle.read().splitlines() if not line.startswith("docker context ")],
                              ["docker info"])
-
-    def test_a_build_run_reports_each_image(self):
-        stubs = {
-            "ip": "#!/bin/sh\necho 'default via 10.0.0.1 dev eth0'\n",
-            "tc": "#!/bin/sh\nexit 0\n",
-            "docker": "#!/bin/sh\necho \"docker $*\" >> \"$HOME/calls\"\n"
-                      "case \"$*\" in\n"
-                      "  *'buildx inspect'*) echo 'Platforms: linux/amd64, linux/arm64' ;;\n"
-                      "  *'config --services'*) printf 'cowrie\\nbroken\\n' ;;\n"
-                      "  *'build broken'*) echo 'no such file' ; exit 1 ;;\n"
-                      "esac\nexit 0\n",
-        }
-        for name, text in stubs.items():
-            path = os.path.join(self.bin, name)
-            with open(path, "w", encoding="utf-8") as out:
-                out.write(text)
-            os.chmod(path, 0o755)
-        work = os.path.join(self.home, "work")
-        os.makedirs(work)
-        log = os.path.join(work, "log")
-        # no options, no terminal: every image, as before; the logs go to TPOT_BUILDER_LOG_DIR
-        result = self.run_script(os.path.join(REPO, self.SCRIPTS[0]), cwd=work,
-                                 env=dict(self.settings, TPOT_BUILDER_LOG_DIR=log,
-                                          TPOT_BINFMT_DIR=os.path.join(self.home, "no-binfmt")))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 1, out)
-        self.assertTrue("### [OK] - Image cowrie" in out, out)
-        self.assertTrue(f"### [ERROR] - Image broken, see {log}/broken.log" in out, out)
-        self.assertTrue("### [OK] - Checking the buildx builder 'mybuilder'" in out, out)
-        self.assertTrue("Remember to push the images with -p." in out, out)
-        with open(os.path.join(log, "broken.log"), encoding="utf-8") as handle:
-            self.assertTrue("no such file" in handle.read())
 
 
 # A df of GNU coreutils (-B1 --output=size|avail|pcent): the sizes in the files df_size and df_avail

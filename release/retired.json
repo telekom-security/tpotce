@@ -198,6 +198,78 @@
       "except": []
     },
     {
+      "id": "builder-version-file",
+      "kind": "term",
+      "pattern": "TPOT_BUILDER_VERSION_FILE",
+      "tp": "1C",
+      "state": "done",
+      "why": "the builder reads version only from the tree it builds",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions",
+      "kind": "function",
+      "pattern": "fuTAG_REFUSED",
+      "tp": "1C",
+      "state": "done",
+      "why": "the release plan determines the label and rejects single-platform pushes",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-needed",
+      "kind": "function",
+      "pattern": "fuTAG_NEEDED",
+      "tp": "1C",
+      "state": "done",
+      "why": "a push always builds both platforms and needs no manual tag",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-plain-version",
+      "kind": "function",
+      "pattern": "fuPLAIN_VERSION",
+      "tp": "1C",
+      "state": "done",
+      "why": "the builder no longer accepts a version as an image tag",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-arch-name",
+      "kind": "function",
+      "pattern": "fuARCH_NAME",
+      "tp": "1C",
+      "state": "done",
+      "why": "a push never needs a platform suffix",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-ok",
+      "kind": "function",
+      "pattern": "fuTAG_OK",
+      "tp": "1C",
+      "state": "done",
+      "why": "release_build checks the generated label",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-push-locked",
+      "kind": "function",
+      "pattern": "fuPUSH_LOCKED",
+      "tp": "1C",
+      "state": "done",
+      "why": "the build target replaces the temporary push lock on monthly releases",
+      "except": []
+    },
+    {
+      "id": "builder-env-version",
+      "kind": "term",
+      "pattern": "myENV_VERSION",
+      "tp": "1C",
+      "state": "done",
+      "why": "the environment cannot override the checkout version",
+      "except": []
+    },
+    {
       "id": "es-export",
       "kind": "function",
       "pattern": "fuEXPORT_ELASTIC|fuKIBANA_OBJECTS_HINT",

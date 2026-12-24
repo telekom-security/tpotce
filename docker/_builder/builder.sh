@@ -14,6 +14,7 @@
 # CDPATH="": with an exported CDPATH cd prints the folder it found there, into the path
 myDIR="$(CDPATH="" cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 myREPO="$(CDPATH="" cd -- "${myDIR}/../.." && pwd)"
+myROOT="${TPOT_BUILDER_ROOT:-${myREPO}}"
 # the builder by its full path, for the command lines it prints: they run from anywhere
 # (cron starts in HOME), not only from the folder it was started in
 mySELF="${myDIR}/${BASH_SOURCE[0]##*/}"
@@ -279,12 +280,14 @@ fuUI_INIT
 myUI_LOGO=1
 
 myBUILDER="mybuilder"
-myCOMPOSE="${myDIR}/docker-compose.yml"
+myCOMPOSE="${myROOT}/docker/_builder/docker-compose.yml"
 myENVFILE="${myDIR}/builder.defaults.env"
 myLOCALFILE="${TPOT_BUILDER_ENV_LOCAL:-${myDIR}/builder.settings.conf}"
 myLOGDIR="${TPOT_BUILDER_LOG_DIR:-${myDIR}/log}"
 myLOG="${myLOGDIR}/builder.log"
-myTESTDIR="${TPOT_BUILDER_TESTS_DIR:-${myREPO}/docker/_tests/tests}"
+mySTATE="${myLOGDIR}/release"
+myPLAN="${mySTATE}/plan.json"
+myTESTDIR="${TPOT_BUILDER_TESTS_DIR:-${myROOT}/docker/_tests/tests}"
 myBINFMT="${TPOT_BINFMT_DIR:-/proc/sys/fs/binfmt_misc}"
 myLOGIN_TIMEOUT="${TPOT_BUILDER_LOGIN_TIMEOUT:-30}"
 # build.platforms: !override and tags: !reset of the generated override file
@@ -297,11 +300,10 @@ myDEFAULT_GHCR="ghcr.io/telekom-security"
 mySTOP_TIMEOUT="${TPOT_BUILDER_STOP_TIMEOUT:-10}" # seconds for the builds to end on a signal
 myGROUP_NAMES="honeypots nsm elk tools"
 # the settings (fuCONFIG): an option, else the environment, else builder.settings.conf,
-# else builder.defaults.env, else the built-in default. The version is none: the file version, -t for one run
+# else builder.defaults.env, else the built-in default. Only the checkout decides the version.
 mySETTING_KEYS="TPOT_DOCKER_REPO TPOT_GHCR_REPO TPOT_BUILDER_ARCH TPOT_BUILDER_JOBS TPOT_BUILDER_LIMIT"
 # the environment as it came, before fuSETTINGS exports the values of a run (fuCONFIG_GET
 # reads them as myENV_<key without TPOT_>)
-myENV_VERSION="${TPOT_VERSION:-}"
 # shellcheck disable=SC2034
 {
   myENV_DOCKER_REPO="${TPOT_DOCKER_REPO:-}"
@@ -326,7 +328,11 @@ myLIMIT="${myDEFAULT_LIMIT}"
 myOPT_ARCH=""
 myOPT_JOBS=""
 myOPT_LIMIT=""
-myTAG=""
+myTARGET="local"
+myMANIFEST_OUT=""
+myCOMPOSE_LOCAL=""
+myREBUILD=""
+myLOCAL_REPOS=()
 myDOCKER_REPO=""
 myGHCR_REPO=""
 myTEST=""
@@ -344,7 +350,7 @@ myCONF_LIMIT="${myDEFAULT_LIMIT}"
 myCONF_HUB="${myDEFAULT_HUB}"
 myCONF_GHCR="${myDEFAULT_GHCR}"
 # where myCONF_* come from, and what the files say without the environment (fuCONFIG)
-# shellcheck disable=SC2034 # set and read through their names (printf -v, fuTAG_REFUSED)
+# shellcheck disable=SC2034 # set and read through their names (printf -v, fuARCH_SOURCE)
 {
   myFROM_DOCKER_REPO="built in" myFROM_GHCR_REPO="built in" myFROM_BUILDER_ARCH="built in"
   myFROM_BUILDER_JOBS="built in" myFROM_BUILDER_LIMIT="built in"
@@ -365,6 +371,7 @@ myPLATFORMS=()
 myFOREIGN=()
 myLIST=()
 myFILES=()
+declare -A myNAMES=() myCONTEXTS=()
 
 fuGROUP_IMAGES () {
   # fuGROUP_IMAGES <group>: the images of a group, every image of docker-compose.yml is
@@ -411,17 +418,19 @@ Docker); root only for the upload limit while pushing." \
 (default: all; with -i the union)" \
     --opt "-a, --arch ARCH" "amd64, arm64, host (this host only) or both
 (default: both, or TPOT_BUILDER_ARCH)" \
-    --opt "-p, --push" "Push to Docker Hub and GHCR (needs an existing docker login)" \
+    --opt "--target local|url|git" "Build locally (default), or push both platforms with an existing docker login.
+The url target needs --manifest-out; git uses a numbered build label." \
+    --opt "--manifest-out FILE" "Destination of the build manifest" \
+    --opt "--compose-local" "Plan a local Compose file (--target local only)" \
+    --opt "--rebuild" "Build selected images even when unchanged" \
+    --opt "--local-repo NAME=PATH" "Use a local checkout as a named build context (repeatable, local only)" \
+    --opt "-p, --push" "Redundant with --target url or git; refused for local builds" \
     --opt "--push-hub" "Push to Docker Hub only" \
     --opt "--push-ghcr" "Push to GHCR only" \
     --opt "-n, --no-cache" "Build without the cache" \
     --opt "-j, --jobs N" "Builds at a time, 1-16 (default: ${myDEFAULT_JOBS}, or TPOT_BUILDER_JOBS)" \
     --opt "-l, --upload-limit RATE" "Upload limit while pushing, tc rate or off (default: ${myDEFAULT_LIMIT},
 or TPOT_BUILDER_LIMIT); needs root" \
-    --opt "-t, --tag VERSION" "The version tag (default: the file version of the checkout); a push for
-one platform (-a amd64, arm64, host) needs one of its own, no plain version
-(digits and dots, a v first or not, as a release has: not <version> or
-v<version>), i.e. <version>-arm64" \
     --opt "--docker-repo REPO" "The Docker Hub repository (default: TPOT_DOCKER_REPO)" \
     --opt "--ghcr-repo REPO" "The GHCR repository (default: TPOT_GHCR_REPO)" \
     --opt "-T, --test" "Run the smoke tests of the built images after the build" \
@@ -436,14 +445,15 @@ ${mySETTING_KEYS// /, }" \
     --opt "-h, --help" "Show this help" \
     --example "sudo ./builder.sh -y" "Build every image for both platforms" \
     --example "./builder.sh -i cowrie,tpotinit -a host -T" "Two images for this host, then their smoke tests" \
-    --example "sudo ./builder.sh -g honeypots -p -l 80mbit" "Build the honeypots, push them with an upload limit" \
+    --example "./builder.sh --target git -T -l off" "Build, push and test without an upload limit" \
     --example "./builder.sh --set TPOT_DOCKER_REPO=me --set TPOT_BUILDER_JOBS=4" "Build for your own Docker Hub repository, four at a time" \
     --note "Run these examples from docker/_builder in your checkout. The builder is not installed
 in PATH: use ./builder.sh, not builder.sh (also with sudo). From another folder, use
 its relative or full path, e.g. sudo ~/tpotce/docker/_builder/builder.sh -h." \
     --note "A setting comes from an option, else the environment, else docker/_builder/builder.settings.conf,
 else docker/_builder/builder.defaults.env, else the built-in default. The version is no setting: the file
-version of the checkout, -t for one run." \
+version of the checkout determines the build label. Builds need Python 3.9 or later.
+Local builds load the host platform as tpot-local/IMAGE:LABEL." \
     --note "Exit codes: 0 done, 1 an image failed, 2 a wrong option, 3 the environment (Linux, Docker,
 builder, QEMU, login, tc, root for the limit), 4 built but a smoke test failed, 130
 cancelled. A wrong setting is 2 as well." \
@@ -482,7 +492,7 @@ fuSETTING_KEY () {
   mySETTING_WHY=""
   [[ " ${mySETTING_KEYS} " != *" $1 "* ]] || return 0
   if [ "$1" = "TPOT_VERSION" ];
-    then mySETTING_WHY="TPOT_VERSION is no setting: the file version of the checkout, -t for one run."
+    then mySETTING_WHY="TPOT_VERSION is no setting: the build label follows the file version of the checkout."
     else mySETTING_WHY="Not a setting of the builder: $1 (${mySETTING_KEYS// /, })."
   fi
   return 1
@@ -516,17 +526,20 @@ fuSETTING_CHECK () {
 fuSET () {
   # fuSET <option> <value>: checks and takes the value of an option
   local myOPT="$1" myVAL="$2" myITEM myKNOWN
+  local -a myITEMS=()
   case "${myOPT}" in
     -i|--images)
       myKNOWN=" $(fuCOMPOSE_SERVICES | tr '\n' ' ') "
-      [ -n "${myVAL//[, ]/}" ] || { fuUI_USAGE_ERROR "${myOPT} needs the names of images."; return 2; }
-      for myITEM in ${myVAL//,/ }; do
+      read -r -a myITEMS <<< "${myVAL//[,[:space:]]/ }"
+      [ "${#myITEMS[@]}" -gt 0 ] || { fuUI_USAGE_ERROR "${myOPT} needs the names of images."; return 2; }
+      for myITEM in "${myITEMS[@]}"; do
         [[ "${myKNOWN}" == *" ${myITEM} "* ]] || { fuUI_USAGE_ERROR "Unknown image: ${myITEM} (-L lists them)."; return 2; }
         myIMAGES="${myIMAGES:+${myIMAGES},}${myITEM}"
       done ;;
     -g|--group)
-      [ -n "${myVAL//[, ]/}" ] || { fuUI_USAGE_ERROR "${myOPT} needs a group."; return 2; }
-      for myITEM in ${myVAL//,/ }; do
+      read -r -a myITEMS <<< "${myVAL//[,[:space:]]/ }"
+      [ "${#myITEMS[@]}" -gt 0 ] || { fuUI_USAGE_ERROR "${myOPT} needs a group."; return 2; }
+      for myITEM in "${myITEMS[@]}"; do
         [[ " ${myGROUP_NAMES} all " == *" ${myITEM} "* ]] || \
           { fuUI_USAGE_ERROR "Unknown group: ${myITEM} (${myGROUP_NAMES// /, }, all)."; return 2; }
         myGROUPS="${myGROUPS:+${myGROUPS},}${myITEM}"
@@ -540,9 +553,15 @@ fuSET () {
     -l|--upload-limit)
       fuSETTING_CHECK TPOT_BUILDER_LIMIT "${myVAL}" || { fuUI_USAGE_ERROR "${mySETTING_WHY}"; return 2; }
       myLIMIT="${mySETTING_VALUE}" myOPT_LIMIT="${mySETTING_VALUE}" ;;
-    -t|--tag)
-      fuTAG_OK "${myVAL}" || { fuUI_USAGE_ERROR "Not a version tag: ${myVAL}."; return 2; }
-      myTAG="${myVAL}" ;;
+    --target)
+      case "${myVAL}" in
+        local|url|git) myTARGET="${myVAL}" ;;
+        *) fuUI_USAGE_ERROR "--target needs local, url or git."; return 2 ;;
+      esac ;;
+    --manifest-out)
+      [ -n "${myVAL}" ] || { fuUI_USAGE_ERROR "--manifest-out needs a file."; return 2; }
+      myMANIFEST_OUT="${myVAL}" ;;
+    --local-repo) myLOCAL_REPOS+=("${myVAL}") ;;
     --docker-repo|--ghcr-repo)
       fuREPO_OK "${myVAL}" || { fuUI_USAGE_ERROR "Not a repository: ${myVAL}."; return 2; }
       if [ "${myOPT}" = "--docker-repo" ]; then myDOCKER_REPO="${myVAL}"; else myGHCR_REPO="${myVAL}"; fi ;;
@@ -561,13 +580,12 @@ fuSET () {
 }
 
 fuRATE_OK () { [[ "$1" =~ ^[1-9][0-9]*(\.[0-9]+)?([kKmMgGtT]?(bit|bps))$ ]]; }
-fuTAG_OK () { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; }
 fuREPO_OK () { [[ "$1" =~ ^[a-z0-9]([a-z0-9._-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*$ ]]; }
 
 fuPARSE () {
   # fuPARSE <argument> ...: the options into my* (rc 2 with a message for a wrong one);
   # -abc is -a -b -c, -j4 is -j 4, --opt=value is --opt value
-  local myOPT myVAL myHAS
+  local myOPT myVAL myHAS myPUSH=""
   while [ "$#" -gt 0 ]; do
     if [[ "$1" =~ ^-[A-Za-z].+ ]]; then
       case "${1:1:1}" in
@@ -578,7 +596,8 @@ fuPARSE () {
     myOPT="$1" myVAL="" myHAS=""
     case "${myOPT}" in --*=*) myVAL="${myOPT#*=}" myOPT="${myOPT%%=*}" myHAS=1 ;; esac
     case "${myOPT}" in
-      -i|--images|-g|--group|-a|--arch|-j|--jobs|-l|--upload-limit|-t|--tag|--docker-repo|--ghcr-repo|--set|--unset)
+      -t|--tag) fuUI_USAGE_ERROR "-t is gone: the label follows the build (see --target)"; return 2 ;;
+      -i|--images|-g|--group|-a|--arch|-j|--jobs|-l|--upload-limit|--target|--manifest-out|--local-repo|--docker-repo|--ghcr-repo|--set|--unset)
         if [ -z "${myHAS}" ]; then
           [ "$#" -ge 2 ] || { fuUI_USAGE_ERROR "${myOPT} needs a value."; return 2; }
           myVAL="$2"
@@ -594,12 +613,14 @@ fuPARSE () {
       -h|--help) myACTION="help"; return 0 ;;
       # -y only says never ask: no option of a build, harmless next to any action
       -y|--yes) myYES=1 ;;
-      -p|--push|--push-hub|--push-ghcr|-n|--no-cache|-T|--test)
+      -p|--push|--push-hub|--push-ghcr|-n|--no-cache|-T|--test|--compose-local|--rebuild)
         [ -n "${myBUILD_OPT}" ] || myBUILD_OPT="${myOPT}"
         case "${myOPT}" in
-          -p|--push) myPUSH_HUB=1 myPUSH_GHCR=1 ;;
+          -p|--push) myPUSH=1 ;;
           --push-hub) myPUSH_HUB=1 ;;
           --push-ghcr) myPUSH_GHCR=1 ;;
+          --compose-local) myCOMPOSE_LOCAL=1 ;;
+          --rebuild) myREBUILD=1 ;;
           -n|--no-cache) myNO_CACHE=1 ;;
           -T|--test) myTEST=1 ;;
         esac ;;
@@ -612,7 +633,16 @@ fuPARSE () {
     esac
     shift
   done
-  fuBUILD_OPTIONS_OK
+  fuBUILD_OPTIONS_OK || return 2
+  if [ "${myTARGET}" = "local" ]; then
+    [ -z "${myPUSH}${myPUSH_HUB}${myPUSH_GHCR}" ] || {
+      fuUI_USAGE_ERROR "Pushing needs --target url or --target git."
+      return 2
+    }
+  elif [ -z "${myPUSH_HUB}${myPUSH_GHCR}" ]; then
+    myPUSH_HUB=1 myPUSH_GHCR=1
+  fi
+  return 0
 }
 
 fuENV_VALUE () {
@@ -658,22 +688,17 @@ fuSHORT () {
 }
 
 fuRELEASE_FROM () {
-  # the release version and where it comes from, <version>|<origin>: the file version of
-  # the checkout, else TPOT_VERSION of the environment, else that of docker/_builder/builder.defaults.env.
-  # Never the .env of the checkout (that of an installed T-Pot) nor myUI_VERSION (only
-  # the credits of the banner); -t is the version of one run over it (fuSETTINGS)
-  local myV="" myFILE="${TPOT_BUILDER_VERSION_FILE:-${myREPO}/version}"
-  [ -r "${myFILE}" ] && { IFS= read -r myV < "${myFILE}" || true; }
-  myV="${myV//[[:space:]]/}"
-  if fuTAG_OK "${myV}"; then echo "${myV}|the file version (-t for one run, no setting)"; return 0; fi
-  if [ -n "${myENV_VERSION}" ]; then echo "${myENV_VERSION}|environment"; return 0; fi
-  if myV=$(fuENV_VALUE "${myENVFILE}" TPOT_VERSION); then echo "${myV}|$(fuSHORT "${myENVFILE}")"; return 0; fi
-  echo "|none"
+  local myV="" myFILE="${myROOT}/version"
+  if ! { [ -f "${myFILE}" ] && { IFS= read -r myV < "${myFILE}" || [ -n "${myV}" ]; }; }; then
+    fuUI_ERROR "Cannot read the version from ${myFILE}."
+    return 3
+  fi
+  echo "${myV//[[:space:]]/}|the file version (no setting)"
 }
 
 fuRELEASE () {
   local myV
-  myV=$(fuRELEASE_FROM)
+  myV=$(fuRELEASE_FROM) || return 3
   echo "${myV%%|*}"
 }
 
@@ -766,10 +791,8 @@ fuSHOW_CONFIG () {
     fuSETTING_CHECK "${myKEY}" "${myVAL}" || myFROM="${myFROM}, wrong: ${mySETTING_WHY}"
     printf '%-40s # %s\n' "${myKEY}=${myVAL}" "${myFROM}"
   done
-  if [ -n "${myTAG}" ];
-    then myVAL="${myTAG}" myFROM="option"
-    else myOUT=$(fuRELEASE_FROM); myVAL="${myOUT%%|*}" myFROM="${myOUT#*|}"
-  fi
+  myOUT=$(fuRELEASE_FROM) || return 3
+  myVAL="${myOUT%%|*}" myFROM="${myOUT#*|}"
   printf '%-40s # %s\n' "TPOT_VERSION=${myVAL}" "${myFROM}"
 }
 
@@ -900,10 +923,9 @@ fuSAVE_SETTINGS () {
 }
 
 fuSETTINGS () {
-  # the version and the repositories of this run: an option, else the settings
-  # (fuCONFIG) and the release version (fuRELEASE); exported, so compose takes them over
-  # its .env
-  myVER="${myTAG:-$(fuRELEASE)}"
+  # Compose needs a version to read the inputs. Only the planned label goes into a build.
+  myVER="${1:-}"
+  [ -n "${myVER}" ] || myVER=$(fuRELEASE) || return 3
   myHUB="${myDOCKER_REPO:-${myCONF_HUB}}"
   myGHCR="${myGHCR_REPO:-${myCONF_GHCR}}"
   export TPOT_VERSION="${myVER}" TPOT_DOCKER_REPO="${myHUB}" TPOT_GHCR_REPO="${myGHCR}"
@@ -940,35 +962,10 @@ fuPLATFORMS () {
   return 0
 }
 
-fuPUSHING () { [ -n "${myPUSH_HUB}${myPUSH_GHCR}" ]; }
-fuPUSH_RELEASE () {
-  local myV=""
-  [ -r "${myREPO}/version" ] && { IFS= read -r myV < "${myREPO}/version" || true; }
-  myV="${myV//[[:space:]]/}"
-  echo "${myV}"
-}
-fuPUSH_LOCKED () { [[ "$(fuPUSH_RELEASE)" =~ ^[0-9]{2}\.(0[1-9]|1[0-2])$ ]]; }
+fuPUSHING () { [ "${myTARGET}" != "local" ]; }
 fuLIMITED () { fuPUSHING && [ "${myLIMIT}" != "off" ]; }
 fuONE_REGISTRY () { fuPUSHING && [ "${myPUSH_HUB}" != "${myPUSH_GHCR}" ]; }
-fuOVERRIDE_NEEDED () { [ "${myARCH}" != "both" ] || fuONE_REGISTRY; }
-fuHOST_ONLY () { [ "${#myPLATFORMS[@]}" -eq 1 ] && [ "${myPLATFORMS[0]}" = "linux/${myHOST}" ]; }
-# a release tag holds the images of linux/amd64 and linux/arm64 in one manifest, a push
-# of one platform over it replaces them with that one: it needs a tag of its own,
-# neither none nor -t with a release version. Any plain version is one (fuPLAIN_VERSION):
-# an older release, the version of a checkout ahead of the last release
-fuPLAIN_VERSION () { [[ "$1" =~ ^v?[0-9]+(\.[0-9]+)*$ ]]; }
-fuTAG_NEEDED () {
-  fuPUSHING && [ "${myARCH}" != "both" ] || return 1
-  [ -z "${myTAG}" ] || [ "${myTAG}" = "$(fuRELEASE)" ] || fuPLAIN_VERSION "${myTAG}"
-}
-
-fuARCH_NAME () {
-  # the architecture of a one-platform run, for a tag of its own
-  case "${myARCH}" in
-    host) fuHOST_ARCH || echo "host" ;;
-    *) echo "${myARCH}" ;;
-  esac
-}
+fuOVERRIDE_NEEDED () { ! fuPUSHING || fuONE_REGISTRY || [ "${#myCONTEXTS[@]}" -gt 0 ]; }
 
 fuARCH_SOURCE () {
   # where the platforms of a one-platform run come from: -a, the menu, else the setting
@@ -981,30 +978,9 @@ fuARCH_SOURCE () {
   esac
 }
 
-fuTAG_REFUSED () {
-  # rc 2 with a hint for a push of one platform over a release tag: without -t, or with
-  # -t of the release version or any other plain version (fuTAG_NEEDED)
-  local myREL
-  fuTAG_NEEDED || return 0
-  myREL=$(fuRELEASE)
-  if [ -z "${myTAG}" ]; then
-    fuUI_ERROR "A push for one platform ($(fuARCH_SOURCE)) over the release tag ${myVER} would replace its multi-arch images (linux/amd64 and linux/arm64)."
-  elif [ "${myTAG}" = "${myREL}" ]; then
-    fuUI_ERROR "A push for one platform ($(fuARCH_SOURCE)) with -t ${myTAG}, the release tag, would replace its multi-arch images (linux/amd64 and linux/arm64)."
-  else
-    fuUI_ERROR "A push for one platform ($(fuARCH_SOURCE)) with -t ${myTAG}, a release version, would replace the multi-arch images (linux/amd64 and linux/arm64) of that release."
-  fi
-  fuUI_HINT "A one-platform push needs a tag of its own, no plain version: i.e. -t ${myTAG:-${myREL}}-$(fuARCH_NAME)" \
-            "or build both platforms (-a both), or without a push; ${0##*/} -h shows the options." >&2
-  return 2
-}
-
 fuIMAGE_REF () {
-  # fuIMAGE_REF <image>: the name the image gets (GHCR when only GHCR is pushed to)
-  if [ -n "${myPUSH_GHCR}" ] && [ -z "${myPUSH_HUB}" ];
-    then echo "${myGHCR}/$1:${myVER}"
-    else echo "${myHUB}/$1:${myVER}"
-  fi
+  # fuIMAGE_REF <service> [repository]: the local name is also used by the smoke tests.
+  echo "${2:-tpot-local}/${myNAMES[$1]:-$1}:${myVER}"
 }
 
 fuREGISTRY () {
@@ -1190,20 +1166,68 @@ fuDOCKER_READY () {
   return 0
 }
 
-fuLOAD_BUILD () {
-  # the smoke tests need a build for this host loaded into docker: the run builds more
-  # than this host's platform, pushes, or Glutton, Fluent Bit, nginx or Logstash (logstash_es)
-  # also needs an unselected tpotinit
-  ! fuHOST_ONLY || fuPUSHING || \
-    { [[ " ${myLIST[*]} " =~ " "(glutton|fluentbit|nginx|logstash)" " ]] && [[ " ${myLIST[*]} " != *" tpotinit "* ]]; }
+fuLOAD_NEEDED () { ! fuPUSHING || [ -n "${myTEST}" ]; }
+
+fuPYTHON_OK () {
+  if [ "$(python3 -c 'import sys; print(int(sys.version_info >= (3, 9)))' 2>/dev/null)" != 1 ]; then
+    fuUI_ERROR "The image builder needs Python 3.9 or later (python3)."
+    return 3
+  fi
 }
 
-fuLOAD_NEEDED () {
-  # this run makes that build (with an override, fuWRITE_OVERRIDE load): -T, a host of a
-  # known architecture, a smoke test for an image of the selection, and fuLOAD_BUILD
-  [ -n "${myTEST}" ] && [ -n "${myHOST}" ] && fuLOAD_BUILD || return 1
-  fuSMOKE_PLAN "${myLIST[@]}"
-  [ "${#mySMOKE_NAMES[@]}" -gt 0 ]
+fuPY () {
+  PYTHONPATH="${myREPO}" python3 -m tpotctl.release_build "$@"
+}
+
+fuCLEAR_PLAN () {
+  # Only remove this builder's files, not an entire directory supplied by the caller.
+  if [ -L "${mySTATE}" ] || ! mkdir -p -- "${mySTATE}" ||
+     ! rm -f -- "${myPLAN}" "${mySTATE}/compose.json" "${myLOGDIR}/override.yml" "${myLOGDIR}/override-load.yml"; then
+    fuUI_ERROR "Cannot clear the previous build plan in ${mySTATE}."
+    return 3
+  fi
+}
+
+fuPLAN () {
+  local myLABEL myBUILDS myREPO_ARG myIMAGEDATA myPAIRS mySERVICE myNAME myVALUE myCONTEXT_DATA
+  local IFS=,
+  local -a myARGS=(--root "${myROOT}" --state "${mySTATE}" --target "${myTARGET}"
+                   --compose "${mySTATE}/compose.json" --images "${myLIST[*]}" --platforms "${myPLATFORMS[*]}")
+  [ -z "${myMANIFEST_OUT}" ] || myARGS+=(--manifest-out "${myMANIFEST_OUT}")
+  [ -z "${myCOMPOSE_LOCAL}" ] || myARGS+=(--compose-local)
+  [ -z "${myREBUILD}" ] || myARGS+=(--rebuild)
+  [ -z "${myTEST}" ] || myARGS+=(--smoke)
+  [ -z "${myPUSH_HUB}" ] || myARGS+=(--hub "${myHUB}")
+  [ -z "${myPUSH_GHCR}" ] || myARGS+=(--ghcr "${myGHCR}")
+  for myREPO_ARG in "${myLOCAL_REPOS[@]}"; do myARGS+=(--local-repo "${myREPO_ARG}"); done
+  if ! docker compose "${myFILES[@]}" config --format json > "${mySTATE}/compose.json"; then
+    fuUI_ERROR "Cannot read docker compose config for ${myCOMPOSE}."
+    return 3
+  fi
+  fuPY prepare "${myARGS[@]}" || return $?
+  myLABEL=$(fuPY get "${myPLAN}" label) || return $?
+  myBUILDS=$(fuPY get "${myPLAN}" build_images) || return $?
+  myCONTEXT_DATA=$(fuPY get "${myPLAN}" contexts) || return $?
+  myIMAGEDATA=$(fuPY get "${myPLAN}" images) || return $?
+  myPAIRS=$(python3 -c 'import json, sys
+for service, item in json.load(sys.stdin).items():
+    if item["action"] == "build":
+        print(service, item["image"], sep="\t")' <<< "${myIMAGEDATA}") || return 3
+  myLIST=() myNAMES=() myCONTEXTS=()
+  [ -z "${myBUILDS}" ] || mapfile -t myLIST <<< "${myBUILDS}"
+  while IFS=$'\t' read -r mySERVICE myNAME; do
+    [ -z "${mySERVICE}" ] || myNAMES["${mySERVICE}"]="${myNAME}"
+  done <<< "${myPAIRS}"
+  while IFS=$'\t' read -r mySERVICE myNAME myVALUE; do
+    [ -n "${mySERVICE}" ] && [ -n "${myNAMES[${mySERVICE}]:-}" ] || continue
+    # A local path can contain YAML punctuation and Compose variable references.
+    if [[ "${myVALUE}" == /* ]]; then
+      myVALUE="${myVALUE//\$/\$\$}"
+      myVALUE="'${myVALUE//\'/\'\'}'"
+    fi
+    myCONTEXTS["${mySERVICE}"]+="        ${myNAME}: ${myVALUE}"$'\n'
+  done <<< "${myCONTEXT_DATA}"
+  fuSETTINGS "${myLABEL}"
 }
 
 fuCOMPOSE_RECENT () {
@@ -1215,7 +1239,8 @@ fuCOMPOSE_RECENT () {
   fuUI_VERSION_GE "${myV}" "${myCOMPOSE_MIN}" && return 0
   [ "${myARCH}" = "both" ] || myWHY+=("$(fuARCH_SOURCE)")
   if fuONE_REGISTRY; then myWHY+=("the push to one registry"); fi
-  if fuLOAD_NEEDED; then myWHY+=("the smoke test build (-T)"); fi
+  if [ -n "${myTEST}" ]; then myWHY+=("the smoke test build (-T)"); fi
+  [ "${#myWHY[@]}" -gt 0 ] || myWHY+=("the local build")
   for myI in "${!myWHY[@]}"; do
     if [ "${myI}" -eq 0 ]; then myTEXT="${myWHY[0]}"
     elif [ "${myI}" -eq $((${#myWHY[@]} - 1)) ]; then myTEXT="${myTEXT} and ${myWHY[myI]}" myNEED="need"
@@ -1230,15 +1255,15 @@ fuCOMPOSE_RECENT () {
 fuSELECTION () {
   # myLIST: the images of -i and -g, every image of the compose file without them (or
   # with -g all), sorted
-  local myITEM myGROUP
+  local myITEM myGROUP mySERVICES
   local -a myALL=()
   myLIST=()
   if [ -z "${myIMAGES}${myGROUPS}" ] || [[ ",${myGROUPS}," == *",all,"* ]]; then
-    if ! mapfile -t myLIST < <(docker compose "${myFILES[@]}" config --services 2>>"${myLOG}" | sort -u) \
-       || [ "${#myLIST[@]}" -eq 0 ]; then
+    if ! mySERVICES=$(docker compose "${myFILES[@]}" config --services 2>>"${myLOG}") || [ -z "${mySERVICES}" ]; then
       fuUI_ERROR "docker compose lists no images in ${myCOMPOSE}, see ${myLOG}."
       return 3
     fi
+    mapfile -t myLIST < <(sort -u <<< "${mySERVICES}")
     return 0
   fi
   for myGROUP in ${myGROUPS//,/ }; do
@@ -1395,16 +1420,18 @@ fuWRITE_OVERRIDE () {
   # fuWRITE_OVERRIDE <file> <main|load> <image> ...: the compose override of this run:
   # main the platforms of -a and the registry of --push-hub / --push-ghcr, load this
   # host's platform and one name for the smoke tests (needs compose 2.24.4)
-  local myFILE="$1" myMODE="$2" myS
+  local myFILE="$1" myMODE="$2" myS myLOCAL=""
   shift 2
+  if [ "${myMODE}" = load ] || ! fuPUSHING; then myLOCAL=1; fi
   {
     printf '%s\n' "# generated by builder.sh for one run, do not edit (a compose override)"
     echo "services:"
     for myS in "$@"; do
+      [ -n "${myLOCAL}${myCONTEXTS[${myS}]:-}" ] || fuONE_REGISTRY || continue
       echo "  ${myS}:"
-      if [ "${myMODE}" = "load" ];
+      if [ -n "${myLOCAL}" ];
         then echo "    image: $(fuIMAGE_REF "${myS}")"
-        elif fuONE_REGISTRY && [ -n "${myPUSH_GHCR}" ]; then echo "    image: ${myGHCR}/${myS}:${myVER}"
+        elif fuONE_REGISTRY && [ -n "${myPUSH_GHCR}" ]; then echo "    image: $(fuIMAGE_REF "${myS}" "${myGHCR}")"
       fi
       echo "    build:"
       if [ "${myMODE}" = "load" ]; then
@@ -1413,7 +1440,10 @@ fuWRITE_OVERRIDE () {
         echo "      platforms: !override"
         printf '        - %s\n' "${myPLATFORMS[@]}"
       fi
-      if [ "${myMODE}" = "load" ] || fuONE_REGISTRY; then echo "      tags: !reset []"; fi
+      if [ -n "${myLOCAL}" ] || fuONE_REGISTRY; then echo "      tags: !reset []"; fi
+      if [ -n "${myCONTEXTS[${myS}]:-}" ]; then
+        printf '      additional_contexts:\n%s' "${myCONTEXTS[${myS}]}"
+      fi
     done
   } > "${myFILE}"
 }
@@ -1457,17 +1487,16 @@ fuLIMIT_OFF () {
 
 fuSMOKE_PLAN () {
   # fuSMOKE_PLAN <image> ...: the smoke tests of docker/_tests for built images into
-  # mySMOKE_NAMES / mySMOKE_ARGS (one string each), the images they need into
-  # mySMOKE_IMAGES (once each) and what has none into mySMOKE_NOTES. A test has the name
+  # mySMOKE_NAMES / mySMOKE_ARGS (one string each) and what has none into
+  # mySMOKE_NOTES. A test has the name
   # of its image, tpotinit has tpotinit_env, tpotinit_ilm, tpotinit_kibana,
   # tpotinit_modes and tpotinit_users, logstash has logstash_fixtures and logstash_es,
   # nginx has nginx and nginx-package.
-  # Elasticsearch, Kibana and the Attack Map have none. glutton, fluentbit, nginx and
-  # logstash_es also take the tpotinit of the run (--init-image, --tpotinit-image),
-  # which is then built for them too
-  local myI myT myHAS
+  # Use this run's tpotinit only if built, otherwise leave the test's default alone.
+  local myI myT myINIT=""
   local -a myTESTS
-  mySMOKE_NAMES=() mySMOKE_ARGS=() mySMOKE_IMAGES=() mySMOKE_NOTES=()
+  mySMOKE_NAMES=() mySMOKE_ARGS=() mySMOKE_NOTES=()
+  [[ " $* " != *" tpotinit "* ]] || myINIT=$(fuIMAGE_REF tpotinit)
   for myI in "$@"; do
     case "${myI}" in
       elasticsearch|kibana|map) continue ;;
@@ -1476,61 +1505,49 @@ fuSMOKE_PLAN () {
       tpotinit) myTESTS=(tpotinit_env tpotinit_ilm tpotinit_kibana tpotinit_modes tpotinit_users) ;;
       *) myTESTS=("${myI}") ;;
     esac
-    myHAS=""
     for myT in "${myTESTS[@]}"; do
       if [ -f "${myTESTDIR}/${myT}.sh" ];
         then
           mySMOKE_NAMES+=("${myT}")
           mySMOKE_ARGS+=("--image $(fuIMAGE_REF "${myI}")")
+          [ -n "${myINIT}" ] || continue
           case "${myT}" in
-            glutton|fluentbit|nginx) mySMOKE_ARGS[$((${#mySMOKE_ARGS[@]} - 1))]+=" --init-image $(fuIMAGE_REF tpotinit)" ;;
-            logstash_es) mySMOKE_ARGS[$((${#mySMOKE_ARGS[@]} - 1))]+=" --tpotinit-image $(fuIMAGE_REF tpotinit)" ;;
+            glutton|fluentbit|nginx) mySMOKE_ARGS[$((${#mySMOKE_ARGS[@]} - 1))]+=" --init-image ${myINIT}" ;;
+            logstash_es) mySMOKE_ARGS[$((${#mySMOKE_ARGS[@]} - 1))]+=" --tpotinit-image ${myINIT}" ;;
           esac
-          myHAS="1"
         else mySMOKE_NOTES+=("No smoke test for ${myI} (${myTESTDIR}/${myT}.sh)")
       fi
     done
-    [ -z "${myHAS}" ] || mySMOKE_IMAGES+=("${myI}")
   done
-  if [[ " ${mySMOKE_NAMES[*]} " =~ " "(glutton|fluentbit|nginx|logstash_es)" " ]] && [[ " ${mySMOKE_IMAGES[*]} " != *" tpotinit "* ]]; then
-    mySMOKE_IMAGES+=(tpotinit)
-  fi
   return 0
 }
 
+fuLOAD_BUILD () {
+  # Compose loads a one-platform build itself. Reuse the cache unless -n was
+  # requested and the main build did not include the host platform.
+  local myLOAD="${myLOGDIR}/override-load.yml" myOWN="" myWHAT="The local build" myFAIL=1
+  local -a myCACHE=()
+  if [ -n "${myTEST}" ]; then myWHAT="The build for the smoke tests" myFAIL=4; fi
+  [[ " ${myPLATFORMS[*]} " == *" linux/${myHOST} "* ]] || myOWN=1
+  [ -z "${myOWN}" ] || [ -z "${myNO_CACHE}" ] || myCACHE=(--no-cache)
+  fuWRITE_OVERRIDE "${myLOAD}" load "$@" || return 3
+  : > "${myLOGDIR}/load.log" || return 3
+  if ! fuSPIN "Loading $* for linux/${myHOST} into docker ..." \
+         "${myLOGDIR}/load.log" docker compose "${myFILES[@]}" -f "${myLOAD}" --progress plain build \
+         "$@" --builder "${myBUILDER}" "${myCACHE[@]}"; then
+    mySUMMARY+=("fail:${myWHAT}, see ${myLOGDIR}/load.log")
+    return "${myFAIL}"
+  fi
+  if [ -n "${myOWN}" ] && [ -n "${myTEST}" ]; then
+    mySUMMARY+=("warn:The smoke tests tested a linux/${myHOST} build, not the ${myPLATFORMS[*]} images of this run")
+  fi
+}
+
 fuSMOKE_TESTS () {
-  # fuSMOKE_TESTS <image> ...: a build for this host loaded into docker where the build
-  # did not load one (more platforms or pushed), then the tests; rc 4 when one fails
-  local myI myRC=0 myLOAD="${myLOGDIR}/override-load.yml" myOWN=""
-  local -a myARGS=() myCACHE=()
+  local myI myRC=0
+  local -a myARGS=()
   fuSMOKE_PLAN "$@"
   for myI in "${mySMOKE_NOTES[@]}"; do mySUMMARY+=("warn:${myI}"); done
-  [ "${#mySMOKE_NAMES[@]}" -gt 0 ] || return 0
-  if [ -z "${myHOST}" ]; then
-    mySUMMARY+=("fail:No smoke tests, this host is neither amd64 nor arm64")
-    return 4
-  fi
-  if fuLOAD_BUILD; then
-    # compose loads the build of one platform into docker by itself (there is no
-    # --load). Where this run built this host's platform (both, or pushed), the build
-    # takes the cache on purpose, also after -n: the images this run just built come
-    # out of it again. -a arm64 on amd64 (or the other way round) built none, so this
-    # is a build of its own, after -n one without the cache as well
-    [[ " ${myPLATFORMS[*]} " == *" linux/${myHOST} "* ]] || myOWN=1
-    [ -z "${myOWN}" ] || [ -z "${myNO_CACHE}" ] || myCACHE=(--no-cache)
-    fuWRITE_OVERRIDE "${myLOAD}" load "${mySMOKE_IMAGES[@]}"
-    : > "${myLOGDIR}/load.log"
-    if ! fuSPIN "Building ${mySMOKE_IMAGES[*]} for linux/${myHOST} into docker for the smoke tests ..." \
-           "${myLOGDIR}/load.log" docker compose "${myFILES[@]}" -f "${myLOAD}" --progress plain build \
-           "${mySMOKE_IMAGES[@]}" --builder "${myBUILDER}" "${myCACHE[@]}"; then
-      mySUMMARY+=("fail:The build for the smoke tests, see ${myLOGDIR}/load.log")
-      return 4
-    fi
-    # what the tests run is this host's build, not the images of this run
-    if [ -n "${myOWN}" ]; then
-      mySUMMARY+=("warn:The smoke tests tested a linux/${myHOST} build, not the ${myPLATFORMS[*]} images of this run")
-    fi
-  fi
   for myI in "${!mySMOKE_NAMES[@]}"; do
     read -r -a myARGS <<< "${mySMOKE_ARGS[myI]}"
     : > "${myLOGDIR}/test-${mySMOKE_NAMES[myI]}.log"
@@ -1567,15 +1584,16 @@ fuCOMMAND_LINE () {
   [ -z "${myGROUPS}" ] || myC+=(-g "${myGROUPS}")
   [ -z "${myIMAGES}" ] || myC+=(-i "${myIMAGES}")
   [ "${myARCH}" = "${myFILES_BUILDER_ARCH:-${myDEFAULT_ARCH}}" ] || myC+=(-a "${myARCH}")
-  if [ -n "${myPUSH_HUB}" ] && [ -n "${myPUSH_GHCR}" ]; then myC+=(-p)
-  elif [ -n "${myPUSH_HUB}" ]; then myC+=(--push-hub)
-  elif [ -n "${myPUSH_GHCR}" ]; then myC+=(--push-ghcr)
+  if fuPUSHING; then
+    myC+=(--target "${myTARGET}")
+    [ -z "${myMANIFEST_OUT}" ] || myC+=(--manifest-out "${myMANIFEST_OUT}")
+    [ -n "${myPUSH_GHCR}" ] || myC+=(--push-hub)
+    [ -n "${myPUSH_HUB}" ] || myC+=(--push-ghcr)
   fi
   if fuPUSHING && [ "${myLIMIT}" != "${myFILES_BUILDER_LIMIT:-${myDEFAULT_LIMIT}}" ]; then myC+=(-l "${myLIMIT}"); fi
   [ -z "${myNO_CACHE}" ] || myC+=(-n)
   [ "${myJOBS}" = "${myFILES_BUILDER_JOBS:-${myDEFAULT_JOBS}}" ] || myC+=(-j "${myJOBS}")
   [ -z "${myTEST}" ] || myC+=(-T)
-  [ -z "${myTAG}" ] || myC+=(-t "${myTAG}")
   [ "${myHUB}" = "${myFILES_DOCKER_REPO:-${myDEFAULT_HUB}}" ] || myC+=(--docker-repo "${myHUB}")
   [ "${myGHCR}" = "${myFILES_GHCR_REPO:-${myDEFAULT_GHCR}}" ] || myC+=(--ghcr-repo "${myGHCR}")
   printf '%q ' "${myC[@]}" | sed 's/ $//'
@@ -1584,16 +1602,12 @@ fuCOMMAND_LINE () {
 fuRUN () {
   # one build run, the same from the menu and without it; the exit code of the table
   # in fuHELP
-  local myRC=0 myRESULT myIMAGE myREPORTED=0 myFLAGS myREL myOVERRIDE="${myLOGDIR}/override.yml"
+  local myRC=0 myRESULT myIMAGE myREPORTED=0 myFLAGS myLOAD_RC=0 myOVERRIDE="${myLOGDIR}/override.yml"
   local -a myOK=() myFAILED=() myBUILT=()
   mySUMMARY=()
-  fuSETTINGS
-  if fuPUSHING && fuPUSH_LOCKED; then
-    myREL=$(fuPUSH_RELEASE)
-    fuUI_ERROR "T-Pot ${myREL} images are built locally only for now; leave out -p, --push-hub and --push-ghcr."
-    return 2
-  fi
-  fuTAG_REFUSED || return 2
+  fuLOGDIR || return 3
+  fuCLEAR_PLAN || return 3
+  fuSETTINGS || return 3
   fuPLATFORMS || return 3
   if [ -z "${myMENU}" ];
     then fuUI_BANNER "Image Builder" "$(fuDESCRIBE)" "Version ${myVER}, ${myHUB} and ${myGHCR}"
@@ -1606,15 +1620,23 @@ fuRUN () {
     fuUI_HINT "Push without a limit: -l off" >&2
     return 3
   fi
-  fuLOGDIR || return 3
-  # the overrides of an earlier run go, this one writes those it needs
-  rm -f "${myLOGDIR}"/override*.yml
   fuSELECTION || return 3
-  if fuOVERRIDE_NEEDED || fuLOAD_NEEDED; then fuCOMPOSE_RECENT || return 3; fi
-  if fuPUSHING && [ -z "${myMENU}" ]; then fuLOGINS || return 3; fi
+  fuPLAN || return $?
+  if [ "${#myLIST[@]}" -eq 0 ]; then
+    fuUI_INFO "No images to build."
+    return 0
+  fi
+  if fuLOAD_NEEDED && [ -z "${myHOST}" ]; then
+    fuUI_ERROR "Cannot load images: this host is neither amd64 nor arm64."
+    return 3
+  fi
+  if fuONE_REGISTRY || fuLOAD_NEEDED; then fuCOMPOSE_RECENT || return 3; fi
+  if fuPUSHING; then
+    if [ -n "${myMENU}" ]; then fuMENU_LOGIN || return 3; else fuLOGINS || return 3; fi
+  fi
   fuPREPARE "${myPLATFORMS[@]}" || return 3
   if fuOVERRIDE_NEEDED; then
-    fuWRITE_OVERRIDE "${myOVERRIDE}" main "${myLIST[@]}"
+    fuWRITE_OVERRIDE "${myOVERRIDE}" main "${myLIST[@]}" || return 3
     myFILES+=(-f "${myOVERRIDE}")
   fi
   if fuLIMITED; then fuLIMIT_ON || return 3; fi
@@ -1630,15 +1652,14 @@ fuRUN () {
   myFLAGS="--builder ${myBUILDER}"
   if fuPUSHING; then myFLAGS="${myFLAGS} --push"; fi
   [ -z "${myNO_CACHE}" ] || myFLAGS="${myFLAGS} --no-cache"
-  export myB_COMPOSE myB_FLAGS="${myFLAGS}" myB_LOGDIR="${myLOGDIR}"
-  myB_COMPOSE=$(printf '%q ' "${myFILES[@]}")
+  export myB_FLAGS="${myFLAGS}" myB_LOGDIR="${myLOGDIR}"
   # shellcheck disable=SC2016 # expanded by the bash of each build
   local myBUILD='
-    echo "START $1"
-    eval "myARGS=(${myB_COMPOSE})"
-    if docker compose "${myARGS[@]}" --progress plain build "$1" ${myB_FLAGS} > "${myB_LOGDIR}/$1.log" 2>&1 < /dev/null;
-      then echo "OK $1"
-      else echo "FAIL $1"
+    myS="${@: -1}"
+    echo "START ${myS}"
+    if docker compose "${@:1:$#-1}" --progress plain build "${myS}" ${myB_FLAGS} > "${myB_LOGDIR}/${myS}.log" 2>&1 < /dev/null;
+      then echo "OK ${myS}"
+      else echo "FAIL ${myS}"
     fi
   '
   while read -r myRESULT myIMAGE; do
@@ -1648,7 +1669,7 @@ fuRUN () {
       *) fuUI_ERROR "Image ${myIMAGE}, see ${myLOGDIR}/${myIMAGE}.log"; myFAILED+=("${myIMAGE}")
          myREPORTED=$((myREPORTED + 1)) ;;
     esac
-  done < <(printf '%s\n' "${myLIST[@]}" | xargs -n 1 -P "${myJOBS}" bash -c "${myBUILD}" _)
+  done < <(printf '%s\n' "${myLIST[@]}" | xargs -n 1 -P "${myJOBS}" bash -c "${myBUILD}" _ "${myFILES[@]}")
   echo
   fuLIMIT_OFF
 
@@ -1663,18 +1684,21 @@ fuRUN () {
     mySUMMARY+=("fail:Only ${myREPORTED} of ${#myLIST[@]} builds reported back")
     myRC=1
   fi
-  if [ -n "${myTEST}" ] && [ "${#myOK[@]}" -gt 0 ]; then
+  if fuLOAD_NEEDED && [ "${#myOK[@]}" -gt 0 ]; then
     # the built ones in the order of the selection, not in the one the parallel builds
     # ended in
     myBUILT=()
     for myIMAGE in "${myLIST[@]}"; do
       [[ " ${myOK[*]} " != *" ${myIMAGE} "* ]] || myBUILT+=("${myIMAGE}")
     done
-    fuSMOKE_TESTS "${myBUILT[@]}" || { [ "${myRC}" -ne 0 ] || myRC=4; }
+    fuLOAD_BUILD "${myBUILT[@]}" || myLOAD_RC=$?
+    if [ "${myLOAD_RC}" -eq 0 ] && [ -n "${myTEST}" ]; then
+      fuSMOKE_TESTS "${myBUILT[@]}" || myLOAD_RC=$?
+    fi
+    [ "${myRC}" -ne 0 ] || myRC="${myLOAD_RC}"
   fi
-  if fuPUSHING;
-    then [ "${myRC}" -eq 1 ] || mySUMMARY+=("ok:Pushed: $(fuTARGETS | cut -d '|' -f 1 | paste -sd ',' - | sed 's/,/, /g')")
-    else mySUMMARY+=("next:Remember to push the images with -p.")
+  if fuPUSHING && [ "${myRC}" -ne 1 ]; then
+    mySUMMARY+=("ok:Pushed: $(fuTARGETS | cut -d '|' -f 1 | paste -sd ',' - | sed 's/,/, /g')")
   fi
   [ "${myRC}" -eq 0 ] || mySUMMARY+=("next:The logs: ${myLOGDIR}")
   fuUI_SUMMARY "Image Builder" "${mySUMMARY[@]}" || true
@@ -1783,7 +1807,7 @@ fuCHECK () {
     local myFROM_BUILDER_ARCH="${myOUT#*|}" myARCH="${myOUT%%|*}" myOPT_ARCH="" myMENU_ARCH=""
     myITEMS+=("fail:docker compose ${myV:-of an unknown version} is too old: $(fuARCH_SOURCE) needs ${myCOMPOSE_MIN} for every run without -a both")
     myRC=3
-  else myITEMS+=("warn:docker compose ${myV:-of an unknown version}: -a amd64, arm64 or host, the push to one registry and the smoke tests (-T) need ${myCOMPOSE_MIN}")
+  else myITEMS+=("warn:docker compose ${myV:-of an unknown version}: local builds, the push to one registry and the smoke tests (-T) need ${myCOMPOSE_MIN}")
   fi
   myOUT=$(fuOTHER_BUILDER --check)
   [ -z "${myOUT}" ] || myITEMS+=("${myOUT}")
@@ -1909,24 +1933,16 @@ fuMENU_IMAGES () {
 fuMENU_OPTIONS () {
   # the options one by one in their order, the settings (fuCONFIG) preselected; no for each
   # yes / no (what a run without the option does). Each round starts anew: Back in the
-  # summary forgets the tag and the repositories of the round before
+  # summary forgets the repositories of the round before
   local myOUT myRATE myHOSTTEXT myN
   local -a myITEMS=()
-  myTAG="" myDOCKER_REPO="" myGHCR_REPO=""
-  fuSETTINGS
+  myDOCKER_REPO="" myGHCR_REPO=""
+  fuSETTINGS || return 3
   myHOSTTEXT="This host only"
   [ -z "${myHOST}" ] || myHOSTTEXT="${myHOSTTEXT} (linux/${myHOST})"
   fuASK myARCH fuUI_CHOOSE --selected "${myCONF_ARCH}" "Platforms" "linux/amd64 and linux/arm64:both" \
     "${myHOSTTEXT}:host" "linux/amd64 only:amd64" "linux/arm64 only:arm64"
   myMENU_ARCH=1
-  myPUSH_HUB="" myPUSH_GHCR=""
-  if fuPUSH_LOCKED; then
-    fuUI_WARN "T-Pot $(fuPUSH_RELEASE) images are built locally only for now; leave out -p, --push-hub and --push-ghcr."
-  else
-    if fuYES --default no "Push the images to Docker Hub (${myHUB})?" "Push" "No"; then myPUSH_HUB=1; fi
-    if fuYES --default no "Push the images to GHCR (${myGHCR})?" "Push" "No"; then myPUSH_GHCR=1; fi
-  fi
-  if fuPUSHING && [ "${myARCH}" != "both" ]; then fuMENU_TAG; fi
   myLIMIT="${myCONF_LIMIT}"
   if fuPUSHING && [ "${myCONF_LIMIT}" != "off" ]; then
     if fuOTHER_DOCKER;
@@ -1967,17 +1983,7 @@ fuMENU_OPTIONS () {
   fuASK myJOBS fuUI_CHOOSE --selected "${myCONF_JOBS}" "Builds at a time" "${myITEMS[@]}"
   myTEST=""
   if fuYES --default no "Run the smoke tests of the built images afterwards?" "Run them" "No"; then myTEST=1; fi
-  if fuYES --default no "Change the version (${myVER}) or the repositories?" "Change" "Keep them"; then
-    fuASK myOUT fuUI_INPUT "Version (enter keeps ${myVER}):"
-    if [ -n "${myOUT}" ]; then
-      if ! fuTAG_OK "${myOUT}"; then fuUI_WARN "Not a version tag: ${myOUT}, kept ${myVER}"
-      elif fuPUSHING && [ "${myARCH}" != "both" ] && [ "${myOUT}" = "$(fuRELEASE)" ]; then
-        fuUI_WARN "${myOUT} is the release tag: a one-platform push needs its own, kept ${myVER}"
-      elif fuPUSHING && [ "${myARCH}" != "both" ] && fuPLAIN_VERSION "${myOUT}"; then
-        fuUI_WARN "${myOUT} is a release version: a one-platform push needs a tag of its own, kept ${myVER}"
-      else myTAG="${myOUT}"
-      fi
-    fi
+  if fuYES --default no "Change the repositories?" "Change" "Keep them"; then
     fuASK myOUT fuUI_INPUT "Docker Hub repository (enter keeps ${myHUB}):"
     if [ -n "${myOUT}" ]; then
       if fuREPO_OK "${myOUT}"; then myDOCKER_REPO="${myOUT}"; else fuUI_WARN "Not a repository: ${myOUT}, kept ${myHUB}"; fi
@@ -1987,32 +1993,8 @@ fuMENU_OPTIONS () {
       if fuREPO_OK "${myOUT}"; then myGHCR_REPO="${myOUT}"; else fuUI_WARN "Not a repository: ${myOUT}, kept ${myGHCR}"; fi
     fi
   fi
-  fuSETTINGS
+  fuSETTINGS || return 3
   fuPLATFORMS
-}
-
-fuMENU_TAG () {
-  # a push of one platform: a tag of its own, no plain version (fuPLAIN_VERSION), a
-  # release tag keeps the images of both platforms; enter means no push
-  local myOUT myREL
-  myREL=$(fuRELEASE)
-  myTAG=""
-  fuUI_WARN "A push for one platform over the release tag ${myREL} would replace its multi-arch images (linux/amd64 and linux/arm64)."
-  while true; do
-    fuASK myOUT fuUI_INPUT "Tag for this push (i.e. ${myREL}-$(fuARCH_NAME), enter = no push):"
-    if [ -z "${myOUT}" ]; then
-      fuUI_WARN "No tag, this run builds without a push."
-      myPUSH_HUB="" myPUSH_GHCR=""
-      return 0
-    fi
-    if [ "${myOUT}" = "${myREL}" ]; then fuUI_WARN "${myREL} is the release tag: a tag of its own, i.e. ${myREL}-$(fuARCH_NAME)"; continue; fi
-    if fuPLAIN_VERSION "${myOUT}"; then
-      fuUI_WARN "${myOUT} is a release version: a tag of its own, no plain version, i.e. ${myOUT}-$(fuARCH_NAME)"
-      continue
-    fi
-    if fuTAG_OK "${myOUT}"; then myTAG="${myOUT}"; fuSETTINGS; return 0; fi
-    fuUI_WARN "Not a version tag: ${myOUT}"
-  done
 }
 
 fuMENU_LOGIN () {
@@ -2033,21 +2015,16 @@ fuMENU_LOGIN () {
 }
 
 fuMENU_BUILD () {
-  # images, options, login and the summary; rc 0 to build, 1 for back
+  # images, options and the summary; rc 0 to build, 1 for back
   local myWHAT myIMAGETEXT
-  local -a myTAGTEXT=()
   fuMENU_IMAGES || return 1
-  fuMENU_OPTIONS
-  if fuPUSHING; then fuMENU_LOGIN || return 1; fi
+  fuMENU_OPTIONS || return 1
   if [ -n "${myIMAGES}${myGROUPS}" ];
     then myIMAGETEXT="${myGROUPS:+groups ${myGROUPS//,/, }}${myGROUPS:+${myIMAGES:+; }}${myIMAGES//,/, }"
     else myIMAGETEXT="all"
   fi
-  if fuPUSHING && [ "${myARCH}" != "both" ]; then
-    myTAGTEXT=("info:Tag ${myTAG} for ${myPLATFORMS[*]} only (the release tag $(fuRELEASE) keeps its multi-arch images)")
-  fi
   fuUI_SUMMARY "Ready to build" "info:Images: ${myIMAGETEXT}" "info:$(fuDESCRIBE)" \
-    "info:Version ${myVER}, ${myHUB} and ${myGHCR}" "${myTAGTEXT[@]}" \
+    "info:Version ${myVER}, ${myHUB} and ${myGHCR}" \
     "next:The same without the menu: $(fuCOMMAND_LINE)" || true
   fuASK myWHAT fuUI_CHOOSE "Build now?" "Build:build" "Back:back"
   [ "${myWHAT}" = "build" ]
@@ -2112,7 +2089,7 @@ fuMENU_SETTINGS () {
 
 fuMENU () {
   local myWHAT myRC
-  fuSETTINGS
+  fuSETTINGS || return 3
   fuPLATFORMS || true
   fuDOCKER_READY || return 3
   myMENU=1
@@ -2226,6 +2203,7 @@ fuMAIN () {
     uninstall) fuUNINSTALL; return $? ;;
   esac
   # rc 2 for a wrong setting, 3 for builder.settings.conf that is no text
+  fuPYTHON_OK || return 3
   fuCONFIG || return $?
   # the menu only without any option (-y too) at a terminal
   if [ -z "${myYES}" ] && [ "$#" -eq 0 ] && [ -t 0 ] && [ -t 1 ];
