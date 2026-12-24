@@ -14,7 +14,10 @@ services:
 
 # Map Web Service
   map_web:
-    build: .
+    build:
+      context: .
+      additional_contexts:
+        map: https://github.com/telekom-security/t-pot-attack-map.git#next
     container_name: map_web
     restart: always
     environment:

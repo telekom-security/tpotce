@@ -33,7 +33,7 @@ class TagsTest(unittest.TestCase):
 
     def test_prefix_and_channel(self):
         for branch, prefix in (("main", "testing"), ("maint-27.03", "testing"), ("dev-27.06", "dev"),
-                               ("feat/x", "build"), (None, "build"), ("master", "build"),
+                               ("feat/x", "build"), (None, "build"), ("legacy", "build"),
                                ("dev-27.13", "build"), ("maint-27.03-fix", "build")):
             self.assertEqual(prefix_for(branch), prefix, branch)
         self.assertIsNone(channel_for("build"))

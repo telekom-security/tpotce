@@ -8,8 +8,11 @@ host that is close to it (sh, dash). The smoke test docker/_tests/tests/ewsposte
 real loop in the image.
 """
 
+from __future__ import annotations
+
 import configparser
 import fnmatch
+import json
 import os
 import re
 import shutil
@@ -33,7 +36,7 @@ SHELLS = [shell for shell in ("/bin/sh", "/bin/dash", shutil.which("busybox") an
 OFF = {"EWS": "ews", "HPFEED": "hpfeed", "EWSJSON": "json", "INFLUXDB": "influxdb"}
 LOGROTATE = ROOT / "docker" / "tpotinit" / "dist" / "etc" / "logrotate" / "logrotate.template"
 
-# The ewsposter commit of docker/ewsposter/Dockerfile and the two lines of it whose output the
+# The ewsposter commit of release/repos.json and the two lines of it whose output the
 # rounds read: modules/ealert.py:437 (EAlert.buildAlert) and :43 (EAlert.__init__)
 PINNED = "c6b44c7544e71a637d1bcc019abf4a248afb05d4"
 SENDLIMIT_SOURCE = """print(f'    -> Sendlimit ({self.ECFG["sendlimit"]}) for Honeypot {self.MODUL} reached. Skip.')"""
@@ -404,10 +407,11 @@ class PassCountTest(EntrypointCase):
                 self.assertEqual(result.stdout.split(), ["cowrie", "wordpot", "glutton", "gopot"])
 
     def test_texts_of_the_pinned_ewsposter(self):
-        """The texts the rounds read from ews.py are those of the pinned commit; a bump of
-        EWSPOSTER_COMMIT means checking them again (and this test)."""
-        dockerfile = (ROOT / "docker" / "ewsposter" / "Dockerfile").read_text()
-        self.assertIn(f"ARG EWSPOSTER_COMMIT={PINNED}", dockerfile)
+        """Check the texts the rounds read from ews.py again whenever the ewsposter pin changes."""
+        repos = json.loads((ROOT / "release" / "repos.json").read_text())["repos"]
+        self.assertEqual(repos["ewsposter"]["ref"], PINNED)
+        self.assertIn("COPY --from=ewsposter --exclude=.git . /opt/ewsposter",
+                      (ROOT / "docker" / "ewsposter" / "Dockerfile").read_text())
         text = ENTRYPOINT.read_text()
         for source in (SENDLIMIT_SOURCE, STARTING_SOURCE):
             self.assertIn(source, text)

@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "repos": {
+    "map": {
+      "url": "https://github.com/telekom-security/t-pot-attack-map",
+      "ref": "next",
+      "main": "master",
+      "services": [
+        "map"
+      ],
+      "files": [
+        "docker/_builder/docker-compose.yml",
+        "docker/elk/map/docker-compose.yml"
+      ]
+    },
+    "ewsposter": {
+      "url": "https://github.com/telekom-security/ewsposter",
+      "ref": "c6b44c7544e71a637d1bcc019abf4a248afb05d4",
+      "main": "master",
+      "services": [
+        "ewsposter"
+      ],
+      "files": [
+        "docker/_builder/docker-compose.yml",
+        "docker/ewsposter/docker-compose.yml"
+      ]
+    },
+    "tpotmobile": {
+      "url": "https://github.com/telekom-security/tpotmobile",
+      "ref": "next",
+      "main": "main",
+      "services": [],
+      "files": []
+    }
+  }
+}

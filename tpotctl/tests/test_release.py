@@ -134,11 +134,13 @@ class CheckTest(unittest.TestCase):
         # a tool for building releases like docker/_builder: no sub-command, no menu entry
         package = ROOT / "tpotctl"
         for path in sorted(package.rglob("*.py")):
-            if "tests" in path.relative_to(package).parts or path.name == "release.py":
+            if "tests" in path.relative_to(package).parts:
+                continue
+            if path.parent == package and (path.name == "release.py" or path.name.startswith("release_")):
                 continue
             with self.subTest(module=path.name):
                 text = path.read_text(encoding="utf-8")
-                self.assertNotRegex(text, r"\brelease\b.*\bimport\b|\bimport\b.*\brelease\b|tpotctl\.release")
+                self.assertNotRegex(text, r"\brelease(?:_\w+)?\b.*\bimport\b|\bimport\b.*\brelease(?:_\w+)?\b|tpotctl\.release")
 
     def test_every_place_names_files(self):
         for place in release.PLACES:

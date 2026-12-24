@@ -175,8 +175,27 @@
         "docker/_tests/tests/conpot.sh",
         "installer/install/a.txt",
         "installer/install/n.txt",
+        "release/repos.json",
         "CLAUDE.md"
       ]
+    },
+    {
+      "id": "ewsposter-commit-arg",
+      "kind": "term",
+      "pattern": "EWSPOSTER_COMMIT",
+      "tp": "1C",
+      "state": "done",
+      "why": "release/repos.json pins ewsposter as a named build context instead of a Dockerfile argument",
+      "except": []
+    },
+    {
+      "id": "map-clone-next",
+      "kind": "term",
+      "pattern": "t-pot-attack-map -b next",
+      "tp": "1C",
+      "state": "done",
+      "why": "the map image uses the named context pinned in release/repos.json instead of cloning a branch",
+      "except": []
     },
     {
       "id": "es-export",
