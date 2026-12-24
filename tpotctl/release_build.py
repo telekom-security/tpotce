@@ -1,4 +1,4 @@
-"""Prepare a release build and expose its plan to the image builder."""
+"""Plan a release build, check the images and publish its manifest."""
 
 from __future__ import annotations
 
@@ -6,13 +6,18 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from uuid import uuid4
 
-from tpotctl import release, release_repos, release_sign, release_source, release_tags, say
+from tpotctl import release, release_manifest, release_repos, release_sign, release_source, release_tags, say
 from tpotctl.release_git import BuildError, dirty, git, head, upstream_commit
+from tpotctl.release_tags import Tag
+from tpotctl.schema_check import SchemaError
 
 PLATFORMS = ("linux/amd64", "linux/arm64")
 OFFICIAL = ["docker.io/dtagdevsec", "ghcr.io/telekom-security"]
@@ -59,13 +64,17 @@ def _registries(options: Options, prefix: str) -> List[str]:
     return registries
 
 
-def _check_signing(root: str, commit: str, tag: Optional[str]) -> None:
+def _signing_key(root: str) -> str:
     key = release_sign.signing_key(root, os.environ)
     if not key:
         raise BuildError("no SSH signing key set", hints=["builder.sh --signing-setup"])
     if not release_sign.allowed(root, key):
         raise BuildError("the signing key is not in release/allowed_signers")
-    release_sign.test_signature(key)
+    return key
+
+
+def _check_signing(root: str, commit: str, tag: Optional[str]) -> None:
+    release_sign.test_signature(_signing_key(root))
     if tag:
         git(root, "push", "--dry-run", "--porcelain", "origin", f"{commit}:refs/tags/{tag}", timeout=30)
 
@@ -117,6 +126,26 @@ def _read_json(path: str) -> dict:
     if not isinstance(data, dict):
         raise BuildError(f"{path}: expected a JSON object")
     return data
+
+
+def _write(path: Path, text: str, *, key: Optional[str] = None, backup: bool = False) -> None:
+    """Stage complete files next to their destination; never sign a pre-existing file."""
+    try:
+        with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+            staged = Path(directory, path.name)
+            staged.write_text(text, encoding="utf-8")
+            signature = release_sign.sign_file(str(staged), key) if key else None
+            if backup and os.path.lexists(path):
+                if not path.is_file() or path.is_symlink():
+                    raise BuildError(f"{path}: expected a regular file", rc=3)
+                stamp = release_tags.stamp(datetime.now(timezone.utc))
+                # An existing backup of the same second must not be overwritten.
+                os.link(path, f"{path}.bak-{stamp}")
+            staged.replace(path)
+            if signature:
+                os.replace(signature, str(path) + ".sig")
+    except OSError as exc:
+        raise BuildError(f"cannot write {path}: {exc}", rc=3) from exc
 
 
 def _inputs(root: str, compose: str, contexts: Dict[str, Dict[str, str]]) -> Dict[str, _Image]:
@@ -256,10 +285,12 @@ def plan(root: str, options: Options, now: datetime) -> dict:
         raise BuildError("--compose-local is for --target local only")
 
     result = {
+        "root": os.path.abspath(root),
         "target": target, "prefix": prefix, "tag": tag, "label": label, "version": version,
         "build": build, "channel": channel, "branch": branch, "commit": commit, "dirty": changed,
         "registries": registries, "platforms": platforms, "smoke": options.smoke,
-        "manifest_out": options.manifest_out, "compose_local": options.compose_local,
+        "manifest_out": os.path.abspath(options.manifest_out) if options.manifest_out else None,
+        "compose_local": options.compose_local,
         "repos": repos, "contexts": contexts, "warnings": warnings,
         "images": {}, "build_images": [], "adopt_images": [], "stale_images": [], "missing_images": [],
     }
@@ -280,9 +311,14 @@ def prepare(args: argparse.Namespace) -> None:
     path = Path(args.state, "plan.json")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        if options.target != "local" and result["build_images"]:
+            # Even a retry of the same label must not find a previous Bake result.
+            directory = path.parent.resolve() / ("bake-" + uuid4().hex)
+            directory.mkdir(mode=0o700)
+            result["bake_dir"] = str(directory)
     except OSError as exc:
         raise BuildError(f"cannot write {path}: {exc}", rc=3) from exc
+    _write(path, json.dumps(result, indent=2) + "\n")
 
     adopted = {name: result["images"][name]["from_tag"].split("/", 1)[1] for name in result["adopt_images"]}
     say.info("Build: " + ", ".join(result["build_images"]))
@@ -321,6 +357,299 @@ def get(args: argparse.Namespace) -> None:
             print(item if isinstance(item, str) else json.dumps(item))
 
 
+def _docker(*args: str) -> str:
+    try:
+        result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise BuildError(f"docker {args[0]} failed: {exc}", rc=3) from exc
+    if result.returncode:
+        reason = result.stderr.strip() or f"exit {result.returncode}"
+        raise BuildError(f"docker {' '.join(args)} failed: {reason}", rc=1)
+    return result.stdout.strip()
+
+
+def _digest(ref: str) -> str:
+    try:
+        return release_source.resolve_digest(ref)
+    except BuildError as exc:
+        raise BuildError(exc.message, rc=1) from exc
+
+
+def _check_label(label: str) -> None:
+    problem = release_tags.label_problem(label)
+    if problem:
+        raise BuildError(problem)
+
+
+def _bake_digest(directory: str, service: str) -> str:
+    path = Path(directory, f"{service}.metadata.json")
+    if path.is_symlink() or not path.is_file():
+        raise BuildError(f"{service}: missing Bake metadata at {path}", rc=1)
+    try:
+        result = _read_json(str(path)).get(service)
+    except BuildError as exc:
+        raise BuildError(exc.message, rc=1) from exc
+    digest = result.get("containerimage.digest") if isinstance(result, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise BuildError(f"{path}: missing or invalid containerimage.digest for {service}", rc=1)
+    return digest
+
+
+def _winner(names: Sequence[str], label: str) -> Optional[Tag]:
+    taken = [name for name in names if name.endswith("/" + label)]
+    if not taken:
+        return None
+    winner = release_tags.parse(taken[0]) if len(taken) == 1 else None
+    if not winner:
+        raise BuildError(f"{label}: cannot identify the winning tag", rc=1)
+    return winner
+
+
+def _check_digests(registries: List[str], expected: Dict[str, str], label: str,
+                   collision_root: Optional[str] = None) -> bool:
+    """False defers a taken number to finish. Repairs and URL builds must always match."""
+    try:
+        for image, digest in expected.items():
+            for registry in registries:
+                ref = f"{registry}/{image}:{label}"
+                actual = _digest(ref)
+                if actual != digest:
+                    raise BuildError(f"{ref} points to {actual}, the manifest names {digest}", rc=1)
+    except BuildError:
+        if collision_root and _winner(release_tags.remote_tags(collision_root), label):
+            return False
+        raise
+    return True
+
+
+def digests(args: argparse.Namespace) -> None:
+    data = _read_json(args.plan)
+    label = data["label"]
+    _check_label(label)
+    found: Dict[str, str] = {}
+    for service in data["build_images"]:
+        image = data["images"][service]["image"]
+        if data["target"] == "local":
+            ref = f"tpot-local/{image}:{label}"
+            image_id = _docker("image", "inspect", ref, "--format", "{{.Id}}")
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+                raise BuildError(f"{ref}: missing or invalid image ID", rc=1)
+            found[image] = image_id
+        else:
+            found[image] = _bake_digest(data["bake_dir"], service)
+    if data["target"] != "local":
+        _check_digests(data["registries"], found, label, data["root"] if data["target"] == "git" else None)
+    data["digests"] = found
+    _write(Path(args.plan), json.dumps(data, indent=2) + "\n")
+
+
+def _images(data: dict) -> Dict[str, dict]:
+    """The plan uses service names, the manifest uses image names."""
+    result: Dict[str, dict] = {}
+    for record in data["images"].values():
+        image = record["image"]
+        if record["action"] == "missing" and data["target"] == "local":
+            continue
+        if image in result:
+            raise BuildError(f"{image}: duplicate image in the manifest", rc=1)
+        if record["action"] in ("adopt", "stale"):
+            entry = record["entry"]
+            if entry["image"] != image:
+                raise BuildError(f"{image}: wrong image in the earlier manifest", rc=1)
+        else:
+            digest = data.get("digests", {}).get(image)
+            if not digest:
+                raise BuildError(f"{image}: missing build digest", rc=1)
+            entry = {"image": image, "source_hash": record["source_hash"], "built_in": None}
+            if data["target"] == "local":
+                entry.update(local_tag=f"tpot-local/{image}:{data['label']}", image_id=digest)
+            else:
+                entry.update(digest=digest, platforms=data["platforms"])
+                if data["target"] == "git":
+                    entry["built_in"] = data["label"]
+        result[image] = entry
+    return result
+
+
+def _expected(images: Dict[str, dict]) -> Dict[str, str]:
+    return {image: entry["digest"] for image, entry in images.items()}
+
+
+def _labels(registries: List[str], images: Dict[str, dict], label: str,
+            already_built: Sequence[str] = (), collision_root: Optional[str] = None) -> List[str]:
+    _check_label(label)
+    created = []
+    for image, entry in images.items():
+        if entry["image"] != image:
+            raise BuildError(f"{image}: wrong image in the manifest", rc=1)
+        if image in already_built:
+            continue
+        for registry in registries:
+            name = f"{registry}/{image}"
+            ref = f"{name}:{label}"
+            _docker("buildx", "imagetools", "create", "-t", ref, f"{name}@{entry['digest']}")
+            created.append(ref)
+    _check_digests(registries, _expected(images), label, collision_root)
+    return created
+
+
+def labels(args: argparse.Namespace) -> None:
+    data = _read_json(args.plan)
+    label = data["label"] if args.label is None else args.label
+    _check_label(label)
+    if data["target"] not in ("url", "git"):
+        raise BuildError("labels needs --target url or git")
+    built = [data["images"][name]["image"] for name in data["build_images"]]
+    images = _images(data)
+    root = data["root"] if data["target"] == "git" and label == data["label"] else None
+    if root and _winner(release_tags.remote_tags(root), label):
+        # Do not overwrite even the adopted images of a known winner before verification.
+        return
+    _labels(data["registries"], images, label, built if label == data["label"] else (), root)
+
+
+def _verified_tag(root: str, tag: Tag) -> Tuple[str, dict]:
+    """Bind verification of the named ref to a single annotated tag object."""
+    ref = f"refs/tags/{tag.name}"
+    fmt = "%(objectname) %(*objecttype) %(*objectname)"
+    oid, _, target = git(root, "for-each-ref", "--format=" + fmt, ref).stdout.strip().partition(" ")
+    kind, _, commit = target.partition(" ")
+    manifest = release_source._verified_manifest(root, tag, commit) if kind == "commit" else None
+    if (not manifest or not manifest["registries"]
+            or any(name != item["image"] for name, item in manifest["images"].items())
+            or git(root, "rev-parse", "--verify", ref).stdout.strip() != oid):
+        raise BuildError(f"{tag.name}: tag or manifest not verified", rc=1)
+    return oid, manifest
+
+
+def repair_labels(root: str, tag: Tag) -> List[str]:
+    """Only restore labels from a trusted tag for this exact name and commit."""
+    _check_label(tag.label)
+    _, manifest = _verified_tag(root, tag)
+    return _labels(manifest["registries"], manifest["images"], tag.label)
+
+
+def _manifest(data: dict) -> dict:
+    root = data["root"]
+    manifest = release_manifest.make(dict(data, images=_images(data)), release_manifest.load_build(root),
+                                     release_manifest.templates(root), datetime.now(timezone.utc))
+    errors = release_manifest.problems(manifest, root)
+    if errors:
+        raise BuildError("invalid manifest: " + "; ".join(errors), rc=1)
+    return manifest
+
+
+def _authorize(data: dict) -> str:
+    root, branch, commit = data["root"], data["branch"], data["commit"]
+    if (not branch or head(root) != (branch, commit) or dirty(root)
+            or upstream_commit(root, branch) != commit):
+        raise BuildError("the checkout changed since prepare; start the build again")
+    ref = f"refs/heads/{branch}"
+    remote = git(root, "ls-remote", "--heads", "origin", ref, timeout=30)
+    if remote.stdout.strip() != f"{commit}\t{ref}":
+        raise BuildError(f"HEAD is not origin/{branch}; push or pull first")
+    return _signing_key(root)
+
+
+def _push(data: dict, tag: Tag, message: str, key: str) -> bool:
+    """False means a confirmed collision. Never delete a tag on an ambiguous push."""
+    root = data["root"]
+    ref = f"refs/tags/{tag.name}"
+    if git(root, "show-ref", "--verify", "--quiet", ref, check=False).returncode == 0:
+        raise BuildError(f"{tag.name}: local tag already exists", rc=1)
+    release_sign.sign_tag(root, tag.name, data["commit"], message, key)
+    oid, signed = _verified_tag(root, tag)
+    if release_manifest.dumps(signed) != message:
+        raise BuildError(f"{tag.name}: the local tag changed after signing", rc=1)
+    # Push this object, not whatever the local ref may name after a concurrent change.
+    result = git(root, "push", "--porcelain", "--no-follow-tags", "origin", f"{oid}:{ref}",
+                 timeout=30, check=False)
+    if not result.returncode:
+        return True
+    failure = BuildError(f"git push of {tag.name} failed: {result.stderr.strip()}", rc=1)
+    if not any(line.startswith("!\t") and f":{ref}\t" in line for line in result.stdout.splitlines()):
+        raise failure
+    remote = git(root, "ls-remote", "--refs", "origin", ref, timeout=30).stdout.strip()
+    if remote == f"{oid}\t{ref}":
+        raise failure
+    # This push was rejected. Remove only our unpublished object, and only if it is still ours.
+    git(root, "update-ref", "--no-deref", "-d", ref, oid)
+    if not remote:
+        raise failure
+    return False
+
+
+def _publish(data: dict, path: Path) -> str:
+    root = data["root"]
+    for attempt in range(3):
+        tag = Tag(data["prefix"], data["version"], data["build"])
+        if release_tags.parse(data["tag"]) != tag or data["label"] != tag.label:
+            raise BuildError("the build tag and label disagree")
+        _check_label(tag.label)
+        manifest = _manifest(data)
+        message = release_manifest.dumps(manifest)
+        names = release_tags.remote_tags(root)
+        winner = _winner(names, tag.label)
+        # The smoke tests can take long enough for another build to replace the labels.
+        ready = not winner and _check_digests(data["registries"], _expected(manifest["images"]), tag.label, root)
+        key = _authorize(data)
+        if not winner:
+            if ready and _push(data, tag, message, key):
+                return message
+            names = release_tags.remote_tags(root)
+            winner = _winner(names, tag.label)
+            if not winner:
+                raise BuildError(f"{tag.label}: cannot identify the winning tag", rc=1)
+        git(root, "fetch", "--no-tags", "origin", "tag", winner.name, timeout=30)
+        repair_labels(root, winner)
+        if attempt == 2:
+            break
+        new = Tag(tag.prefix, tag.version, release_tags.next_build(tag.version, names))
+        # Relabel from the saved digests, never from the labels we just repaired.
+        _labels(data["registries"], manifest["images"], new.label, collision_root=root)
+        data.update(build=new.build, label=new.label, tag=new.name)
+        _write(path, json.dumps(data, indent=2) + "\n")
+    raise BuildError("three build numbers were taken meanwhile", rc=1)
+
+
+def _compose_local(data: dict, manifest: dict) -> None:
+    lines = ["services:" if data["build_images"] else "services: {}"]
+    for service in data["build_images"]:
+        image = data["images"][service]["image"]
+        local = manifest["images"][image]["local_tag"]
+        lines.extend([f"  {service}:", f"    image: {local}", "    pull_policy: never"])
+    _write(Path(data["root"], "compose.local.yml"), "\n".join(lines) + "\n", backup=True)
+
+
+def finish(args: argparse.Namespace) -> None:
+    path = Path(args.plan)
+    data = _read_json(args.plan)
+    target = data["target"]
+    first = data["tag"]
+    if target == "git":
+        message = _publish(data, path)
+    else:
+        manifest = _manifest(data)
+        message = release_manifest.dumps(manifest)
+        if target == "url":
+            _check_digests(data["registries"], _expected(manifest["images"]), data["label"])
+            _write(Path(data["manifest_out"]), message, key=_authorize(data))
+        elif target == "local":
+            if data["manifest_out"]:
+                _write(Path(data["manifest_out"]), message)
+            if data["compose_local"]:
+                _compose_local(data, manifest)
+        else:
+            raise BuildError(f"unknown target: {target}")
+    _write(path.parent.parent / "manifest.json", message)
+    if target == "url":
+        upload = data["manifest_out"]
+        say.hint(f"Upload {upload} and {upload}.sig")
+    elif target == "git":
+        tag = data["tag"]
+        say.ok(f"{first} was taken meanwhile; tagged {tag}" if first != tag else f"Tagged {tag}")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m tpotctl.release_build")
     commands = parser.add_subparsers(required=True)
@@ -344,6 +673,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     read.set_defaults(run=get)
     read.add_argument("plan")
     read.add_argument("key")
+    for command, run, help_text in (
+            ("digests", digests, "record the built images' digests"),
+            ("labels", labels, "set and check registry labels"),
+            ("finish", finish, "write the manifest and publish the build")):
+        phase = commands.add_parser(command, help=help_text)
+        phase.set_defaults(run=run)
+        phase.add_argument("plan")
+        if command == "labels":
+            phase.add_argument("--label")
     try:
         args = parser.parse_args(argv)
         args.run(args)
@@ -352,6 +690,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         say.error(error.message)
         say.hint(*error.hints, stream=sys.stderr)
         return error.rc
+    except (OSError, SchemaError, ValueError, KeyError) as error:
+        say.error(f"cannot read the release inputs: {error}")
+        return 3
     except KeyboardInterrupt:
         say.warn("Cancelled.")
         return 130

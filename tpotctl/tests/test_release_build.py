@@ -1,7 +1,8 @@
-"""Plan builds against private Git origins and a local Docker stub."""
+"""Plan and publish builds against private Git origins and a local Docker stub."""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -12,7 +13,9 @@ from pathlib import Path
 from typing import Optional, Tuple
 from unittest.mock import patch
 
-from tpotctl import release_build
+import yaml
+
+from tpotctl import release_build, release_manifest, release_sign
 from tpotctl.release_git import git
 from tpotctl.tests import release_tree
 
@@ -20,7 +23,7 @@ PLATFORMS = ["linux/amd64", "linux/arm64"]
 MAP = "https://github.com/telekom-security/t-pot-attack-map"
 
 
-class PlanTest(unittest.TestCase):
+class BuildHarness(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir=".")
         self.addCleanup(tmp.cleanup)
@@ -86,6 +89,16 @@ class PlanTest(unittest.TestCase):
         self.assertIsNotNone(plan)
         return out, plan
 
+    def tag_plan(self, plan):
+        images = {record["image"]: {"image": record["image"], "platforms": PLATFORMS,
+                                    "source_hash": record["source_hash"], "digest": "sha256:" + "a" * 64,
+                                    "built_in": "26.12-b1"} for record in plan["images"].values()}
+        manifest = release_tree.manifest_for(self.tree, "26.12", 1, "dev", images)
+        manifest["repos"] = plan["repos"]
+        release_tree.tag(self.tree, "dev/26.12-b1", manifest, self.key)
+
+
+class PlanTest(BuildHarness):
     def test_git_target_needs_the_pushed_head(self):
         for change, text in (("dirty", "uncommitted changes"), ("commit", "is not origin/dev-26.12"),
                              ("detach", "HEAD is detached")):
@@ -139,14 +152,6 @@ class PlanTest(unittest.TestCase):
         _, plan = self.planned("--target", "git")
         self.assertEqual(plan["label"], "26.12-b4")
         self.assertIn("build/26.12-b3: not verified", "\n".join(plan["warnings"]))
-
-    def tag_plan(self, plan):
-        images = {record["image"]: {"image": record["image"], "platforms": PLATFORMS,
-                                    "source_hash": record["source_hash"], "digest": "sha256:" + "a" * 64,
-                                    "built_in": "26.12-b1"} for record in plan["images"].values()}
-        manifest = release_tree.manifest_for(self.tree, "26.12", 1, "dev", images)
-        manifest["repos"] = plan["repos"]
-        release_tree.tag(self.tree, "dev/26.12-b1", manifest, self.key)
 
     def test_selection_table(self):
         self.tag_plan(self.planned("--target", "git")[1])
@@ -296,3 +301,307 @@ class PlanTest(unittest.TestCase):
     def test_interrupt_returns_130(self):
         with patch.object(release_build, "plan", side_effect=KeyboardInterrupt):
             self.assertEqual(self.prepare("--target", "local")[0], 130)
+
+
+class OutputTest(BuildHarness):
+    mine = "sha256:" + "b" * 64
+    theirs = "sha256:" + "c" * 64
+
+    def phase(self, command, *args, expected=0):
+        rc, out = self.invoke(self.tree, command, str(self.plan_file), *args)
+        self.assertEqual(rc, expected, out)
+        return out
+
+    def registry(self, ref):
+        return Path(self.tree.home, "registry", ref)
+
+    def build_into_registry(self, plan):
+        for service in plan["build_images"]:
+            metadata = Path(plan["bake_dir"], f"{service}.metadata.json")
+            metadata.write_text(json.dumps({service: {"containerimage.digest": self.mine}}))
+        for reg in plan["registries"]:
+            for service in plan["build_images"]:
+                image = plan["images"][service]["image"]
+                path = self.registry(f"{reg}/{image}:{plan['label']}")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(self.mine + "\n")
+
+    def built(self, *args, target="git"):
+        _, plan = self.planned("--target", target, *args)
+        self.build_into_registry(plan)
+        return plan
+
+    def ready(self, *args):
+        plan = self.built(*args)
+        self.phase("digests")
+        self.phase("labels")
+        return plan
+
+    def tags(self):
+        return git(self.tree.origin, "tag", env=self.tree.env).stdout.splitlines()
+
+    def other_tag(self, name="dev/26.12-b1", key=None, **changes):
+        # A second clone must not create the other maintainer's tag in the builder's checkout.
+        root = str(self.base / name.replace("/", "-"))
+        git(self.tree.root, "clone", "--no-tags", self.tree.origin, root, env=self.tree.env)
+        other = self.tree._replace(root=root)
+        prefix, label = name.split("/")
+        images = {"cowrie": {"image": "cowrie", "source_hash": "sha256:" + "d" * 64, "platforms": PLATFORMS,
+                             "built_in": label, "digest": self.theirs}}
+        manifest = release_tree.manifest_for(other, "26.12", int(label.split("-b")[1]), prefix, images)
+        manifest.update(changes)
+        release_tree.tag(other, name, manifest, key or self.key)
+        return manifest
+
+    def test_a_taken_number_moves_on_and_repairs_the_labels(self):
+        _, plan = self.planned("--target", "git")
+        other = self.other_tag()
+        for reg in plan["registries"]:
+            path = self.registry(f"{reg}/cowrie:26.12-b1")
+            path.parent.mkdir(parents=True)
+            path.write_text(self.theirs)
+        # Our build last wrote b1. Reading the winner's label as our digest would lose our image.
+        self.build_into_registry(plan)
+        self.phase("digests")
+        self.phase("labels")
+        out = self.phase("finish")
+        self.assertIn("dev/26.12-b1 was taken meanwhile; tagged dev/26.12-b2", out)
+        self.assertEqual(self.tags(), ["dev/26.12-b1", "dev/26.12-b2"])
+        with patch.dict(os.environ, self.tree.env, clear=True):
+            mine = release_manifest.from_tag(self.tree.root, "dev/26.12-b2")
+            self.assertEqual(release_manifest.from_tag(self.tree.root, "dev/26.12-b1"), other)
+            self.assertTrue(release_sign.verify_tag(self.tree.root, "dev/26.12-b2"))
+        self.assertEqual(mine["images"]["cowrie"]["built_in"], "26.12-b2")
+        self.assertEqual(mine["images"]["cowrie"]["digest"], self.mine)
+        self.assertEqual(json.loads(Path(self.tree.home, "manifest.json").read_bytes()), mine)
+        self.assertEqual(json.loads(self.plan_file.read_bytes())["tag"], "dev/26.12-b2")
+        for reg in plan["registries"]:
+            self.assertEqual(self.registry(f"{reg}/cowrie:26.12-b1").read_text().strip(), self.theirs)
+            for image in ("cowrie", "adbhoney"):
+                self.assertEqual(self.registry(f"{reg}/{image}:26.12-b2").read_text().strip(), self.mine)
+
+    def test_the_winner_wrote_both_labels_before_digests(self):
+        plan = self.built()
+        self.other_tag()
+        for reg in plan["registries"]:
+            self.registry(f"{reg}/cowrie:26.12-b1").write_text(self.theirs)
+        self.phase("digests")
+        self.phase("labels")
+        self.phase("finish")
+        with patch.dict(os.environ, self.tree.env, clear=True):
+            mine = release_manifest.from_tag(self.tree.root, "dev/26.12-b2")
+            self.assertTrue(release_sign.verify_tag(self.tree.root, "dev/26.12-b2"))
+        self.assertEqual(mine["images"]["cowrie"]["digest"], self.mine)
+        for reg in plan["registries"]:
+            self.assertEqual(self.registry(f"{reg}/cowrie:26.12-b1").read_text().strip(), self.theirs)
+            self.assertEqual(self.registry(f"{reg}/cowrie:26.12-b2").read_text().strip(), self.mine)
+
+    def test_agreeing_registries_do_not_prove_what_we_built(self):
+        for target in ("git", "url"):
+            with self.subTest(target=target):
+                plan = self.built("--manifest-out", self.out, target=target)
+                for reg in plan["registries"]:
+                    self.registry(f"{reg}/cowrie:{plan['label']}").write_text(self.theirs)
+                self.assertIn(self.mine, self.phase("digests", expected=1))
+                self.assertNotIn("digests", json.loads(self.plan_file.read_bytes()))
+                self.assertEqual(self.tags(), [])
+                self.assertFalse(Path(self.out + ".sig").exists())
+
+    def test_invalid_build_metadata_is_not_a_collision(self):
+        plan = self.built()
+        self.other_tag()
+        metadata = Path(plan["bake_dir"], "cowrie.metadata.json")
+        for value in ("{", json.dumps({"adbhoney": {"containerimage.digest": self.mine}}),
+                      '{"cowrie":{"containerimage.digest":"sha256:bad"}}', '{"cowrie":null}'):
+            with self.subTest(value=value):
+                metadata.write_text(value)
+                self.assertIn("cowrie", self.phase("digests", expected=1))
+                self.assertNotIn("digests", json.loads(self.plan_file.read_bytes()))
+        self.assertNotIn("imagetools create", self.calls())
+
+    def test_label_drift_during_smoke_tests_stops_signing(self):
+        for target in ("git", "url"):
+            with self.subTest(target=target):
+                plan = self.built("--manifest-out", self.out, target=target)
+                self.phase("digests")
+                self.phase("labels")
+                ref = f"{plan['registries'][0]}/cowrie:{plan['label']}"
+                self.registry(ref).write_text(self.theirs)
+                self.assertIn(ref, self.phase("finish", expected=1))
+                self.assertEqual(self.tags(), [])
+                self.assertFalse(Path(self.out + ".sig").exists())
+
+    def test_another_prefix_can_take_the_number_and_the_counter_covers_all_prefixes(self):
+        self.ready()
+        self.other_tag("build/26.12-b1")
+        git(self.tree.origin, "tag", "testing/26.12-b7", env=self.tree.env)
+        self.phase("finish")
+        self.assertEqual(self.tags(), ["build/26.12-b1", "dev/26.12-b8", "testing/26.12-b7"])
+
+    def test_three_collisions_stop_and_repair_the_last_winner_too(self):
+        self.ready()
+        sign = release_sign.sign_tag
+
+        def race(root, name, *args):
+            sign(root, name, *args)
+            self.other_tag(name)
+
+        with patch.object(release_sign, "sign_tag", side_effect=race):
+            self.phase("finish", expected=1)
+        self.assertEqual(self.tags(), [f"dev/26.12-b{n}" for n in (1, 2, 3)])
+        self.assertEqual(self.registry("docker.io/dtagdevsec/cowrie:26.12-b3").read_text().strip(), self.theirs)
+        self.assertFalse(Path(self.tree.home, "manifest.json").exists())
+
+    def test_collision_requires_a_trusted_signature_before_repair(self):
+        self.ready()
+        self.other_tag(key=release_tree.make_key(str(self.base))[0])
+        self.phase("finish", expected=1)
+        self.assertNotIn("imagetools create", self.calls())
+        self.assertEqual(self.tags(), ["dev/26.12-b1"])
+
+    def test_collision_requires_a_manifest_for_the_signed_commit(self):
+        self.ready()
+        self.other_tag(commit="f" * 40)
+        self.phase("finish", expected=1)
+        self.assertNotIn("imagetools create", self.calls())
+        self.assertEqual(self.tags(), ["dev/26.12-b1"])
+
+    def test_a_local_tag_is_never_replaced_or_deleted(self):
+        self.ready()
+        git(self.tree.root, "tag", "dev/26.12-b1", env=self.tree.env)
+        self.phase("finish", expected=1)
+        self.assertEqual(git(self.tree.root, "cat-file", "-t", "refs/tags/dev/26.12-b1",
+                             env=self.tree.env).stdout.strip(), "commit")
+        self.assertEqual(self.tags(), [])
+
+    def test_a_different_object_after_signing_is_not_ours_to_push_or_remove(self):
+        self.ready()
+        sign = release_sign.sign_tag
+
+        def different_tag(root, name, commit, message, key):
+            manifest = json.loads(message)
+            manifest["images"]["cowrie"]["digest"] = self.theirs
+            sign(root, name, commit, release_manifest.dumps(manifest), key)
+
+        with patch.object(release_sign, "sign_tag", side_effect=different_tag):
+            self.phase("finish", expected=1)
+        self.assertEqual(self.tags(), [])
+        with patch.dict(os.environ, self.tree.env, clear=True):
+            other = release_manifest.from_tag(self.tree.root, "dev/26.12-b1")
+        self.assertEqual(other["images"]["cowrie"]["digest"], self.theirs)
+
+    def test_a_rejected_push_is_not_a_collision(self):
+        self.ready()
+        hook = Path(self.tree.origin, "hooks/pre-receive")
+        hook.write_text('#!/bin/sh\necho refused >> "$HOME/rejections"\nexit 1\n')
+        hook.chmod(0o755)
+        self.phase("finish", expected=1)
+        self.assertEqual(Path(self.tree.home, "rejections").read_text(), "refused\n")
+        self.assertEqual(self.tags(), [])
+        self.assertNotIn("imagetools create", self.calls())
+        self.assertEqual(git(self.tree.root, "tag", env=self.tree.env).stdout, "")
+
+    def test_digest_disagreement_or_missing_label_is_rc_1(self):
+        self.built()
+        ref = "ghcr.io/telekom-security/cowrie:26.12-b1"
+        self.registry(ref).write_text(self.theirs)
+        self.assertIn(ref, self.phase("digests", expected=1))
+        self.overrides["STUB_BASE_FAIL"] = ref
+        self.assertIn(ref, self.phase("digests", expected=1))
+        self.assertNotIn("digests", json.loads(self.plan_file.read_bytes()))
+
+    def test_a_drifting_label_is_rc_1(self):
+        self.tag_plan(self.built())
+        self.built()
+        self.phase("digests")
+        ref = "docker.io/dtagdevsec/adbhoney:26.12-b2"
+        self.overrides["STUB_CREATE_DRIFT"] = ref
+        out = self.phase("labels", expected=1)
+        self.assertIn(f"{ref} points to {self.registry(ref).read_text().strip()}, the manifest names sha256:", out)
+        self.assertEqual(self.tags(), ["dev/26.12-b1"])
+
+    def test_labels_refuse_24_04(self):
+        self.built()
+        self.phase("digests")
+        self.assertIn("24.04.2 is refused", self.phase("labels", "--label", "24.04.2", expected=2))
+        self.assertNotIn("imagetools create", self.calls())
+
+    def test_stale_and_adopted_images_keep_their_original_build(self):
+        self.tag_plan(self.built())
+        release_tree.commit(self.tree, files={"docker/cowrie/dist/run.sh": "changed\n"})
+        release_tree.push(self.tree)
+        plan = self.ready("--images", "adbhoney")
+        self.phase("finish")
+        images = json.loads(Path(self.tree.home, "manifest.json").read_bytes())["images"]
+        for name in ("adbhoney", "cowrie"):
+            self.assertEqual(images[name], plan["images"][name]["entry"])
+            for reg in plan["registries"]:
+                self.assertEqual(self.registry(f"{reg}/{name}:26.12-b2").read_text().strip(), "sha256:" + "a" * 64)
+
+    def test_signing_rechecks_the_checkout_and_key(self):
+        self.ready()
+        original = self.key
+        self.key, _ = release_tree.make_key(str(self.base))
+        self.assertIn("allowed_signers", self.phase("finish", expected=2))
+        self.key = original
+        release_tree.commit(self.tree)
+        release_tree.push(self.tree)
+        self.assertIn("checkout", self.phase("finish", expected=2))
+        self.assertEqual(self.tags(), [])
+
+    def test_invalid_manifest_is_not_signed(self):
+        self.ready()
+        plan = json.loads(self.plan_file.read_bytes())
+        plan["images"]["cowrie"]["source_hash"] = "bad"
+        self.plan_file.write_text(json.dumps(plan))
+        self.assertIn("manifest", self.phase("finish", expected=1))
+        self.assertEqual(self.tags(), [])
+
+    def test_url_writes_manifest_and_signature(self):
+        plan = self.built("--root", ".", "--manifest-out", self.out, target="url")
+        self.assertEqual(plan.get("root"), self.tree.root)
+        self.assertNotIn(self.key, self.plan_file.read_text())
+        self.phase("digests")
+        self.phase("labels")
+        self.assertIn(f"Upload {self.out} and {self.out}.sig", self.phase("finish"))
+        manifest = json.loads(Path(self.out).read_bytes())
+        self.assertEqual(release_manifest.problems(manifest, self.tree.root), [])
+        self.assertIsNone(manifest["images"]["cowrie"]["built_in"])
+        with patch.dict(os.environ, self.tree.env, clear=True):
+            self.assertTrue(release_sign.verify_file(self.tree.root, self.out, self.out + ".sig"))
+        self.assertEqual(self.tags(), [])
+        self.assertEqual(Path(self.out).read_bytes(), Path(self.tree.home, "manifest.json").read_bytes())
+
+    def test_local_writes_compose_local_only_with_built_images(self):
+        self.tag_plan(self.built())
+        file = Path(self.tree.root, "compose.local.yml")
+        file.write_text("my override\n")
+        _, plan = self.planned("--target", "local", "--images", "cowrie", "--rebuild", "--compose-local",
+                               "--manifest-out", self.out)
+        self.phase("digests")
+        self.phase("finish")
+        tag = "tpot-local/cowrie:26.12-dev.20261221T100000"
+        self.assertEqual(yaml.safe_load(file.read_text()),
+                         {"services": {"cowrie": {"image": tag, "pull_policy": "never"}}})
+        self.assertEqual([p.read_text() for p in file.parent.glob("compose.local.yml.bak-*")], ["my override\n"])
+        images = json.loads(Path(self.out).read_bytes())["images"]
+        self.assertEqual(images["adbhoney"], plan["images"]["adbhoney"]["entry"])
+        self.assertEqual(images["cowrie"], {"image": "cowrie", "local_tag": tag, "built_in": None,
+                                            "image_id": "sha256:" + hashlib.sha256(tag.encode()).hexdigest(),
+                                            "source_hash": plan["images"]["cowrie"]["source_hash"]})
+
+    def test_the_manifest_is_always_in_the_log(self):
+        self.planned("--target", "local", "--images", "cowrie")
+        self.phase("digests")
+        self.phase("finish")
+        manifest = json.loads(Path(self.tree.home, "manifest.json").read_bytes())
+        self.assertEqual(list(manifest["images"]), ["cowrie"])
+        self.assertNotIn("imagetools create", self.calls())
+
+    def test_a_broken_compose_link_is_not_discarded(self):
+        link = Path(self.tree.root, "compose.local.yml")
+        link.symlink_to("missing.yml")
+        self.planned("--target", "local", "--compose-local")
+        self.phase("digests")
+        self.phase("finish", expected=3)
+        self.assertTrue(link.is_symlink())

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from unittest.mock import patch
 
+from tpotctl import release_sign
 from tpotctl.release_git import git
 from tpotctl.tests import release_tree
 from tpotctl.tests.test_scripts_builder import BuilderHarness
@@ -34,6 +37,10 @@ class BuilderReleaseTest(BuilderHarness):
             self.assertIn("tags: !reset []", override)
             self.assertNotIn("map:", override)
         self.assertEqual(self.builds(), ["cowrie"])
+        calls = self.calls()
+        self.assertIn("image inspect tpot-local/cowrie:", "\n".join(calls))
+        self.assertLess(next(i for i, c in enumerate(calls) if "override-load.yml" in c),
+                        next(i for i, c in enumerate(calls) if "image inspect tpot-local/cowrie:" in c))
         self.assertNotIn("--push", "\n".join(self.calls()))
         self.assertNotIn("docker login", "\n".join(self.calls()))
 
@@ -75,10 +82,12 @@ class BuilderReleaseTest(BuilderHarness):
                              r"        map: https://github\.com/telekom-security/t-pot-attack-map\.git#[0-9a-f]{40}")
 
     def test_local_paths_are_relative_to_the_caller_and_survive_compose_interpolation(self):
+        tree = self.fresh_tree()
         for name in ("map #1's $dir", "ews"):
-            Path(self.home, name).symlink_to(self.tree.root)
+            Path(self.home, name).symlink_to(tree.root)
         rc, out = self.builder("--target=local", "-i", "map,ewsposter", "--compose-local",
-                               "--local-repo", "map=map #1's $dir", "--local-repo=ewsposter=ews")
+                               "--local-repo", "map=map #1's $dir", "--local-repo=ewsposter=ews",
+                               TPOT_BUILDER_ROOT=tree.root)
         self.assertEqual(rc, 0, out)
         self.assertTrue(self.plan()["compose_local"])
         self.assertIn("map #1''s $$dir'", self.override())
@@ -116,31 +125,108 @@ class BuilderReleaseTest(BuilderHarness):
         self.assertIn(f"test --image tpot-local/ssh-server:{label}", self.calls())
         self.assertEqual(self.plan()["registries"], ["ghcr.io/telekom-security"])
         self.assertTrue(Path(self.home, "registry/ghcr.io/telekom-security", f"ssh-server:{label}").is_file())
+        manifest = Path(self.log, "manifest.json")
+        self.assertTrue(manifest.is_file())
+        self.assertEqual(list(json.loads(manifest.read_bytes())["images"]), ["ssh-server"])
 
     def test_adopted_images_are_not_built_loaded_or_tested(self):
         tree = self.fresh_tree()
         env = dict(TPOT_BUILDER_ROOT=tree.root, STUB_SERVICES="cowrie adbhoney", TPOT_BUILDER_TESTS_DIR=self.bin)
         rc, out = self.builder("--target", "git", **env)
         self.assertEqual(rc, 0, out)
-        plan = self.plan()
-        self.assertEqual(plan["label"], "26.12-b1")
-        images = {name: {"image": name, "platforms": plan["platforms"], "source_hash": image["source_hash"],
-                         "digest": "sha256:" + "a" * 64, "built_in": plan["label"]}
-                  for name, image in plan["images"].items()}
-        manifest = release_tree.manifest_for(tree, "26.12", 1, "dev", images)
-        manifest["repos"] = plan["repos"]
-        release_tree.tag(tree, "dev/26.12-b1", manifest, self.key)
+        self.assertEqual(self.plan()["label"], "26.12-b1")
         self.stub("cowrie.sh", '#!/bin/sh\necho "test $*" >> "$HOME/calls"\n')
         self.calls_reset()
-        rc, out = self.builder("-i", "cowrie", "-T", **env)
+        rc, out = self.builder("--target", "git", "-i", "cowrie", "-T", **env)
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.plan()["build_images"], [])
         self.assertFalse(any(" build " in c or c.startswith("test ") for c in self.calls()), self.calls())
+        self.assertIn("docker login", "\n".join(self.calls()))
+        self.assertIn("imagetools create -t docker.io/dtagdevsec/cowrie:26.12-b2", "\n".join(self.calls()))
+        self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout.splitlines(), ["dev/26.12-b1", "dev/26.12-b2"])
         rc, out = self.builder("-i", "cowrie", "-T", "--rebuild", **env)
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.builds(), ["cowrie"])
         self.assertNotIn("adbhoney", self.override("override-load.yml"))
         self.assertIn("test --image tpot-local/cowrie:", "\n".join(self.calls()))
+
+    def test_a_failed_smoke_test_leaves_no_tag(self):
+        tree = self.fresh_tree()
+        self.stub("cowrie.sh", '#!/bin/sh\n[ "$STUB_TEST_FAIL" != cowrie ]\n')
+        manifest = Path(self.log, "manifest.json")
+        manifest.parent.mkdir()
+        manifest.write_text("old")
+        rc, out = self.builder("-y", "-g", "all", "--target", "git", "-T", TPOT_BUILDER_ROOT=tree.root,
+                               STUB_SERVICES="cowrie", TPOT_BUILDER_TESTS_DIR=self.bin, STUB_TEST_FAIL="cowrie")
+        self.assertEqual(rc, 4, out)
+        self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout, "")
+        self.assertFalse(manifest.exists())
+        self.assertNotIn("Pushed:", out)
+        self.assertNotIn("pushed to", out)
+
+    def test_a_git_run_tags_the_commit(self):
+        tree = self.fresh_tree()
+        rc, out = self.builder("-y", "-g", "all", "--target", "git", TPOT_BUILDER_ROOT=tree.root,
+                               STUB_SERVICES="cowrie")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout.splitlines(), ["dev/26.12-b1"])
+        with patch.dict(os.environ, tree.env, clear=True):
+            self.assertTrue(release_sign.verify_tag(tree.root, "dev/26.12-b1"))
+
+    def test_push_uses_compose_print_and_bake_per_selected_service(self):
+        rc, out = self.push("-n", "-j", "2", STUB_SERVICES="cowrie adbhoney", TPOT_BUILDER_LOG_DIR="build logs")
+        self.assertEqual(rc, 0, out)
+        printed = [c for c in self.calls() if " build --print " in c]
+        self.assertEqual(len(printed), 1, self.calls())
+        self.assertIn(f"--env-file {self.test_envfile} -f {self.test_compose}", printed[0])
+        self.assertEqual(set(printed[0].split(" | ")[0].split("--print ")[1].split()), {"cowrie", "adbhoney"})
+        pushes = [c for c in self.calls() if " --push " in c]
+        self.assertEqual(len(pushes), 2)
+        for call in pushes:
+            self.assertIn("docker buildx bake --builder mybuilder", call)
+            self.assertIn("--no-cache", call)
+            self.assertIn("--metadata-file /", call)
+        self.assertEqual(sorted(self.builds()), ["adbhoney", "cowrie"])
+        self.assertNotIn("imagetools create", "\n".join(self.calls()))
+        self.assertTrue(Path(self.home, "build logs/manifest.json").is_file())
+
+    def test_missing_print_or_metadata_support_stops_before_push(self):
+        for stub, option in (("STUB_NO_PRINT", "--print"), ("STUB_NO_METADATA", "--metadata-file")):
+            with self.subTest(option=option):
+                self.calls_reset()
+                rc, out = self.push(**{stub: "1"})
+                self.assertEqual(rc, 3, out)
+                self.assertIn(option, out)
+                self.assertNotIn(" --push ", "\n".join(self.calls()))
+                self.assertFalse(Path(self.home, "m.json.sig").exists())
+
+    def test_a_new_run_never_signs_with_old_metadata(self):
+        rc, out = self.push()
+        self.assertEqual(rc, 0, out)
+        signature = Path(self.home, "m.json.sig")
+        signature.unlink()
+        rc, out = self.push(STUB_SKIP_METADATA="cowrie")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("metadata", out)
+        self.assertFalse(signature.exists())
+        self.assertFalse(Path(self.log, "manifest.json").exists())
+
+    def test_the_summary_names_the_published_label_after_a_collision(self):
+        tree = self.fresh_tree()
+        other = self.fresh_tree()
+        image = {"image": "cowrie", "built_in": "26.12-b1", "platforms": ["linux/amd64", "linux/arm64"],
+                 "source_hash": "sha256:" + "a" * 64, "digest": "sha256:" + "c" * 64}
+        manifest = release_tree.manifest_for(other, "26.12", 1, "dev", {"cowrie": image})
+        release_tree.tag(other, "dev/26.12-b1", manifest, self.key)
+        self.stub("cowrie.sh", '#!/bin/sh\ngit -C "$OTHER" push "$ORIGIN" refs/tags/dev/26.12-b1\n')
+        rc, out = self.builder("--target", "git", "-T", TPOT_BUILDER_ROOT=tree.root, STUB_SERVICES="cowrie",
+                               TPOT_BUILDER_TESTS_DIR=self.bin, OTHER=other.root, ORIGIN=tree.origin)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.plan()["label"], "26.12-b2")
+        self.assertIn("Version 26.12-b2,", out)
+
+    def test_compose_local_is_ignored_by_git(self):
+        self.assertIn("compose.local.yml", (release_tree.ROOT / ".gitignore").read_text().split())
 
     def test_bad_compose_clears_stale_plan_but_keeps_other_files(self):
         self.state.mkdir(parents=True)

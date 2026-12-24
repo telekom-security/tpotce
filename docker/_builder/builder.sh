@@ -15,6 +15,7 @@
 myDIR="$(CDPATH="" cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 myREPO="$(CDPATH="" cd -- "${myDIR}/../.." && pwd)"
 myROOT="${TPOT_BUILDER_ROOT:-${myREPO}}"
+[[ "${myROOT}" == /* ]] || myROOT="${PWD}/${myROOT}"
 # the builder by its full path, for the command lines it prints: they run from anywhere
 # (cron starts in HOME), not only from the folder it was started in
 mySELF="${myDIR}/${BASH_SOURCE[0]##*/}"
@@ -284,6 +285,7 @@ myCOMPOSE="${myROOT}/docker/_builder/docker-compose.yml"
 myENVFILE="${myDIR}/builder.defaults.env"
 myLOCALFILE="${TPOT_BUILDER_ENV_LOCAL:-${myDIR}/builder.settings.conf}"
 myLOGDIR="${TPOT_BUILDER_LOG_DIR:-${myDIR}/log}"
+[[ "${myLOGDIR}" == /* ]] || myLOGDIR="${PWD}/${myLOGDIR}"
 myLOG="${myLOGDIR}/builder.log"
 mySTATE="${myLOGDIR}/release"
 myPLAN="${mySTATE}/plan.json"
@@ -457,7 +459,8 @@ Local builds load the host platform as tpot-local/IMAGE:LABEL." \
     --note "Exit codes: 0 done, 1 an image failed, 2 a wrong option, 3 the environment (Linux, Docker,
 builder, QEMU, login, tc, root for the limit), 4 built but a smoke test failed, 130
 cancelled. A wrong setting is 2 as well." \
-    --note "Pushing uses the login there is (docker login, docker login ghcr.io as the user who runs
+    --note "Pushing needs docker compose build --print and docker buildx bake --metadata-file.
+It uses the login there is (docker login, docker login ghcr.io as the user who runs
 the builder); without one it stops instead of asking."
 }
 
@@ -1182,7 +1185,8 @@ fuPY () {
 fuCLEAR_PLAN () {
   # Only remove this builder's files, not an entire directory supplied by the caller.
   if [ -L "${mySTATE}" ] || ! mkdir -p -- "${mySTATE}" ||
-     ! rm -f -- "${myPLAN}" "${mySTATE}/compose.json" "${myLOGDIR}/override.yml" "${myLOGDIR}/override-load.yml"; then
+     ! rm -f -- "${myPLAN}" "${mySTATE}/compose.json" "${myLOGDIR}/manifest.json" \
+               "${myLOGDIR}/override.yml" "${myLOGDIR}/override-load.yml"; then
     fuUI_ERROR "Cannot clear the previous build plan in ${mySTATE}."
     return 3
   fi
@@ -1564,9 +1568,9 @@ fuDESCRIBE () {
   # one line about the run: platforms, builds at a time, push, cache, version
   local myTEXT
   myTEXT="${myPLATFORMS[*]}, ${myJOBS} builds at a time"
-  if [ -n "${myPUSH_HUB}" ] && [ -n "${myPUSH_GHCR}" ]; then myTEXT="${myTEXT}, pushed to Docker Hub and GHCR"
-  elif [ -n "${myPUSH_HUB}" ]; then myTEXT="${myTEXT}, pushed to Docker Hub"
-  elif [ -n "${myPUSH_GHCR}" ]; then myTEXT="${myTEXT}, pushed to GHCR"
+  if [ -n "${myPUSH_HUB}" ] && [ -n "${myPUSH_GHCR}" ]; then myTEXT="${myTEXT}, push to Docker Hub and GHCR"
+  elif [ -n "${myPUSH_HUB}" ]; then myTEXT="${myTEXT}, push to Docker Hub"
+  elif [ -n "${myPUSH_GHCR}" ]; then myTEXT="${myTEXT}, push to GHCR"
   fi
   if fuLIMITED; then myTEXT="${myTEXT} (upload ${myLIMIT})"; fi
   [ -z "${myNO_CACHE}" ] || myTEXT="${myTEXT}, without cache"
@@ -1599,11 +1603,93 @@ fuCOMMAND_LINE () {
   printf '%q ' "${myC[@]}" | sed 's/ $//'
 }
 
+fuBAKE_PLAN () {
+  local myHELP
+  if ! myHELP=$(docker buildx bake --help 2>>"${myLOG}") || [[ "${myHELP}" != *--metadata-file* ]]; then
+    fuUI_ERROR "Pushing needs docker buildx bake --metadata-file."
+    fuUI_HINT "Update the Docker Buildx plugin." >&2
+    return 3
+  fi
+  if ! docker compose "${myFILES[@]}" --progress plain build --print "${myLIST[@]}" \
+        > "${myBAKE}/bake.json" 2>>"${myLOG}" || [ ! -s "${myBAKE}/bake.json" ]; then
+    fuUI_ERROR "Cannot prepare the push with docker compose build --print, see ${myLOG}."
+    fuUI_HINT "Check the build inputs and update the Docker Compose plugin." >&2
+    return 3
+  fi
+}
+
+fuBUILD_IMAGES () {
+  # Return the successful services in fuRUN's myOK, even on a partial failure.
+  local myRC=0 myRESULT myIMAGE myREPORTED=0 myFLAGS myOVERRIDE="${myLOGDIR}/override.yml" myBAKE=""
+  local -a myFAILED=()
+  fuPREPARE "${myPLATFORMS[@]}" || return 3
+  if fuOVERRIDE_NEEDED; then
+    fuWRITE_OVERRIDE "${myOVERRIDE}" main "${myLIST[@]}" || return 3
+    myFILES+=(-f "${myOVERRIDE}")
+  fi
+  if fuPUSHING; then
+    myBAKE=$(fuPY get "${myPLAN}" bake_dir) || return 3
+    fuBAKE_PLAN || return 3
+  fi
+  if fuLIMITED; then fuLIMIT_ON || return 3; fi
+
+  echo
+  local myIMAGES="images"
+  [ "${#myLIST[@]}" -eq 1 ] && myIMAGES="image"
+  fuUI_INFO "Building ${#myLIST[@]} ${myIMAGES}, the log of each is ${myLOGDIR}/<image>.log ..."
+  # Plain progress and both streams in the log: builds run in parallel, and with only
+  # stdout redirected compose picks tty progress for a file and fails with "failed to
+  # get console" (docker/compose#14182). The builds report one line each, this shell
+  # shows them. Run Bake from the checkout so it can read all build contexts.
+  myFLAGS="--builder ${myBUILDER}"
+  if fuPUSHING; then myFLAGS="${myFLAGS} --push"; fi
+  [ -z "${myNO_CACHE}" ] || myFLAGS="${myFLAGS} --no-cache"
+  export myB_FLAGS="${myFLAGS}" myB_LOGDIR="${myLOGDIR}" myB_BAKE="${myBAKE}" myB_ROOT="${myROOT}"
+  # shellcheck disable=SC2016 # expanded by the bash of each build
+  local myBUILD='
+    myS="${@: -1}"
+    echo "START ${myS}"
+    if [ -n "${myB_BAKE}" ]; then
+      cd -- "${myB_ROOT}" || { echo "FAIL ${myS}"; exit 1; }
+      myCMD=(docker buildx bake ${myB_FLAGS} --metadata-file "${myB_BAKE}/${myS}.metadata.json"
+             --file "${myB_BAKE}/bake.json" --progress plain "${myS}")
+    else
+      myCMD=(docker compose "${@:1:$#-1}" --progress plain build "${myS}" ${myB_FLAGS})
+    fi
+    if "${myCMD[@]}" > "${myB_LOGDIR}/${myS}.log" 2>&1 < /dev/null;
+      then echo "OK ${myS}"
+      else echo "FAIL ${myS}"
+    fi
+  '
+  while read -r myRESULT myIMAGE; do
+    case "${myRESULT}" in
+      START) fuUI_INFO "Building ${myIMAGE} ..." ;;
+      OK) fuUI_OK "Image ${myIMAGE}"; myOK+=("${myIMAGE}"); myREPORTED=$((myREPORTED + 1)) ;;
+      *) fuUI_ERROR "Image ${myIMAGE}, see ${myLOGDIR}/${myIMAGE}.log"; myFAILED+=("${myIMAGE}")
+         myREPORTED=$((myREPORTED + 1)) ;;
+    esac
+  done < <(printf '%s\n' "${myLIST[@]}" | xargs -n 1 -P "${myJOBS}" bash -c "${myBUILD}" _ "${myFILES[@]}")
+  echo
+  fuLIMIT_OFF
+
+  if [ "${#myFAILED[@]}" -eq 0 ] && [ "${myREPORTED}" -eq "${#myLIST[@]}" ];
+    then mySUMMARY+=("ok:${#myOK[@]} of ${#myLIST[@]} images built")
+    else mySUMMARY+=("fail:${#myOK[@]} of ${#myLIST[@]} images built"); myRC=1
+  fi
+  for myIMAGE in "${myFAILED[@]}"; do mySUMMARY+=("fail:Image ${myIMAGE}, see ${myLOGDIR}/${myIMAGE}.log"); done
+  if [ "${myREPORTED}" -ne "${#myLIST[@]}" ]; then
+    fuUI_ERROR "Only ${myREPORTED} of ${#myLIST[@]} builds reported back, see above."
+    mySUMMARY+=("fail:Only ${myREPORTED} of ${#myLIST[@]} builds reported back")
+    myRC=1
+  fi
+  return "${myRC}"
+}
+
 fuRUN () {
   # one build run, the same from the menu and without it; the exit code of the table
   # in fuHELP
-  local myRC=0 myRESULT myIMAGE myREPORTED=0 myFLAGS myLOAD_RC=0 myOVERRIDE="${myLOGDIR}/override.yml"
-  local -a myOK=() myFAILED=() myBUILT=()
+  local myRC=0 myIMAGE myLOAD_RC=0
+  local -a myOK=() myBUILT=()
   mySUMMARY=()
   fuLOGDIR || return 3
   fuCLEAR_PLAN || return 3
@@ -1622,67 +1708,23 @@ fuRUN () {
   fi
   fuSELECTION || return 3
   fuPLAN || return $?
-  if [ "${#myLIST[@]}" -eq 0 ]; then
-    fuUI_INFO "No images to build."
-    return 0
+  if [ "${#myLIST[@]}" -gt 0 ]; then
+    if fuLOAD_NEEDED && [ -z "${myHOST}" ]; then
+      fuUI_ERROR "Cannot load images: this host is neither amd64 nor arm64."
+      return 3
+    fi
+    if fuONE_REGISTRY || fuLOAD_NEEDED; then fuCOMPOSE_RECENT || return 3; fi
   fi
-  if fuLOAD_NEEDED && [ -z "${myHOST}" ]; then
-    fuUI_ERROR "Cannot load images: this host is neither amd64 nor arm64."
-    return 3
-  fi
-  if fuONE_REGISTRY || fuLOAD_NEEDED; then fuCOMPOSE_RECENT || return 3; fi
   if fuPUSHING; then
     if [ -n "${myMENU}" ]; then fuMENU_LOGIN || return 3; else fuLOGINS || return 3; fi
   fi
-  fuPREPARE "${myPLATFORMS[@]}" || return 3
-  if fuOVERRIDE_NEEDED; then
-    fuWRITE_OVERRIDE "${myOVERRIDE}" main "${myLIST[@]}" || return 3
-    myFILES+=(-f "${myOVERRIDE}")
+  if [ "${#myLIST[@]}" -gt 0 ];
+    then fuBUILD_IMAGES || myRC=$?
+    else fuUI_INFO "No images to build."
   fi
-  if fuLIMITED; then fuLIMIT_ON || return 3; fi
-
-  echo
-  local myIMAGES="images"
-  [ "${#myLIST[@]}" -eq 1 ] && myIMAGES="image"
-  fuUI_INFO "Building ${#myLIST[@]} ${myIMAGES}, the log of each is ${myLOGDIR}/<image>.log ..."
-  # Plain progress and both streams in the log: builds run in parallel, and with only
-  # stdout redirected compose picks tty progress for a file and fails with "failed to
-  # get console" (docker/compose#14182). The builds report one line each, this shell
-  # shows them. The image right after build, so that a log shows which one it is.
-  myFLAGS="--builder ${myBUILDER}"
-  if fuPUSHING; then myFLAGS="${myFLAGS} --push"; fi
-  [ -z "${myNO_CACHE}" ] || myFLAGS="${myFLAGS} --no-cache"
-  export myB_FLAGS="${myFLAGS}" myB_LOGDIR="${myLOGDIR}"
-  # shellcheck disable=SC2016 # expanded by the bash of each build
-  local myBUILD='
-    myS="${@: -1}"
-    echo "START ${myS}"
-    if docker compose "${@:1:$#-1}" --progress plain build "${myS}" ${myB_FLAGS} > "${myB_LOGDIR}/${myS}.log" 2>&1 < /dev/null;
-      then echo "OK ${myS}"
-      else echo "FAIL ${myS}"
-    fi
-  '
-  while read -r myRESULT myIMAGE; do
-    case "${myRESULT}" in
-      START) fuUI_INFO "Building ${myIMAGE} ..." ;;
-      OK) fuUI_OK "Image ${myIMAGE}"; myOK+=("${myIMAGE}"); myREPORTED=$((myREPORTED + 1)) ;;
-      *) fuUI_ERROR "Image ${myIMAGE}, see ${myLOGDIR}/${myIMAGE}.log"; myFAILED+=("${myIMAGE}")
-         myREPORTED=$((myREPORTED + 1)) ;;
-    esac
-  done < <(printf '%s\n' "${myLIST[@]}" | xargs -n 1 -P "${myJOBS}" bash -c "${myBUILD}" _ "${myFILES[@]}")
-  echo
-  fuLIMIT_OFF
-
-  mySUMMARY+=("info:Version ${myVER}, $(fuDESCRIBE)")
-  if [ "${#myFAILED[@]}" -eq 0 ] && [ "${myREPORTED}" -eq "${#myLIST[@]}" ];
-    then mySUMMARY+=("ok:${#myOK[@]} of ${#myLIST[@]} images built")
-    else mySUMMARY+=("fail:${#myOK[@]} of ${#myLIST[@]} images built"); myRC=1
-  fi
-  for myIMAGE in "${myFAILED[@]}"; do mySUMMARY+=("fail:Image ${myIMAGE}, see ${myLOGDIR}/${myIMAGE}.log"); done
-  if [ "${myREPORTED}" -ne "${#myLIST[@]}" ]; then
-    fuUI_ERROR "Only ${myREPORTED} of ${#myLIST[@]} builds reported back, see above."
-    mySUMMARY+=("fail:Only ${myREPORTED} of ${#myLIST[@]} builds reported back")
-    myRC=1
+  if [ "${myRC}" -eq 0 ] && fuPUSHING; then
+    fuPY digests "${myPLAN}" && fuPY labels "${myPLAN}" || myRC=$?
+    [ "${myRC}" -eq 0 ] || mySUMMARY+=("fail:Could not verify the registry labels")
   fi
   if fuLOAD_NEEDED && [ "${#myOK[@]}" -gt 0 ]; then
     # the built ones in the order of the selection, not in the one the parallel builds
@@ -1692,16 +1734,26 @@ fuRUN () {
       [[ " ${myOK[*]} " != *" ${myIMAGE} "* ]] || myBUILT+=("${myIMAGE}")
     done
     fuLOAD_BUILD "${myBUILT[@]}" || myLOAD_RC=$?
+    if [ "${myRC}" -eq 0 ] && [ "${myLOAD_RC}" -eq 0 ] && ! fuPUSHING; then
+      fuPY digests "${myPLAN}" || myLOAD_RC=$?
+      [ "${myLOAD_RC}" -eq 0 ] || mySUMMARY+=("fail:Could not inspect the local images")
+    fi
     if [ "${myLOAD_RC}" -eq 0 ] && [ -n "${myTEST}" ]; then
       fuSMOKE_TESTS "${myBUILT[@]}" || myLOAD_RC=$?
     fi
     [ "${myRC}" -ne 0 ] || myRC="${myLOAD_RC}"
   fi
-  if fuPUSHING && [ "${myRC}" -ne 1 ]; then
+  if [ "${myRC}" -eq 0 ]; then
+    fuPY finish "${myPLAN}" || myRC=$?
+    [ "${myRC}" -eq 0 ] || mySUMMARY+=("fail:Could not publish the build manifest")
+  fi
+  if fuPUSHING && [ "${myRC}" -eq 0 ]; then
+    # A competing maintainer may have taken the original number during the build.
+    if [ "${myTARGET}" = git ]; then myVER=$(fuPY get "${myPLAN}" label) || return $?; fi
     mySUMMARY+=("ok:Pushed: $(fuTARGETS | cut -d '|' -f 1 | paste -sd ',' - | sed 's/,/, /g')")
   fi
   [ "${myRC}" -eq 0 ] || mySUMMARY+=("next:The logs: ${myLOGDIR}")
-  fuUI_SUMMARY "Image Builder" "${mySUMMARY[@]}" || true
+  fuUI_SUMMARY "Image Builder" "info:Version ${myVER}, $(fuDESCRIBE)" "${mySUMMARY[@]}" || true
   return "${myRC}"
 }
 

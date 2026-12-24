@@ -78,12 +78,37 @@ case "$*" in
   *'tonistiigi/binfmt'*) exit "${STUB_BINFMT_RC:-0}" ;;
   login*) [ -n "${STUB_LOGIN_SLEEP:-}" ] && sleep "${STUB_LOGIN_SLEEP}"; exit "${STUB_LOGIN_RC:-0}" ;;
   *override-load.yml*' build '*) exit "${STUB_LOAD_RC:-0}" ;;
-  *' build '*)
+  'buildx bake --help')
+    [ "${STUB_NO_METADATA:-}" = 1 ] || echo '  --metadata-file string'
+    exit 0 ;;
+  *' build --print '*)
+    [ "${STUB_NO_PRINT:-}" != 1 ] || exit 1
+    python3 - "$@" <<'PY'
+import json, os, re, sys
+from pathlib import Path
+
+services = json.loads(Path(os.environ["STUB_COMPOSE_JSON"]).read_bytes())["services"]
+targets = {}
+for service in sys.argv[sys.argv.index("--print") + 1:]:
+    image = services[service]["image"].rsplit("/", 1)[-1].split(":")[0] + ":" + os.environ["TPOT_VERSION"]
+    refs = [os.environ["TPOT_DOCKER_REPO"] + "/" + image, os.environ["TPOT_GHCR_REPO"] + "/" + image]
+    for arg in sys.argv:
+        if arg.endswith("/override.yml"):
+            block = Path(arg).read_text().split(f"\n  {service}:\n", 1)
+            if len(block) > 1:
+                lines = re.split(r"\n  \S", block[1], 1)[0]
+                if "tags: !reset []" in lines:
+                    refs = [lines.splitlines()[0].strip().removeprefix("image: ") if "image:" in lines else refs[0]]
+    targets[service] = {"tags": refs, "context": services[service]["build"]["context"]}
+print(json.dumps({"target": targets}))
+PY
+    exit $? ;;
+  *' build '*|'buildx bake '*)
     for s in ${STUB_FAIL:-}; do
-      case "$*" in *"build $s "*) echo "no such file"; exit 1 ;; esac
+      case " $* " in *" $s "*) echo "no such file"; exit 1 ;; esac
     done
     for s in ${STUB_SLOW:-}; do
-      case "$*" in *"build $s "*) sleep 1 ;; esac
+      case " $* " in *" $s "*) sleep 1 ;; esac
     done
     [ -n "${STUB_BUILD_PIDS:-}" ] && echo "$$" >> "${STUB_BUILD_PIDS}"
     if [ -n "${STUB_BUILD_SLEEP:-}" ]; then
@@ -92,28 +117,26 @@ case "$*" in
       wait "$!"
     fi
     [ -n "${STUB_BUILD_MARK:-}" ] && echo "finished $*" >> "${STUB_BUILD_MARK}"
-    case " $* " in *" --push "*)
+    if [ "$1 $2" = "buildx bake" ]; then
       python3 - "$@" <<'PY' || exit 1
-import hashlib, json, os, re, sys
+import hashlib, json, os, sys
 from pathlib import Path
 
-service = sys.argv[sys.argv.index("build") + 1]
-image = json.loads(Path(os.environ["STUB_COMPOSE_JSON"]).read_bytes())["services"][service]["image"]
-image = image.rsplit("/", 1)[-1].split(":")[0] + ":" + os.environ["TPOT_VERSION"]
-refs = [os.environ["TPOT_DOCKER_REPO"] + "/" + image, os.environ["TPOT_GHCR_REPO"] + "/" + image]
-for arg in sys.argv:
-    if arg.endswith("/override.yml"):
-        block = Path(arg).read_text().split(f"\n  {service}:\n", 1)
-        if len(block) > 1:
-            lines = re.split(r"\n  \S", block[1], 1)[0]
-            if "tags: !reset []" in lines:
-                refs = [lines.splitlines()[0].strip().removeprefix("image: ") if "image:" in lines else refs[0]]
-for ref in refs:
+service = sys.argv[-1]
+definition = Path(sys.argv[sys.argv.index("--file") + 1])
+metadata = Path(sys.argv[sys.argv.index("--metadata-file") + 1])
+assert definition.is_absolute() and metadata.is_absolute() and "--push" in sys.argv
+target = json.loads(definition.read_bytes())["target"][service]
+Path(target["context"]).relative_to(Path.cwd())  # Bake needs read access to the context.
+digest = "sha256:" + hashlib.sha256(service.encode()).hexdigest()
+for ref in target["tags"]:
     path = Path.home() / "registry" / (ref if ref.startswith("ghcr.io/") else "docker.io/" + ref)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("sha256:" + hashlib.sha256(image.encode()).hexdigest() + "\n")
+    path.write_text(digest + "\n")
+if os.environ.get("STUB_SKIP_METADATA") != service:
+    metadata.write_text(json.dumps({service: {"containerimage.digest": digest}}))
 PY
-    ;; esac
+    fi
     echo "built"
     exit 0 ;;
 esac
@@ -309,6 +332,8 @@ class BuilderHarness(base.Harness):
             match = re.search(r" build (\S+) --builder", line)
             if match and "override-load.yml" not in line:
                 found.append(match.group(1))
+            elif line.startswith("docker buildx bake ") and " --push " in line:
+                found.append(line.split(" | ")[0].split()[-1])
         return found
 
     def override(self, name="override.yml"):
@@ -1033,7 +1058,10 @@ class PushTest(BuilderHarness):
         self.assertIn("  cowrie:\n    build:\n      tags: !reset []\n", override)
         self.assertNotIn("image:", override)
         self.assertNotIn("platforms", override)
-        self.assertTrue(any(" build cowrie --builder mybuilder --push" in line for line in self.calls()))
+        self.assertEqual(self.builds(), ["cowrie"])
+        self.assertFalse(Path(self.home, "registry/ghcr.io").exists())
+        hub = Path(self.home, "registry/docker.io/hub")
+        (hub / ("cowrie:" + self.plan()["label"])).unlink()
         self.assertIn("Pushed: Docker Hub (hub)", out)
         os.remove(os.path.join(self.home, "calls"))
         rc, out = self.push("--push-ghcr", "-l", "off", "--docker-repo", "hub", "--ghcr-repo", "ghcr.io/me")
@@ -1041,6 +1069,8 @@ class PushTest(BuilderHarness):
         self.assertEqual(self.logins(), ["docker login ghcr.io"])
         self.assertIn(f"  cowrie:\n    image: ghcr.io/me/cowrie:{self.plan()['label']}\n    build:\n      tags: !reset []\n",
                       self.override())
+        self.assertTrue(Path(self.home, "registry/ghcr.io/me", "cowrie:" + self.plan()["label"]).is_file())
+        self.assertEqual(list(hub.iterdir()), [])
         os.remove(os.path.join(self.home, "calls"))
         rc, out = self.push("-p", "-l", "off")
         self.assertEqual(rc, 0, out)
