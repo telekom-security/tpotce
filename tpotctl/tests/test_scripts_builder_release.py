@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -93,10 +95,195 @@ class BuilderMenuTest(BuilderHarness):
         rc, out = self.builder("-h")
         self.assertEqual(rc, 0, out)
         for option in ("--target", "--manifest-out", "--compose-local", "--rebuild", "--local-repo NAME=PATH",
-                       "--signing-setup"):
+                       "--signing-setup agent|file|vtpm", "--principal NAME"):
             self.assertIn(f"\n  {option}", out)
         self.assertNotIn(" -t ", out)
         self.assertEqual([line for line in out.splitlines() if len(line) > 76], [])
+
+
+class BuilderSigningTest(BuilderHarness):
+    """--signing-setup with throwaway keys, a real ssh-agent of the test and stubs for gh, sudo and the vTPM."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh("alice")
+
+    def gh(self, answer, rc=0):
+        self.stub("gh", f'#!/bin/sh\necho "gh $*" >> "$HOME/calls"\necho {answer}\nexit {rc}\n')
+
+    def agent(self, *keys, socket=None):
+        """A real ssh-agent with the keys, ended after the test; its socket."""
+        socket = socket or os.path.join(self.home, "agent.sock")
+        os.makedirs(os.path.dirname(socket), exist_ok=True)
+        started = subprocess.run(["ssh-agent", "-a", socket, "-s"], capture_output=True, text=True, check=True,
+                                 env=dict(os.environ, HOME=self.home))
+        pid = int(re.search(r"SSH_AGENT_PID=(\d+)", started.stdout).group(1))
+        self.addCleanup(os.kill, pid, signal.SIGTERM)
+        for key in keys:
+            subprocess.run(["ssh-add", "-q", key], env=dict(os.environ, SSH_AUTH_SOCK=socket, HOME=self.home),
+                           check=True, capture_output=True)
+        return socket
+
+    def setting(self):
+        if not os.path.exists(self.local):
+            return []
+        return [line for line in Path(self.local).read_text().splitlines() if line.startswith("TPOT_BUILDER_SIGNING_KEY=")]
+
+    def test_signing_setup_agent_writes_the_public_line(self):
+        socket = self.agent(self.key)
+        rc, out = self.builder("--signing-setup", "agent", "-y", SSH_AUTH_SOCK=socket, TPOT_BUILDER_SIGNING_KEY="")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.setting(), [f"TPOT_BUILDER_SIGNING_KEY={self.public}"])
+        self.assertIn(f'alice namespaces="git,tpot-manifest" {self.public}\n', out)
+        self.assertIn("Send this line to a maintainer for release/allowed_signers.", out)
+        self.assertIn("gh api user --jq .login", self.calls())
+
+    def test_the_principal_is_a_github_name(self):
+        # a given name is checked, an empty one too: gh is not asked
+        for name in ("a b", ""):
+            with self.subTest(principal=name):
+                rc, out = self.builder("--signing-setup", "file", "--principal", name)
+                self.assertEqual(rc, 2, out)
+                self.assertIn(f"Not a GitHub name: {name!r}", out)
+        self.assertEqual(self.calls(), [])
+        # gh answers no name, or none at all; no terminal to ask
+        for answer, rc in (("a--b", 0), ("", 1)):
+            with self.subTest(gh=answer):
+                self.gh(answer, rc)
+                rc, out = self.builder("--signing-setup", "file")
+                self.assertEqual(rc, 2, out)
+                self.assertIn("--principal", out)
+        self.assertEqual(self.setting(), [])
+
+    def test_a_private_key_is_never_a_setting(self):
+        rc, out = self.builder("--set", "TPOT_BUILDER_SIGNING_KEY=-----BEGIN OPENSSH PRIVATE KEY-----")
+        self.assertEqual(rc, 2)
+        self.assertNotIn("BEGIN", Path(self.local).read_text() if os.path.exists(self.local) else "")
+        # typed into the question of the file way: refused, never written
+        rc, out = at_terminal(["--signing-setup", "file", "--principal", "alice"], self.terminal_env(),
+                              answers="-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(self.setting(), [])
+        # one in the file by hand: never shown
+        Path(self.local).write_text("TPOT_BUILDER_SIGNING_KEY=-----BEGIN OPENSSH PRIVATE KEY----- b3Blbn\n")
+        for args in (["--show-config"], ["-i", "cowrie"]):
+            with self.subTest(args=args):
+                rc, out = self.builder(*args, TPOT_BUILDER_SIGNING_KEY="")
+                self.assertNotIn("b3Blbn", out)
+        self.assertEqual(rc, 2, out)
+
+    def test_check_shows_the_signing_block(self):
+        rc, out = self.builder("--check")
+        self.assertEqual(rc, 0, out)
+        block = out.split("Signing", 1)[1]
+        for name in ("key", "signs", "git config", "allowed", "push"):
+            self.assertRegex(block, rf"\n### \[(OK|FAILED|WARNING)\] - {name}: |\n### {name}: ")
+        self.assertIn("[OK] - signs: ", block)
+        # display only: a key that cannot sign leaves the rc of the check as it is
+        rc, out = self.builder("--check", TPOT_BUILDER_SIGNING_KEY=os.path.join(self.home, "missing"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("[FAILED] - signs: ", out)
+
+    def test_setup_writes_no_git_config(self):
+        config = Path(self.tree.env["GIT_CONFIG_GLOBAL"])
+        before = [self.digest(str(config)), self.digest(os.path.join(self.tree.root, ".git/config")),
+                  self.digest(os.path.join(self.tree.root, "release/allowed_signers"))]
+        rc, out = self.builder("--signing-setup", "file", "-y")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.setting(), [f"TPOT_BUILDER_SIGNING_KEY={self.key}"])
+        self.assertIn("passphrase", out)
+        self.assertIn(f'alice namespaces="git,tpot-manifest" {self.public}\n', out)
+        self.assertEqual([self.digest(str(config)), self.digest(os.path.join(self.tree.root, ".git/config")),
+                          self.digest(os.path.join(self.tree.root, "release/allowed_signers"))], before)
+
+    def test_signing_setup_is_an_action_of_its_own(self):
+        alone = "--principal goes with --signing-setup only."
+        for args, text in ((["--principal", "alice"], alone), (["--principal", ""], alone),
+                           (["--principal", "alice", "--set", "TPOT_BUILDER_JOBS=4"], alone),
+                           (["--signing-setup", "agent", "-i", "cowrie"],
+                            "-i is an option of a build, --signing-setup builds nothing"),
+                           (["--signing-setup", "nope"], "--signing-setup needs agent, file or vtpm."),
+                           (["--signing-setup", "file", "--check"], "Only one of -L, --check, --setup, --signing-setup")):
+            with self.subTest(args=args):
+                rc, out = self.builder(*args)
+                self.assertEqual(rc, 2, out)
+                self.assertIn(text, " ".join(out.split()))
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.setting(), [])
+
+    def test_agent_without_a_choice(self):
+        rc, out = self.builder("--signing-setup", "agent", "-y", SSH_AUTH_SOCK=os.path.join(self.home, "none.sock"))
+        self.assertEqual(rc, 3, out)
+        self.assertIn("ssh -A", out)
+        self.assertIn("--preserve-env=SSH_AUTH_SOCK", out)
+        other, public = release_tree.make_key(self.home)
+        socket = self.agent(self.key, other)
+        rc, out = self.builder("--signing-setup", "agent", "-y", SSH_AUTH_SOCK=socket, TPOT_BUILDER_SIGNING_KEY="")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--set TPOT_BUILDER_SIGNING_KEY=", out)
+        self.assertEqual(self.setting(), [])
+
+    def test_a_key_of_the_settings_file_signs_a_run(self):
+        Path(self.local).write_text(f"TPOT_BUILDER_SIGNING_KEY={self.key}\n")
+        rc, out = self.push("-y", TPOT_BUILDER_SIGNING_KEY="")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(Path(self.home, "m.json.sig").is_file())
+
+    def test_vtpm_needs_a_user_and_a_terminal(self):
+        rc, out = self.builder("--signing-setup", "vtpm", "--principal", "alice")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("as your user", out)
+        rc, out = self.builder("--signing-setup", "vtpm", "--principal", "alice", STUB_USER="tester")
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(self.calls(), [])
+
+    def test_vtpm_sets_up_the_agent_after_a_new_login(self):
+        # ssh-tpm-agent of an earlier run (its marker): no download; stubs for its binaries
+        tools = Path(self.home, ".local/share/tpotce/bin")
+        tools.mkdir(parents=True)
+        log = 'echo "$(basename "$0") $*" >> "$HOME/calls"\n'
+        self.stub("ssh-tpm-agent", "#!/bin/sh\n" + log, folder=str(tools))
+        self.stub("ssh-tpm-keygen", "#!/bin/sh\n" + log + 'touch "$HOME/.ssh/id_ecdsa.tpm"\n', folder=str(tools))
+        (tools / "ssh-tpm-agent.sha256").write_text(
+            "74a36e384b1898693b1434220ffa51adc50846fe94f24668d4b484daa0bebb1a  ssh-tpm-agent-v0.9.0-linux-amd64.tar.gz\n")
+        for name in ("apt-get", "usermod"):
+            self.stub(name, "#!/bin/sh\n" + log)
+        self.stub("curl", "#!/bin/sh\n" + log + "exit 1\n")
+        os.makedirs(os.path.join(self.home, ".ssh"), mode=0o700)
+        run = os.path.join(self.home, "run")
+        env = self.terminal_env(STUB_USER="tester", XDG_RUNTIME_DIR=run, TPOT_BUILDER_SIGNING_KEY="")
+        rc, out = at_terminal(["--signing-setup", "vtpm", "--principal", "alice"], env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("apt-get install -y keyutils", self.calls())
+        self.assertIn("usermod -aG tss tester", self.calls())
+        self.assertRegex(out, r"log in again.*builder\.sh --signing-setup vtpm --principal alice")
+        self.assertEqual(self.setting(), [])
+        self.calls_reset()
+        socket = self.agent(self.key, socket=os.path.join(run, "ssh-tpm-agent.sock"))
+        rc, out = at_terminal(["--signing-setup", "vtpm"], dict(env, STUB_GROUPS="tester tss"))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ssh-tpm-keygen -t ecdsa", "\n".join(self.calls()))
+        self.assertIn("ssh-tpm-agent --install-user-units", self.calls())
+        self.assertIn("systemctl --user enable --now ssh-tpm-agent.socket", self.calls())
+        self.assertNotIn("curl", "\n".join(self.calls()))
+        self.assertEqual(self.setting(), [f"TPOT_BUILDER_SIGNING_KEY={self.public}"])
+        self.assertIn(f'alice namespaces="git,tpot-manifest" {self.public}\n', out)
+        self.assertIn(f"export SSH_AUTH_SOCK={socket}", out)
+        # a key of an earlier run is never made again
+        self.calls_reset()
+        rc, out = at_terminal(["--signing-setup", "vtpm"], dict(env, STUB_GROUPS="tester tss"))
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("ssh-tpm-keygen", "\n".join(self.calls()))
+
+    def test_menu_signing_key(self):
+        socket = self.agent(self.key)
+        # Builder setup, Signing key, agent, the one key; Quit
+        rc, out = at_terminal([], self.terminal_env(SSH_AUTH_SOCK=socket, TPOT_BUILDER_SIGNING_KEY=""),
+                              answers="2\n4\n1\n1\n4\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.setting(), [f"TPOT_BUILDER_SIGNING_KEY={self.public}"])
+        # the principal came from gh: the same without the menu asks gh again
+        self.assertRegex(out, r"builder\.sh --signing-setup agent\n")
 
 
 class BuilderGateTest(BuilderHarness):

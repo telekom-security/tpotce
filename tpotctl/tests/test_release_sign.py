@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import os
+import shlex
 import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tpotctl import release_git
+from tpotctl import release_git, release_sign
 from tpotctl.release_git import BuildError
 from tpotctl.release_sign import (
     ALLOWED, REVOKED, allowed, allowed_line, checks, public_line, sign_file, sign_tag, signing_key,
-    test_signature as probe_signature, verify_file, verify_tag,
+    test_signature as probe_signature, verify_file, verify_tag, vtpm_download,
 )
 from tpotctl.tests import release_tree
 
@@ -54,6 +59,16 @@ class SigningTest(unittest.TestCase):
         for line in ("ecdsa-sha2-nistp256 K comment", "sk-ssh-ed25519@openssh.com K", self.public):
             self.git("config", "user.signingkey", line)
             self.assertEqual(signing_key(self.root, {}), "key::" + line)
+
+    def test_a_home_path_is_the_checkout_owners_under_sudo(self):
+        # sudo ./builder.sh: ~/ of a setting made as the user is the owner's home, not root's
+        environ = {"TPOT_BUILDER_SIGNING_KEY": "~/.ssh/k", "HOME": "/root"}
+        for euid, owner_uid, home in ((0, 1000, "/home/alice"), (1000, 1000, "/root"), (0, 0, "/root")):
+            owner = release_git.Owner(owner_uid, owner_uid, "alice", "/home/alice")
+            with self.subTest(euid=euid, owner=owner_uid), \
+                    patch.object(release_sign, "owner_of", return_value=owner), \
+                    patch.object(release_sign.os, "geteuid", return_value=euid):
+                self.assertEqual(signing_key("/checkout", environ), home + "/.ssh/k")
 
     def test_public_key_identity_ignores_comments_but_not_key_fields(self):
         for key in (self.a, self.a + ".pub", "key::" + self.public):
@@ -167,3 +182,101 @@ class SigningTest(unittest.TestCase):
     def test_shipped_files_start_with_a_serial(self):
         for name in (ALLOWED, REVOKED):
             self.assertEqual(Path(release_tree.ROOT, name).read_text().splitlines()[0], "# serial: 1")
+
+
+class VtpmDownloadTest(unittest.TestCase):
+    """ssh-tpm-agent through a curl stub that serves a tarball of the test: never the network."""
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        stubs = self.work / "stubs"
+        stubs.mkdir()
+        self.target = self.work / "home/.local/share/tpotce/bin"
+        self.served = self.work / "served.tar.gz"
+        self.urls = self.work / "urls"
+        curl = stubs / "curl"
+        curl.write_text('#!/bin/sh\nwhile [ "$#" -gt 1 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
+                        f'echo "$1" >> {shlex.quote(str(self.urls))}\n'
+                        f'cp {shlex.quote(str(self.served))} "$out"\n', encoding="utf-8")
+        curl.chmod(0o755)
+        self.path = f"{stubs}:{os.environ['PATH']}"
+        environment = patch.dict(os.environ, {"PATH": self.path})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def serve(self, links=False):
+        """A tarball like upstream's, with members no install may take; its sha256."""
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:gz") as tar:
+            def add(name, text=b"#!/bin/sh\n", kind=tarfile.REGTYPE, link=""):
+                info = tarfile.TarInfo(name)
+                info.type, info.linkname, info.size, info.mode = kind, link, len(text), 0o777
+                tar.addfile(info, io.BytesIO(text) if kind == tarfile.REGTYPE else None)
+            add("ssh-tpm-agent/ssh-tpm-agent", b"agent")
+            add("ssh-tpm-agent/ssh-tpm-keygen", b"keygen")
+            add("ssh-tpm-agent/README.md", b"readme")
+            add("../ssh-tpm-add", b"evil")
+            add(str(self.work / "ssh-tpm-add"), b"evil")
+            if links:
+                add("ssh-tpm-agent/ssh-tpm-add", kind=tarfile.SYMTYPE, link="/etc/passwd")
+        self.served.write_bytes(data.getvalue())
+        return hashlib.sha256(data.getvalue()).hexdigest()
+
+    def test_vtpm_download_checks_the_sha256(self):
+        self.serve()
+        result = subprocess.run([sys.executable, "-m", "tpotctl.release_sign", "vtpm-download", str(self.target),
+                                 "--arch", "amd64"], capture_output=True, text=True,
+                                env=dict(os.environ, PATH=self.path, TPOT_GUM="off"), timeout=60)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("sha256", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.urls.read_text().split(), [
+            "https://github.com/Foxboron/ssh-tpm-agent/releases/download/v0.9.0/ssh-tpm-agent-v0.9.0-linux-amd64.tar.gz"])
+        self.assertEqual(list(self.target.iterdir()) if self.target.exists() else [], [])
+
+    def test_vtpm_download_installs_only_the_binaries_and_only_once(self):
+        digest = self.serve(links=True)
+        with patch.dict(release_sign.VTPM_SHA256, {"arm64": digest}):
+            self.assertTrue(vtpm_download(str(self.target), "arm64"))
+            self.assertEqual(sorted(p.name for p in self.target.iterdir()),
+                             ["ssh-tpm-agent", "ssh-tpm-agent.sha256", "ssh-tpm-keygen"])
+            self.assertEqual((self.target / "ssh-tpm-keygen").read_bytes(), b"keygen")
+            self.assertEqual((self.target / "ssh-tpm-agent").stat().st_mode & 0o7777, 0o755)
+            self.assertFalse((self.work / "ssh-tpm-add").exists())
+            self.assertFalse((self.work / "home/.local/share/tpotce/ssh-tpm-add").exists())
+            # the marker of this hash and both binaries: no second download
+            self.assertFalse(vtpm_download(str(self.target), "arm64"))
+            self.assertEqual(len(self.urls.read_text().splitlines()), 1)
+        # another pinned hash (a new release): downloaded again
+        with patch.dict(release_sign.VTPM_SHA256, {"arm64": "0" * 64}):
+            with self.assertRaises(BuildError) as raised:
+                vtpm_download(str(self.target), "arm64")
+        self.assertEqual(raised.exception.rc, 3)
+        self.assertEqual(len(self.urls.read_text().splitlines()), 2)
+
+    def test_vtpm_download_knows_only_two_machines(self):
+        with patch.object(release_sign.platform, "machine", return_value="riscv64"):
+            with self.assertRaises(BuildError) as raised:
+                vtpm_download(str(self.target))
+        self.assertEqual(raised.exception.rc, 3)
+        self.assertFalse(self.urls.exists())
+
+
+class CliTest(unittest.TestCase):
+
+    def run_cli(self, *args, **env):
+        return subprocess.run([sys.executable, "-m", "tpotctl.release_sign", *args], capture_output=True, text=True,
+                              env=dict(os.environ, TPOT_GUM="off", **env), timeout=60)
+
+    def test_errors_are_one_line_with_the_rc(self):
+        for args, rc in ((["allowed-line", "a b", "ssh-ed25519 K"], 2), (["nonsense"], 2),
+                         (["public", "/nonexistent/key"], 2), (["public", "--root", ".", "/nonexistent/key"], 3)):
+            with self.subTest(args=args):
+                result = self.run_cli(*args)
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(result.stdout, "")
+        result = self.run_cli("allowed-line", "alice", "ssh-ed25519 K")
+        self.assertEqual(result.stdout, 'alice namespaces="git,tpot-manifest" ssh-ed25519 K\n')

@@ -303,7 +303,10 @@ mySTOP_TIMEOUT="${TPOT_BUILDER_STOP_TIMEOUT:-10}" # seconds for the builds to en
 myGROUP_NAMES="honeypots nsm elk tools"
 # the settings (fuCONFIG): an option, else the environment, else builder.settings.conf,
 # else builder.defaults.env, else the built-in default. Only the checkout decides the version.
+# TPOT_BUILDER_SIGNING_KEY has no default: the key of git config, else none
 mySETTING_KEYS="TPOT_DOCKER_REPO TPOT_GHCR_REPO TPOT_BUILDER_ARCH TPOT_BUILDER_JOBS TPOT_BUILDER_LIMIT"
+mySETTING_KEYS="${mySETTING_KEYS} TPOT_BUILDER_SIGNING_KEY"
+myNO_SIGNING_KEY="not set: git config user.signingkey, if gpg.format=ssh"
 # the environment as it came, before fuSETTINGS exports the values of a run (fuCONFIG_GET
 # reads them as myENV_<key without TPOT_>)
 # shellcheck disable=SC2034
@@ -313,6 +316,7 @@ mySETTING_KEYS="TPOT_DOCKER_REPO TPOT_GHCR_REPO TPOT_BUILDER_ARCH TPOT_BUILDER_J
   myENV_BUILDER_ARCH="${TPOT_BUILDER_ARCH:-}"
   myENV_BUILDER_JOBS="${TPOT_BUILDER_JOBS:-}"
   myENV_BUILDER_LIMIT="${TPOT_BUILDER_LIMIT:-}"
+  myENV_BUILDER_SIGNING_KEY="${TPOT_BUILDER_SIGNING_KEY:-}"
 }
 
 # the options (fuPARSE), "" is off; myARCH / myJOBS / myLIMIT are those of the run,
@@ -343,6 +347,14 @@ myMENU_PREFIX=""
 # the platforms were picked in the menu (fuMENU_TARGET), for fuARCH_SOURCE
 myMENU_ARCH=""
 mySET_ITEMS=()
+# --signing-setup agent|file|vtpm and --principal NAME; myPRINCIPAL_GIVEN: --principal was
+# there (an empty one too); myPRINCIPAL_SAID: the name was given or typed, not of gh;
+# mySIGN_DONE: the setup wrote the setting
+mySIGN_WAY=""
+myPRINCIPAL=""
+myPRINCIPAL_GIVEN=""
+myPRINCIPAL_SAID=""
+mySIGN_DONE=""
 # the first option of a build and the option of another action (fuBUILD_OPTIONS_OK)
 myBUILD_OPT=""
 myACTION_OPT=""
@@ -352,11 +364,14 @@ myCONF_JOBS="${myDEFAULT_JOBS}"
 myCONF_LIMIT="${myDEFAULT_LIMIT}"
 myCONF_HUB="${myDEFAULT_HUB}"
 myCONF_GHCR="${myDEFAULT_GHCR}"
+# the environment's until fuCONFIG: fuSETTINGS without it hands that on, never an empty one
+myCONF_SIGNING_KEY="${myENV_BUILDER_SIGNING_KEY}"
 # where myCONF_* come from, and what the files say without the environment (fuCONFIG)
 # shellcheck disable=SC2034 # set and read through their names (printf -v, fuARCH_SOURCE)
 {
   myFROM_DOCKER_REPO="built in" myFROM_GHCR_REPO="built in" myFROM_BUILDER_ARCH="built in"
-  myFROM_BUILDER_JOBS="built in" myFROM_BUILDER_LIMIT="built in"
+  myFROM_BUILDER_JOBS="built in" myFROM_BUILDER_LIMIT="built in" myFROM_BUILDER_SIGNING_KEY="${myNO_SIGNING_KEY}"
+  myFILES_BUILDER_SIGNING_KEY=""
   myFILES_DOCKER_REPO="${myDEFAULT_HUB}" myFILES_GHCR_REPO="${myDEFAULT_GHCR}" myFILES_BUILDER_ARCH="${myDEFAULT_ARCH}"
   myFILES_BUILDER_JOBS="${myDEFAULT_JOBS}" myFILES_BUILDER_LIMIT="${myDEFAULT_LIMIT}"
 }
@@ -426,7 +441,8 @@ never stale images" \
     --opt "--compose-local" "Write compose.local.yml (local only)" \
     --opt "--rebuild" "Build selected images even when unchanged" \
     --opt "--local-repo NAME=PATH" "Use a local build context (local, repeatable)" \
-    --opt "--signing-setup" "Set up SSH signing for url and git builds" \
+    --opt "--signing-setup agent|file|vtpm" "Set up the signing key of url and git builds" \
+    --opt "--principal NAME" "Your GitHub name for --signing-setup" \
     --opt "-p, --push" "Redundant for url and git; refused for local" \
     --opt "--push-hub" "Push to Docker Hub only" \
     --opt "--push-ghcr" "Push to GHCR only" \
@@ -482,7 +498,7 @@ fuLIST () {
 fuACTION () {
   # fuACTION <action> <option>: the one thing this run does besides a build
   if [ "${myACTION}" != "build" ] && [ "${myACTION}" != "$1" ];
-    then fuUI_USAGE_ERROR "Only one of -L, --check, --setup, --uninstall, --set / --unset and --show-config."; return 2
+    then fuUI_USAGE_ERROR "Only one of -L, --check, --setup, --signing-setup, --uninstall, --set / --unset and --show-config."; return 2
   fi
   myACTION="$1"
   [ -n "${myACTION_OPT}" ] || myACTION_OPT="$2"
@@ -490,7 +506,7 @@ fuACTION () {
 
 fuBUILD_OPTIONS_OK () {
   # rc 2 for an option of a build next to an action that builds nothing (-L, --check,
-  # --setup, --uninstall, --set / --unset): it would be dropped without a word.
+  # --setup, --signing-setup, --uninstall, --set / --unset): it would be dropped without a word.
   # --show-config shows what they would take, -h shows the help
   case "${myACTION}" in build|show|help) return 0 ;; esac
   [ -n "${myBUILD_OPT}" ] || return 0
@@ -530,8 +546,27 @@ fuSETTING_CHECK () {
     TPOT_BUILDER_LIMIT)
       [ "${myVAL}" = "off" ] || fuRATE_OK "${myVAL}" || \
         mySETTING_WHY="Not a rate for tc: ${myVAL} (i.e. 40mbit, 800kbit, off)." ;;
+    TPOT_BUILDER_SIGNING_KEY)
+      # never the value in the text: it may be a private key
+      case "${myVAL}" in
+        *-----BEGIN*|*$'\n'*|*$'\r'*)
+          mySETTING_WHY="A private key is never a setting: name its file or its public line." ;;
+        ""|/*|\~/*) ;;
+        ssh-*|ecdsa-*|sk-*)
+          [[ "${myVAL}" =~ ^[^[:space:]]+[[:space:]]+[^[:space:]] ]] || \
+            mySETTING_WHY="A public key line has its type and its key: i.e. ssh-ed25519 AAAA... me." ;;
+        *) mySETTING_WHY="Neither a public key line (ssh-..., ecdsa-..., sk-...) nor a path (/... or ~/...)." ;;
+      esac ;;
   esac
   [ -z "${mySETTING_WHY}" ]
+}
+
+fuSHOWN () {
+  # fuSHOWN <value>: the value as a text may show it, a private key (a slip) never
+  case "$1" in
+    *-----BEGIN*|*$'\n'*|*$'\r'*) echo "(a private key, not shown)" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
 }
 
 fuSET () {
@@ -581,11 +616,19 @@ fuSET () {
       if [ "${myOPT}" = "--set" ]; then
         [[ "${myVAL}" == *=* ]] || { fuUI_USAGE_ERROR "--set takes KEY=VALUE, not ${myVAL}."; return 2; }
         fuSETTING_CHECK "${myVAL%%=*}" "${myVAL#*=}" || { fuUI_USAGE_ERROR "${mySETTING_WHY}"; return 2; }
+        [ -n "${mySETTING_VALUE}" ] || { fuUI_USAGE_ERROR "${myVAL%%=*} needs a value (--unset removes it)."; return 2; }
         mySET_ITEMS+=("${myVAL%%=*}=${mySETTING_VALUE}")
       else
         fuSETTING_KEY "${myVAL}" || { fuUI_USAGE_ERROR "${mySETTING_WHY}"; return 2; }
         mySET_ITEMS+=("${myVAL}")
       fi ;;
+    --signing-setup)
+      fuACTION signing "${myOPT}" || return 2
+      case "${myVAL}" in
+        agent|file|vtpm) mySIGN_WAY="${myVAL}" ;;
+        *) fuUI_USAGE_ERROR "--signing-setup needs agent, file or vtpm."; return 2 ;;
+      esac ;;
+    --principal) myPRINCIPAL="${myVAL}" myPRINCIPAL_GIVEN=1 ;;
   esac
   return 0
 }
@@ -608,13 +651,13 @@ fuPARSE () {
     case "${myOPT}" in --*=*) myVAL="${myOPT#*=}" myOPT="${myOPT%%=*}" myHAS=1 ;; esac
     case "${myOPT}" in
       -t|--tag) fuUI_USAGE_ERROR "-t is gone: the label follows the build (see --target)"; return 2 ;;
-      -i|--images|-g|--group|-a|--arch|-j|--jobs|-l|--upload-limit|--target|--manifest-out|--local-repo|--docker-repo|--ghcr-repo|--set|--unset)
+      -i|--images|-g|--group|-a|--arch|-j|--jobs|-l|--upload-limit|--target|--manifest-out|--local-repo|--docker-repo|--ghcr-repo|--set|--unset|--signing-setup|--principal)
         if [ -z "${myHAS}" ]; then
           [ "$#" -ge 2 ] || { fuUI_USAGE_ERROR "${myOPT} needs a value."; return 2; }
           myVAL="$2"
           shift
         fi
-        case "${myOPT}" in --set|--unset) ;; *) [ -n "${myBUILD_OPT}" ] || myBUILD_OPT="${myOPT}" ;; esac
+        case "${myOPT}" in --set|--unset|--signing-setup|--principal) ;; *) [ -n "${myBUILD_OPT}" ] || myBUILD_OPT="${myOPT}" ;; esac
         fuSET "${myOPT}" "${myVAL}" || return 2
         shift
         continue ;;
@@ -644,6 +687,10 @@ fuPARSE () {
     esac
     shift
   done
+  if [ -n "${myPRINCIPAL_GIVEN}" ] && [ "${myACTION}" != "signing" ]; then
+    fuUI_USAGE_ERROR "--principal goes with --signing-setup only."
+    return 2
+  fi
   fuBUILD_OPTIONS_OK || return 2
   if [ "${myTARGET}" = "local" ]; then
     [ -z "${myPUSH}${myPUSH_HUB}${myPUSH_GHCR}" ] || {
@@ -727,6 +774,7 @@ fuCONFIG_GET () {
     TPOT_BUILDER_ARCH) myV="${myDEFAULT_ARCH}" ;;
     TPOT_BUILDER_JOBS) myV="${myDEFAULT_JOBS}" ;;
     TPOT_BUILDER_LIMIT) myV="${myDEFAULT_LIMIT}" ;;
+    TPOT_BUILDER_SIGNING_KEY) echo "|${myNO_SIGNING_KEY}"; return 0 ;;
   esac
   echo "${myV}|built in"
 }
@@ -761,7 +809,7 @@ fuCONFIG () {
     printf -v "myFROM_${myKEY#TPOT_}" '%s' "${myFROM}"
     if [ -z "$(fuCONFIG_OPTION "${myKEY}")" ]; then
       if ! fuSETTING_CHECK "${myKEY}" "${myVAL}"; then
-        fuUI_ERROR "${myKEY}=${myVAL} (${myFROM}): ${mySETTING_WHY}"
+        fuUI_ERROR "${myKEY}=$(fuSHOWN "${myVAL}") (${myFROM}): ${mySETTING_WHY}"
         # the environment wins over builder.settings.conf: --set would not help; --unset removes a key
         # of builder.settings.conf only, the tracked builder.defaults.env stays (--set overrides it)
         if [ "${myFROM}" = "environment" ]; then
@@ -781,6 +829,7 @@ fuCONFIG () {
       TPOT_BUILDER_ARCH) myCONF_ARCH="${myVAL}"; myARCH="${myOPT_ARCH:-${myVAL}}" ;;
       TPOT_BUILDER_JOBS) myCONF_JOBS="${myVAL}"; myJOBS="${myOPT_JOBS:-${myVAL}}" ;;
       TPOT_BUILDER_LIMIT) myCONF_LIMIT="${myVAL}"; myLIMIT="${myOPT_LIMIT:-${myVAL}}" ;;
+      TPOT_BUILDER_SIGNING_KEY) myCONF_SIGNING_KEY="${myVAL}" ;;
     esac
   done
   return 0
@@ -800,7 +849,7 @@ fuSHOW_CONFIG () {
       else myOUT=$(fuCONFIG_GET "${myKEY}"); myVAL="${myOUT%%|*}" myFROM="${myOUT#*|}"
     fi
     fuSETTING_CHECK "${myKEY}" "${myVAL}" || myFROM="${myFROM}, wrong: ${mySETTING_WHY}"
-    printf '%-40s # %s\n' "${myKEY}=${myVAL}" "${myFROM}"
+    printf '%-40s # %s\n' "${myKEY}=$(fuSHOWN "${myVAL}")" "${myFROM}"
   done
   myOUT=$(fuRELEASE_FROM) || return 3
   myVAL="${myOUT%%|*}" myFROM="${myOUT#*|}"
@@ -905,7 +954,7 @@ fuENV_WINS () {
   # over builder.settings.conf
   local myVAR="myENV_${1#TPOT_}"
   [ -n "${!myVAR:-}" ] || return 0
-  fuUI_WARN "$1=${!myVAR} of the environment wins over it (unset $1 for the file to count)."
+  fuUI_WARN "$1=$(fuSHOWN "${!myVAR}") of the environment wins over it (unset $1 for the file to count)."
 }
 
 fuSAVE_SETTINGS () {
@@ -940,6 +989,8 @@ fuSETTINGS () {
   myHUB="${myDOCKER_REPO:-${myCONF_HUB}}"
   myGHCR="${myGHCR_REPO:-${myCONF_GHCR}}"
   export TPOT_VERSION="${myVER}" TPOT_DOCKER_REPO="${myHUB}" TPOT_GHCR_REPO="${myGHCR}"
+  # the key of builder.settings.conf as well: release_sign reads it from the environment
+  export TPOT_BUILDER_SIGNING_KEY="${myCONF_SIGNING_KEY}"
   export BUILDX_BUILDER="${myBUILDER}"
   myFILES=(--env-file "${myENVFILE}" -f "${myCOMPOSE}")
 }
@@ -1991,6 +2042,260 @@ fuUNINSTALL () {
   return "${myRC}"
 }
 
+fuSIGN () {
+  # fuSIGN <command> ...: tpotctl.release_sign of this checkout; never on the input of
+  # the terminal (ssh-keygen asks a passphrase on /dev/tty itself)
+  PYTHONPATH="${myREPO}" python3 -m tpotctl.release_sign "$@" < /dev/null
+}
+
+fuSIGNING_ASKS () {
+  # 0 when the signing setup may ask: a terminal, no -y
+  [ -z "${myYES}" ] && [ -t 0 ] && [ -t 1 ]
+}
+
+fuSIGNING_LOGIN_HINT () {
+  # fuSIGNING_LOGIN_HINT [text]: how to name the GitHub login
+  fuUI_HINT "$@" "Give yours with --principal NAME: letters, digits and single hyphens, at most 39." >&2
+}
+
+fuSIGNING_PRINCIPAL () {
+  # the GitHub name of the line for release/allowed_signers into myPRINCIPAL: --principal,
+  # else the login gh names (10 s), else a question at a terminal; rc 2 without a valid one
+  local myNAME=""
+  if [ -n "${myPRINCIPAL_GIVEN}" ]; then
+    fuSIGN principal "${myPRINCIPAL}" > /dev/null || { fuSIGNING_LOGIN_HINT; return 2; }
+    myPRINCIPAL_SAID=1
+    return 0
+  fi
+  if command -v gh > /dev/null 2>&1; then
+    myNAME=$(fuTIMEOUT 10 gh api user --jq .login < /dev/null 2> /dev/null) || myNAME=""
+    if [ -n "${myNAME}" ]; then
+      # what gh says is checked like a typed name
+      fuSIGN principal "${myNAME}" > /dev/null || { fuSIGNING_LOGIN_HINT "gh api user names it."; return 2; }
+      myPRINCIPAL="${myNAME}"
+      fuUI_INFO "Your GitHub name (gh): ${myPRINCIPAL}"
+      return 0
+    fi
+  fi
+  if fuSIGNING_ASKS; then
+    fuASK myNAME fuUI_INPUT "Your GitHub name (the login):"
+    fuSIGN principal "${myNAME}" > /dev/null || { fuSIGNING_LOGIN_HINT; return 2; }
+    myPRINCIPAL="${myNAME}" myPRINCIPAL_SAID=1
+    return 0
+  fi
+  fuUI_ERROR "No GitHub name for the line of release/allowed_signers: gh names none (gh auth login)."
+  fuSIGNING_LOGIN_HINT
+  return 2
+}
+
+fuSIGNING_AGENT () {
+  # fuSIGNING_AGENT [always]: a public line of the SSH agent into mySIGN_VALUE. At a
+  # terminal it asks (always: also for one key); else one key is the choice, of more the
+  # one of the setting, else rc 2
+  local myALWAYS="${1:-}" myOUT myI myPICK="" myT myB myC myCT="" myCB=""
+  local -a myKEYS=() myITEMS=()
+  myOUT=$(fuSIGN agent-keys) || return $?
+  mapfile -t myKEYS <<< "${myOUT}"
+  myOUT=$(fuCONFIG_GET TPOT_BUILDER_SIGNING_KEY)
+  case "${myOUT%%|*}" in ssh-*|ecdsa-*|sk-*) read -r myCT myCB _ <<< "${myOUT%%|*}" ;; esac
+  for myI in "${!myKEYS[@]}"; do
+    read -r myT myB myC <<< "${myKEYS[myI]}"
+    [ "${myT} ${myB}" != "${myCT} ${myCB}" ] || myPICK="${myI}"
+    myITEMS+=("${myT} ...${myB: -12}${myC:+ ${myC}}:${myI}")
+  done
+  if fuSIGNING_ASKS && { [ -n "${myALWAYS}" ] || [ "${#myKEYS[@]}" -gt 1 ]; }; then
+    if [ -n "${myPICK}" ];
+      then fuASK myPICK fuUI_CHOOSE --selected "${myPICK}" "Which key of the SSH agent signs?" "${myITEMS[@]}"
+      else fuASK myPICK fuUI_CHOOSE "Which key of the SSH agent signs?" "${myITEMS[@]}"
+    fi
+  elif [ "${#myKEYS[@]}" -eq 1 ]; then
+    myPICK=0
+  elif [ -z "${myPICK}" ]; then
+    fuUI_ERROR "The SSH agent holds ${#myKEYS[@]} keys: which one signs? At a terminal without -y the builder asks."
+    fuUI_HINT "Or name it yourself, one of:" >&2
+    for myOUT in "${myKEYS[@]}"; do
+      fuUI_HINT "$(printf '%q' "${mySELF}") --set $(printf '%q' "TPOT_BUILDER_SIGNING_KEY=${myOUT}")" >&2
+    done
+    return 2
+  fi
+  mySIGN_VALUE="${myKEYS[myPICK]}"
+}
+
+fuSIGNING_FILE () {
+  # a private key file into mySIGN_VALUE, as it was given (~/ too): at a terminal asked,
+  # else the path of the setting; rc 2 without a readable one
+  local myOUT myCURRENT="" myDEFAULT=\~/.ssh/id_ed25519 myPATH myFULL
+  myOUT=$(fuCONFIG_GET TPOT_BUILDER_SIGNING_KEY)
+  myOUT="${myOUT%%|*}"
+  if fuSETTING_CHECK TPOT_BUILDER_SIGNING_KEY "${myOUT}"; then
+    case "${myOUT}" in /*|\~/*) myCURRENT="${myOUT}" myDEFAULT="${myOUT}" ;; esac
+  fi
+  if fuSIGNING_ASKS; then
+    fuASK myPATH fuUI_INPUT "Private key file (empty: ${myDEFAULT}):"
+    [ -n "${myPATH}" ] || myPATH="${myDEFAULT}"
+  elif [ -n "${myCURRENT}" ]; then
+    myPATH="${myCURRENT}"
+  else
+    fuUI_ERROR "Which key file signs? Without a terminal or with -y the builder takes the path of TPOT_BUILDER_SIGNING_KEY."
+    fuUI_HINT "$(printf '%q' "${mySELF}") --set TPOT_BUILDER_SIGNING_KEY=PATH" >&2
+    return 2
+  fi
+  # never the value in a text: what was typed may be a private key
+  if ! fuSETTING_CHECK TPOT_BUILDER_SIGNING_KEY "${myPATH}"; then fuUI_ERROR "${mySETTING_WHY}"; return 2; fi
+  case "${myPATH}" in
+    /*|\~/*) ;;
+    *) fuUI_ERROR "Not the path of a key file: /... or ~/..."; return 2 ;;
+  esac
+  # ~/ as the builds take it: the checkout owner's HOME under sudo
+  myFULL=$(fuSIGN key-path --root "${myROOT}" "${myPATH}") || return $?
+  if [ ! -f "${myFULL}" ] || [ ! -r "${myFULL}" ]; then
+    fuUI_ERROR "No key file to read: ${myPATH}"
+    fuUI_HINT "A new one with a passphrase: ssh-keygen -t ed25519 -f ${myPATH}" >&2
+    return 2
+  fi
+  if ssh-keygen -y -P '' -f "${myFULL}" < /dev/null > /dev/null 2>&1; then
+    fuUI_WARN "${myPATH} has no passphrase: whoever reads the file signs as you (ssh-keygen -p -f ${myPATH} sets one)."
+  fi
+  mySIGN_VALUE="${myPATH}"
+}
+
+fuSIGNING_VTPM () {
+  # ssh-tpm-agent in ~/.local/share/tpotce/bin, the group tss (a new login), a key in the
+  # vTPM, the agent of the user's systemd; then a key of it into mySIGN_VALUE. Without the
+  # group in this login: rc 0, mySIGN_VALUE empty, the command for after the login named
+  local myBIN="${HOME}/.local/share/tpotce/bin" myARCH myUSER myC myI
+  if fuROOT; then
+    fuUI_ERROR "The vTPM key is one of your user, not of root."
+    fuUI_HINT "Run it as your user, it uses sudo itself: $(printf '%q' "${mySELF}") --signing-setup vtpm" >&2
+    return 3
+  fi
+  if [ ! -t 0 ] || [ ! -t 1 ]; then
+    fuUI_ERROR "The vTPM setup needs a terminal: ssh-tpm-keygen asks for the PIN of the key."
+    return 2
+  fi
+  fuSIGNING_PRINCIPAL || return $?
+  if ! myARCH=$(fuHOST_ARCH); then
+    fuUI_ERROR "ssh-tpm-agent has builds for amd64 and arm64 only, not for $(uname -m)."
+    return 3
+  fi
+  fuSIGN vtpm-download "${myBIN}" --arch "${myARCH}" || return $?
+  myUSER=$(id -un)
+  fuUI_INFO "keyutils and the group tss (of the TPM) for ${myUSER}: sudo may ask for your password."
+  if ! sudo apt-get install -y keyutils; then
+    fuUI_ERROR "sudo apt-get install -y keyutils failed."
+    return 3
+  fi
+  if [[ " $(id -nG 2> /dev/null) " != *" tss "* ]]; then
+    if ! sudo usermod -aG tss "${myUSER}"; then
+      fuUI_ERROR "sudo usermod -aG tss ${myUSER} failed."
+      return 3
+    fi
+    myC="$(printf '%q' "${mySELF}") --signing-setup vtpm"
+    [ -z "${myPRINCIPAL_SAID}" ] || myC+=" --principal $(printf '%q' "${myPRINCIPAL}")"
+    fuUI_SUMMARY "Signing key" "ok:ssh-tpm-agent in ${myBIN}" \
+      "ok:${myUSER} is in the group tss from the next login on" \
+      "next:Your login has no group tss yet: log in again, then run ${myC}" || true
+    return 0
+  fi
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    fuUI_ERROR "XDG_RUNTIME_DIR is not set: no systemd session of ${myUSER} (log in with SSH or at the console)."
+    return 3
+  fi
+  if [ -e "${HOME}/.ssh/id_ecdsa.tpm" ]; then
+    fuUI_INFO "The vTPM key of an earlier setup: ~/.ssh/id_ecdsa.tpm"
+  elif [ -e "${HOME}/.ssh/id_ecdsa" ] || [ -e "${HOME}/.ssh/id_ecdsa.pub" ]; then
+    # ssh-tpm-keygen writes over id_ecdsa.pub without asking
+    fuUI_ERROR "A key of your own is in ~/.ssh/id_ecdsa (no id_ecdsa.tpm): the vTPM key would write over its .pub."
+    fuUI_HINT "Move ~/.ssh/id_ecdsa and ~/.ssh/id_ecdsa.pub aside, then run the setup again." >&2
+    return 3
+  else
+    fuUI_INFO "A key in the vTPM, ~/.ssh/id_ecdsa.tpm: ssh-tpm-keygen asks for its PIN."
+    if ! "${myBIN}/ssh-tpm-keygen" -t ecdsa -f "${HOME}/.ssh/id_ecdsa"; then
+      fuUI_ERROR "ssh-tpm-keygen failed: no key in the vTPM."
+      return 3
+    fi
+  fi
+  if ! "${myBIN}/ssh-tpm-agent" --install-user-units || ! systemctl --user enable --now ssh-tpm-agent.socket; then
+    fuUI_ERROR "The ssh-tpm-agent of your systemd does not start."
+    fuUI_HINT "systemctl --user status ssh-tpm-agent.socket ssh-tpm-agent.service" >&2
+    return 3
+  fi
+  export SSH_AUTH_SOCK="${XDG_RUNTIME_DIR}/ssh-tpm-agent.sock"
+  # the agent may answer before it has its keys
+  for myI in 1 2 3; do
+    fuSIGN agent-keys > /dev/null 2>&1 && break
+    sleep 1
+  done
+  fuSIGNING_AGENT || return $?
+  myNEXT+=("next:Your shells sign with it after: export SSH_AUTH_SOCK=$(printf '%q' "${SSH_AUTH_SOCK}")")
+}
+
+fuSIGNING_SETUP () {
+  # --signing-setup agent|file|vtpm: the key of url and git builds into TPOT_BUILDER_SIGNING_KEY.
+  # First the GitHub name and the key, then a test signature, only then the setting; it
+  # writes no git config and no release/allowed_signers. mySIGN_DONE: the setting is written
+  local myWAY="$1" mySIGN_VALUE="" myPUBLIC myLINE
+  local -a myNEXT=()
+  mySIGN_DONE=""
+  fuUI_BANNER "Builder Setup" "The SSH key that signs url and git builds (${myWAY})."
+  case "${myWAY}" in
+    agent) fuSIGNING_PRINCIPAL || return $?; fuSIGNING_AGENT always || return $? ;;
+    file) fuSIGNING_PRINCIPAL || return $?; fuSIGNING_FILE || return $? ;;
+    vtpm) fuSIGNING_VTPM || return $?; [ -n "${mySIGN_VALUE}" ] || return 0 ;;
+  esac
+  case "${mySIGN_VALUE}" in
+    ssh-*|ecdsa-*|sk-*) myPUBLIC="${mySIGN_VALUE}" ;;
+    *) myPUBLIC=$(fuSIGN public --root "${myROOT}" "${mySIGN_VALUE}") || return 3 ;;
+  esac
+  myLINE=$(fuSIGN allowed-line "${myPRINCIPAL}" "${myPUBLIC}") || return 3
+  fuUI_INFO "A test signature with the key."
+  fuSIGN test --root "${myROOT}" "${mySIGN_VALUE}" || return 3
+  fuSAVE_SETTINGS "TPOT_BUILDER_SIGNING_KEY=${mySIGN_VALUE}" || return 3
+  mySIGN_DONE=1
+  fuUI_SUMMARY "Signing key" "ok:It signs: the test signature worked" ${myNEXT[@]+"${myNEXT[@]}"} \
+    "next:Check it: $(printf '%q' "${mySELF}") --check" || true
+  echo
+  fuUI_INFO "Send this line to a maintainer for release/allowed_signers."
+  printf '%s\n' "${myLINE}"
+  return 0
+}
+
+fuCHECK_SIGNING () {
+  # the block Signing of --check: release_sign.checks, display only (rc 0 always)
+  local myOUT myVAL myFROM
+  local -a myITEMS=()
+  fuLOCAL_TEXT > /dev/null 2>&1 || return 0
+  myOUT=$(fuCONFIG_GET TPOT_BUILDER_SIGNING_KEY)
+  myVAL="${myOUT%%|*}" myFROM="${myOUT#*|}"
+  if ! fuSETTING_CHECK TPOT_BUILDER_SIGNING_KEY "${myVAL}"; then
+    myITEMS=("fail:key: TPOT_BUILDER_SIGNING_KEY=$(fuSHOWN "${myVAL}") (${myFROM}): ${mySETTING_WHY}")
+  elif ! fuPYTHON_OK > /dev/null 2>&1; then
+    myITEMS=("info:key: the checks need Python 3.9 or later (python3)")
+  elif myOUT=$(TPOT_BUILDER_SIGNING_KEY="${myVAL}" fuSIGN checks --root "${myROOT}" 2> /dev/null); then
+    mapfile -t myITEMS <<< "${myOUT}"
+  else
+    myITEMS=("fail:checks: python3 -m tpotctl.release_sign checks failed")
+  fi
+  fuUI_SUMMARY "Signing" "${myITEMS[@]}" || true
+  return 0
+}
+
+fuMENU_SIGNING () {
+  # Builder setup, Signing key: the same as --signing-setup, then its command line
+  local myWAY myC
+  fuASK myWAY fuUI_CHOOSE "Signing key of url and git builds" "Of the SSH agent (ssh-add -L):agent" \
+    "A key file:file" "A key in the vTPM (ssh-tpm-agent):vtpm" "Back:back"
+  [ "${myWAY}" != "back" ] || return 0
+  myPRINCIPAL="" myPRINCIPAL_SAID=""
+  fuSIGNING_SETUP "${myWAY}" || return 0
+  [ -n "${mySIGN_DONE}" ] || return 0
+  myC="$(printf '%q' "${mySELF}") --signing-setup ${myWAY}"
+  [ -z "${myPRINCIPAL_SAID}" ] || myC+=" --principal $(printf '%q' "${myPRINCIPAL}")"
+  fuUI_HINT "The same without the menu: ${myC}"
+  fuCONFIG || true
+  fuSETTINGS
+}
+
 fuASK () {
   # fuASK <variable> <fuUI_CHOOSE | fuUI_CHOOSE_MANY | fuUI_INPUT> <argument> ...: the
   # answer into the variable; a cancelled question (gum, end of input) ends the builder
@@ -2190,6 +2495,8 @@ fuMENU_SETTINGS () {
   # a file that turned into no text while the menu ran: no value of it to show
   fuLOCAL_TEXT || return 0
   for myKEY in ${mySETTING_KEYS}; do
+    # the signing key has a page of its own: Builder setup, Signing key
+    [ "${myKEY}" != "TPOT_BUILDER_SIGNING_KEY" ] || continue
     myOUT=$(fuCONFIG_GET "${myKEY}")
     myVAL="${myOUT%%|*}" myFROM="${myOUT#*|}"
     myITEMS=("Keep:keep")
@@ -2248,17 +2555,18 @@ fuMENU () {
   fuUI_BANNER "Image Builder" "$(fuSTATUS)" "Version ${myVER}, ${myHUB} and ${myGHCR}"
   while true; do
     fuASK myWHAT fuUI_CHOOSE "What do you want to do?" "Build images:build" \
-      "Builder setup (check, set up, remove):setup" "Settings (repositories, platforms, builds, limit):settings" \
+      "Builder setup (check, set up, remove, signing key):setup" "Settings (repositories, platforms, builds, limit):settings" \
       "Quit:quit"
     case "${myWHAT}" in
       quit) return 0 ;;
       settings) fuMENU_SETTINGS ;;
       setup)
         fuASK myWHAT fuUI_CHOOSE "Builder setup" "Check the builder:check" "Set up the builder:setup" \
-          "Remove the builder setup:uninstall" "Back:back"
+          "Remove the builder setup:uninstall" "Signing key (agent, file, vTPM):signing" "Back:back"
         case "${myWHAT}" in
-          check) fuCHECK ;;
+          check) fuCHECK; fuCHECK_SIGNING ;;
           setup) fuSETUP ;;
+          signing) fuMENU_SIGNING ;;
           uninstall)
             if fuYES --default no "Remove the builder, all QEMU handlers and their images?" "Remove" "Keep"; then
               fuUNINSTALL
@@ -2350,9 +2658,14 @@ fuMAIN () {
   trap fuCANCEL INT TERM
   case "${myACTION}" in
     settings) fuSAVE_SETTINGS "${mySET_ITEMS[@]}"; return $? ;;
-    check) fuCHECK; return $? ;;
+    check) fuCHECK || myRC=$?; fuCHECK_SIGNING; return "${myRC}" ;;
     setup) fuSETUP; return $? ;;
     uninstall) fuUNINSTALL; return $? ;;
+    signing)
+      fuLOCAL_TEXT || return 3
+      fuPYTHON_OK || return 3
+      fuSIGNING_SETUP "${mySIGN_WAY}"
+      return $? ;;
   esac
   # rc 2 for a wrong setting, 3 for builder.settings.conf that is no text
   fuPYTHON_OK || return 3
