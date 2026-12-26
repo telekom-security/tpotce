@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import yaml
 
-from tpotctl import release_build, release_manifest, release_sign
+from tpotctl import release_build, release_dockerignore, release_manifest, release_sign
 from tpotctl.release_git import git
 from tpotctl.tests import release_tree
 
@@ -196,6 +196,20 @@ class PlanTest(BuildHarness):
                 self.assertNotIn("dist/5.log", out)
                 self.assertIn("git clean -ndX -- docker/cowrie", out)
         self.planned("--target", "local", tree=tree)
+
+    def test_dockerignore_keeps_ignored_files_out_of_the_check(self):
+        tree = self.fresh_tree()
+        release_tree.commit(tree, files={".gitignore": "*.log\n", "docker/cowrie/.dockerignore": "dist/*.log\n!dist/keep.log\n"})
+        release_tree.push(tree)
+        Path(tree.root, "docker/cowrie/dist/0.log").write_text("x")
+        keep = Path(tree.root, "docker/cowrie/dist/keep.log")
+        keep.write_text("x")
+        rc, out, plan = self.prepare("--target", "git", "--manifest-out", self.out, tree=tree)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("docker/cowrie: ignored files would go into the image: docker/cowrie/dist/keep.log", out)
+        self.assertNotIn("dist/0.log", out)
+        keep.unlink()
+        self.planned("--target", "git", "--manifest-out", self.out, tree=tree)
 
     def test_testing_needs_smoke_and_the_official_registries(self):
         tree = self.fresh_tree(branch="main")
@@ -724,3 +738,52 @@ class OutputTest(BuildHarness):
         self.phase("digests")
         self.phase("finish", expected=3)
         self.assertTrue(link.is_symlink())
+
+
+class DockerignoreTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=".")
+        self.addCleanup(tmp.cleanup)
+        self.context = tmp.name
+
+    def patterns(self, text: str, name: str = ".dockerignore", dockerfile: str = "Dockerfile"):
+        Path(self.context, name).write_bytes(text.encode("utf-8"))
+        return release_dockerignore.load(self.context, dockerfile)
+
+    def test_patterns_follow_docker(self):
+        for pattern, path, excluded in (
+                ("*.pyc", "a.pyc", True), ("*.pyc", "tools/a.pyc", False),
+                ("**/*.pyc", "tools/x/a.pyc", True), ("**/*.pyc", "a.pyc", True),
+                ("tools/__pycache__/", "tools/__pycache__/a.pyc", True), ("tools/__pycache__/", "tools/a.pyc", False),
+                ("a/**/b", "a/b", True), ("a/**/b", "a/x/y/b", True), ("a/**/b", "a/xb", False),
+                ("dist/**", "dist/x/y", True), ("dist/**", "distx", False),
+                ("/build", "build/x", True), ("./build", "build/x", True),
+                ("?.log", "a.log", True), ("?.log", "ab.log", False), ("a.b", "axb", False),
+                ("**.pyc", "a/b.pyc", True), ("**x*", "a/xb", True), ("**x*", "a/bxb", False)):
+            with self.subTest(pattern=pattern, path=path):
+                self.assertIs(release_dockerignore.excluded(self.patterns(pattern + "\n"), path), excluded)
+
+    def test_the_last_matching_line_decides(self):
+        patterns = self.patterns("*.log\n!keep.log\n")
+        self.assertTrue(release_dockerignore.excluded(patterns, "x.log"))
+        self.assertFalse(release_dockerignore.excluded(patterns, "keep.log"))
+        self.assertTrue(release_dockerignore.excluded(self.patterns("!keep.log\n*.log\n"), "keep.log"))
+
+    def test_comments_blank_lines_spaces_and_bom(self):
+        patterns = self.patterns("\ufeff# c\n\n  *.tmp  \n")
+        self.assertTrue(release_dockerignore.excluded(patterns, "a.tmp"))
+        self.assertFalse(release_dockerignore.excluded(patterns, "# c"))
+
+    def test_unsupported_syntax_ignores_the_whole_file(self):
+        for text in ("*.log\n[ab].txt\n", "*.log\na].txt\n", "*.log\na\\*.txt\n", "*.log\n!\n"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.patterns(text))
+
+    def test_the_dockerfile_s_own_ignore_file_wins(self):
+        self.patterns("*.log\n")
+        patterns = self.patterns("*.md\n", name="Dockerfile.dockerignore")
+        self.assertTrue(release_dockerignore.excluded(patterns, "a.md"))
+        self.assertFalse(release_dockerignore.excluded(patterns, "a.log"))
+
+    def test_no_ignore_file(self):
+        self.assertIsNone(release_dockerignore.load(self.context, "Dockerfile"))

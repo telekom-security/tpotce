@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 from uuid import uuid4
 
-from tpotctl import release, release_manifest, release_repos, release_sign, release_source, release_tags, retired, say
+from tpotctl import release, release_dockerignore, release_manifest, release_repos, release_sign, release_source, release_tags, retired, say
 from tpotctl.release_git import BuildError, dirty, git, head, run_as_owner, upstream_commit
 from tpotctl.release_tags import Tag
 from tpotctl.schema_check import SchemaError
@@ -227,13 +228,17 @@ def _select(root: str, options: Options, sources: List[release_source.Source], r
                                   "entry": source[1] if source else None}
     if options.target != "local":
         for name in result["build_images"]:
-            _check_ignored(root, inputs[name].context)
+            _check_ignored(root, inputs[name].context, inputs[name].dockerfile)
 
 
-def _check_ignored(root: str, context: str) -> None:
+def _check_ignored(root: str, context: str, dockerfile: str) -> None:
     """Docker sends ignored files too, but source_hash only covers the index: never adopt such an image."""
     listed = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", context).stdout
     files = [path for path in listed.split("\0") if path]
+    patterns = release_dockerignore.load(str(Path(root, context)), dockerfile)
+    if patterns:
+        files = [path for path in files
+                 if not release_dockerignore.excluded(patterns, posixpath.relpath(path, context))]
     if files:
         shown = ", ".join(files[:5]) + (", …" if len(files) > 5 else "")
         raise BuildError(f"{context}: ignored files would go into the image: {shown}",
