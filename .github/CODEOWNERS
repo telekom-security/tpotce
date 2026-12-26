@@ -1,0 +1,2 @@
+# Signing keys, revocations and pins of the releases: a change on main needs a code owner's review.
+/release/ @telekom-security/honeypot-development @vorband
