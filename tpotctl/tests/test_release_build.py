@@ -51,7 +51,7 @@ class BuildHarness(unittest.TestCase):
         out = io.StringIO()
         previous = os.getcwd()
         try:
-            os.chdir(tree.root)  # release_repos.resolve runs git ls-remote from "."
+            os.chdir(tree.root)
             with patch.dict(os.environ, env, clear=True), patch.object(tempfile, "tempdir", tree.home), \
                     redirect_stdout(out), redirect_stderr(out):
                 rc = release_build.main(list(args))
@@ -180,10 +180,30 @@ class PlanTest(BuildHarness):
         self.assertIn("Missing: cowrie", out)
         self.assertIn("no earlier build of: cowrie", "\n".join(plan["warnings"]))
 
+    def test_ignored_files_in_a_built_context_stop_a_pushing_build(self):
+        tree = self.fresh_tree()
+        release_tree.commit(tree, files={".gitignore": "*.log\n"})
+        release_tree.push(tree)
+        for n in range(6):
+            Path(tree.root, f"docker/cowrie/dist/{n}.log").write_text("x")
+        for target in ("git", "url"):
+            with self.subTest(target=target):
+                rc, out, plan = self.prepare("--target", target, "--manifest-out", self.out, tree=tree)
+                self.assertEqual(rc, 2, out)
+                self.assertIsNone(plan)
+                self.assertIn("docker/cowrie: ignored files would go into the image: docker/cowrie/dist/0.log", out)
+                self.assertIn("dist/4.log, …", out)
+                self.assertNotIn("dist/5.log", out)
+                self.assertIn("git clean -ndX -- docker/cowrie", out)
+        self.planned("--target", "local", tree=tree)
+
     def test_testing_needs_smoke_and_the_official_registries(self):
         tree = self.fresh_tree(branch="main")
         self.refused("testing builds go to", "--target", "git", "--hub", "other", "--smoke", tree=tree)
-        self.refused("need the smoke tests (-T)", "--target", "git", tree=tree)
+        for target in ("git", "local"):
+            with self.subTest(target=target):
+                self.refused("builds of main and maint-YY.MM are always smoke-tested, local ones too: add -T",
+                             "--target", target, tree=tree)
         _, plan = self.planned("--target", "git", "--smoke", tree=tree)
         self.assertEqual(plan["registries"], ["docker.io/dtagdevsec", "ghcr.io/telekom-security"])
         self.assertEqual(plan["untested_images"], ["adbhoney", "cowrie"])
@@ -467,6 +487,32 @@ class OutputTest(BuildHarness):
             self.assertEqual(self.registry(f"{reg}/cowrie:26.12-b1").read_text().strip(), self.theirs)
             self.assertEqual(self.registry(f"{reg}/cowrie:26.12-b2").read_text().strip(), self.mine)
 
+    def test_a_lost_number_repairs_the_winners_labels_before_the_smoke_tests(self):
+        plan = self.built()
+        self.other_tag()
+        # Our Bake run overwrote the winner's b1 labels; then the smoke tests fail: no finish.
+        self.phase("digests")
+        for reg in plan["registries"]:
+            self.assertEqual(self.registry(f"{reg}/cowrie:26.12-b1").read_text().strip(), self.theirs)
+        self.assertEqual(json.loads(self.plan_file.read_bytes())["collision"], "dev/26.12-b1")
+        self.phase("labels")
+        self.phase("finish")
+        self.assertEqual(self.tags(), ["dev/26.12-b1", "dev/26.12-b2"])
+        repairs = [line for line in self.calls().splitlines() if "create -t" in line and ":26.12-b1 " in line]
+        self.assertEqual(len(repairs), len(plan["registries"]))
+        for reg in plan["registries"]:
+            self.assertEqual(self.registry(f"{reg}/cowrie:26.12-b1").read_text().strip(), self.theirs)
+            self.assertEqual(self.registry(f"{reg}/cowrie:26.12-b2").read_text().strip(), self.mine)
+
+    def test_a_winner_after_digests_gets_its_labels_back_in_labels(self):
+        plan = self.built()
+        self.phase("digests")
+        self.other_tag()
+        self.phase("labels")
+        for reg in plan["registries"]:
+            self.assertEqual(self.registry(f"{reg}/cowrie:26.12-b1").read_text().strip(), self.theirs)
+        self.assertEqual(json.loads(self.plan_file.read_bytes())["collision"], "dev/26.12-b1")
+
     def test_agreeing_registries_do_not_prove_what_we_built(self):
         for target in ("git", "url"):
             with self.subTest(target=target):
@@ -498,7 +544,9 @@ class OutputTest(BuildHarness):
                 self.phase("labels")
                 ref = f"{plan['registries'][0]}/cowrie:{plan['label']}"
                 self.registry(ref).write_text(self.theirs)
-                self.assertIn(ref, self.phase("finish", expected=1))
+                out = self.phase("finish", expected=1)
+                self.assertIn(ref, out)
+                self.assertIn("another build may be using this label; start the build again", out)
                 self.assertEqual(self.tags(), [])
                 self.assertFalse(Path(self.out + ".sig").exists())
 

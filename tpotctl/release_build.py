@@ -102,7 +102,7 @@ def _repositories(root: str, options: Options, prefix: str, version: str,
     contexts: Dict[str, Dict[str, str]] = {}
     for name, repo in configured.items():
         resolved = (release_repos.local_repo(repo, overrides[name]) if name in overrides
-                    else release_repos.resolve(repo))
+                    else release_repos.resolve(repo, root))
         problem = release_repos.ref_problem(prefix, version, resolved, on_main)
         if problem:
             if options.target != "local":
@@ -225,6 +225,19 @@ def _select(root: str, options: Options, sources: List[release_source.Source], r
         result["images"][name] = {"image": item.image, "source_hash": fingerprint, "action": action,
                                   "from_tag": source[0].tag.name if source else None,
                                   "entry": source[1] if source else None}
+    if options.target != "local":
+        for name in result["build_images"]:
+            _check_ignored(root, inputs[name].context)
+
+
+def _check_ignored(root: str, context: str) -> None:
+    """Docker sends ignored files too, but source_hash only covers the index: never adopt such an image."""
+    listed = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", context).stdout
+    files = [path for path in listed.split("\0") if path]
+    if files:
+        shown = ", ".join(files[:5]) + (", …" if len(files) > 5 else "")
+        raise BuildError(f"{context}: ignored files would go into the image: {shown}",
+                         hints=[f"git clean -ndX -- {context} shows what would be removed"])
 
 
 def plan(root: str, options: Options, now: datetime) -> dict:
@@ -278,7 +291,7 @@ def plan(root: str, options: Options, now: datetime) -> dict:
         _check_signing(root, commit, tag)
     repos, contexts = _repositories(root, options, prefix, version, warnings)
     if prefix == "testing" and not options.smoke:
-        raise BuildError("main and maint-YY.MM need the smoke tests (-T)")
+        raise BuildError("builds of main and maint-YY.MM are always smoke-tested, local ones too: add -T")
     if target == "url" and not options.manifest_out:
         raise BuildError("--target url needs --manifest-out")
     if options.compose_local and target != "local":
@@ -433,7 +446,8 @@ def _check_digests(registries: List[str], expected: Dict[str, str], label: str,
                 ref = f"{registry}/{image}:{label}"
                 actual = _digest(ref)
                 if actual != digest:
-                    raise BuildError(f"{ref} points to {actual}, the manifest names {digest}", rc=1)
+                    raise BuildError(f"{ref} points to {actual}, the manifest names {digest}", rc=1,
+                                     hints=["another build may be using this label; start the build again"])
     except BuildError:
         if collision_root and _winner(release_tags.remote_tags(collision_root), label):
             return False
@@ -456,10 +470,26 @@ def digests(args: argparse.Namespace) -> None:
             found[image] = image_id
         else:
             found[image] = _bake_digest(data["bake_dir"], service)
-    if data["target"] != "local":
-        _check_digests(data["registries"], found, label, data["root"] if data["target"] == "git" else None)
     data["digests"] = found
+    if data["target"] != "local":
+        root = data["root"] if data["target"] == "git" else None
+        # Bake may have overwritten a winner's labels with our digests: then they match.
+        if not _check_digests(data["registries"], found, label, root) or (
+                root and _winner(release_tags.remote_tags(root), label)):
+            _repair_collision(data, label)
     _write(Path(args.plan), json.dumps(data, indent=2) + "\n")
+
+
+def _repair_collision(data: dict, label: str) -> None:
+    """Give a winner its labels back at once, before a failed smoke test can end the run."""
+    root = data["root"]
+    winner = _winner(release_tags.remote_tags(root), label)
+    if not winner:
+        raise BuildError(f"{label}: cannot identify the winning tag", rc=1)
+    if data.get("collision") != winner.name:
+        git(root, "fetch", "--no-tags", "origin", "tag", winner.name, timeout=30)
+        repair_labels(root, winner)
+        data["collision"] = winner.name
 
 
 def _images(data: dict) -> Dict[str, dict]:
@@ -519,9 +549,9 @@ def _expected(images: Dict[str, dict]) -> Dict[str, str]:
 
 
 def _labels(registries: List[str], images: Dict[str, dict], label: str,
-            already_built: Sequence[str] = (), collision_root: Optional[str] = None) -> List[str]:
+            already_built: Sequence[str] = (), collision_root: Optional[str] = None) -> bool:
+    """False: another build took the label (see _check_digests)."""
     _check_label(label)
-    created = []
     for image, entry in images.items():
         if entry["image"] != image:
             raise BuildError(f"{image}: wrong image in the manifest", rc=1)
@@ -531,9 +561,7 @@ def _labels(registries: List[str], images: Dict[str, dict], label: str,
             name = f"{registry}/{image}"
             ref = f"{name}:{label}"
             _docker("buildx", "imagetools", "create", "-t", ref, f"{name}@{entry['digest']}")
-            created.append(ref)
-    _check_digests(registries, _expected(images), label, collision_root)
-    return created
+    return _check_digests(registries, _expected(images), label, collision_root)
 
 
 def labels(args: argparse.Namespace) -> None:
@@ -545,10 +573,11 @@ def labels(args: argparse.Namespace) -> None:
     built = [data["images"][name]["image"] for name in data["build_images"]]
     images = _images(data)
     root = data["root"] if data["target"] == "git" and label == data["label"] else None
-    if root and _winner(release_tags.remote_tags(root), label):
-        # Do not overwrite even the adopted images of a known winner before verification.
-        return
-    _labels(data["registries"], images, label, built if label == data["label"] else (), root)
+    # Do not overwrite even the adopted images of a known winner before verification.
+    if (root and _winner(release_tags.remote_tags(root), label)
+            or not _labels(data["registries"], images, label, built if label == data["label"] else (), root)):
+        _repair_collision(data, label)
+        _write(Path(args.plan), json.dumps(data, indent=2) + "\n")
 
 
 def _verified_tag(root: str, tag: Tag) -> Tuple[str, dict]:
@@ -565,11 +594,11 @@ def _verified_tag(root: str, tag: Tag) -> Tuple[str, dict]:
     return oid, manifest
 
 
-def repair_labels(root: str, tag: Tag) -> List[str]:
+def repair_labels(root: str, tag: Tag) -> None:
     """Only restore labels from a trusted tag for this exact name and commit."""
     _check_label(tag.label)
     _, manifest = _verified_tag(root, tag)
-    return _labels(manifest["registries"], manifest["images"], tag.label)
+    _labels(manifest["registries"], manifest["images"], tag.label)
 
 
 def _manifest(data: dict) -> dict:
@@ -643,8 +672,8 @@ def _publish(data: dict, path: Path) -> str:
             winner = _winner(names, tag.label)
             if not winner:
                 raise BuildError(f"{tag.label}: cannot identify the winning tag", rc=1)
-        git(root, "fetch", "--no-tags", "origin", "tag", winner.name, timeout=30)
-        repair_labels(root, winner)
+        # digests or labels may have repaired this winner already
+        _repair_collision(data, tag.label)
         if attempt == 2:
             break
         new = Tag(tag.prefix, tag.version, release_tags.next_build(tag.version, names))
