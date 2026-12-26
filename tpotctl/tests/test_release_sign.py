@@ -179,9 +179,29 @@ class SigningTest(unittest.TestCase):
         self.assertEqual(allowed_line("alice", "ssh-ed25519 K"),
                          'alice namespaces="git,tpot-manifest" ssh-ed25519 K')
 
-    def test_shipped_files_start_with_a_serial(self):
-        for name in (ALLOWED, REVOKED):
-            self.assertEqual(Path(release_tree.ROOT, name).read_text().splitlines()[0], "# serial: 1")
+    def test_shipped_files_start_with_the_same_serial(self):
+        first = [Path(release_tree.ROOT, name).read_text(encoding="utf-8").splitlines()[0]
+                 for name in (ALLOWED, REVOKED)]
+        self.assertRegex(first[0], r"^# serial: [1-9][0-9]*$")
+        self.assertEqual(first[1], first[0])
+
+    def test_shipped_signers_are_two_build_keys_at_least(self):
+        # a working and a spare key: a lost key blocks no build and no change of keys
+        revoked = {tuple(line.split()[:2]) for line in
+                   Path(release_tree.ROOT, REVOKED).read_text(encoding="utf-8").splitlines()
+                   if line.strip() and not line.startswith("#")}
+        keys = set()
+        for line in Path(release_tree.ROOT, ALLOWED).read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            name, namespaces, kind, blob = line.split()[:4]
+            self.assertTrue(release_sign.PRINCIPAL.fullmatch(name), line)
+            self.assertEqual(namespaces, f'namespaces="{release_sign.NAMESPACES}"')
+            subprocess.run(["ssh-keygen", "-l", "-f", "/dev/stdin"], input=f"{kind} {blob}\n".encode(),
+                           stdout=subprocess.DEVNULL, check=True)
+            self.assertNotIn((kind, blob), revoked)
+            keys.add((kind, blob))
+        self.assertGreaterEqual(len(keys), 2)
 
 
 class VtpmDownloadTest(unittest.TestCase):
