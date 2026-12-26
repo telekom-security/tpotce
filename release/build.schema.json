@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "T-Pot build settings",
+  "$defs": {
+    "positiveOrNull": {"type": ["integer", "null"], "minimum": 1}
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "opensearch", "data_schema", "host_version", "one_way", "sensor_contract",
+    "hive_accepts", "min_from_build", "requires", "services"
+  ],
+  "properties": {
+    "schema": {"const": 1},
+    "opensearch": {"type": ["string", "null"]},
+    "data_schema": {"$ref": "#/$defs/positiveOrNull"},
+    "host_version": {"$ref": "#/$defs/positiveOrNull"},
+    "one_way": {"type": ["boolean", "null"]},
+    "sensor_contract": {"$ref": "#/$defs/positiveOrNull"},
+    "hive_accepts": {"type": ["array", "null"], "items": {"type": "integer", "minimum": 1}},
+    "min_from_build": {"type": ["string", "null"], "pattern": "^[0-9]{2}\\.(0[1-9]|1[0-2])-b[1-9][0-9]*$"},
+    "requires": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["debian", "docker", "compose"],
+      "properties": {
+        "debian": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "docker": {"type": "string"},
+        "compose": {"type": "string"}
+      }
+    },
+    "services": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["removed", "renamed"],
+      "properties": {
+        "removed": {"type": "array", "items": {"type": "string"}},
+        "renamed": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    }
+  }
+}

@@ -1,26 +1,23 @@
+# syntax=docker/dockerfile:1
 FROM alpine:3.24
+#
+# The named map context is pinned in release/repos.json.
+COPY --from=map --exclude=.git . /opt/t-pot-attack-map
 #
 # Install packages
 # Application/tool dependencies are exact-pinned (requirements.txt, tools/basemap.lock);
 # Alpine OS packages are intentionally refreshed within the pinned 3.24 channel at image build.
 # No floating pip: Alpine 3.24's py3-pip installs the pinned wheels as-is.
-RUN apk --no-cache -U upgrade && \
+RUN cd /opt/t-pot-attack-map && mv DataServer.py DataServer_v2.py && \
+    apk --no-cache -U upgrade && \
     apk --no-cache -U add \
 		build-base \
 		curl \
-		git \
 		libcap \
 		py3-pip \
 		python3 \
 		python3-dev \
 		tzdata && \
-#
-# Install from GitHub and setup
-    mkdir -p /opt && \
-    cd /opt/ && \
-    git clone https://github.com/telekom-security/t-pot-attack-map -b next && \
-    cd t-pot-attack-map && \
-    mv DataServer.py DataServer_v2.py && \
 #
 # Fetch the pinned basemap artefact (immutable release asset, SHA-256 verified
 # against tools/basemap.lock; --check turns a partial download into a build
@@ -38,10 +35,8 @@ RUN apk --no-cache -U upgrade && \
 # Clean up
     apk del --purge build-base \
 		curl \
-		git \
 		python3-dev && \
-    rm -rf /root/* /var/cache/apk/* \
-           /opt/t-pot-attack-map/.git
+    rm -rf /root/* /var/cache/apk/*
 #
 # Start T-Pot-Attack-Map
 ENV TZ=UTC

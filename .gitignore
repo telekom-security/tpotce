@@ -9,6 +9,8 @@ __pycache__/
 install_tpot.log
 .env
 /docker-compose.yml
+compose.local.yml
+compose.local.yml.bak-*
 AGENTS.md
 UPDATE_SH_FIXES.md
 docker/_builder/log/

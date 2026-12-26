@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Source repositories for T-Pot builds",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "repos"],
+  "properties": {
+    "schema": {"const": 1},
+    "repos": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url", "ref", "main", "services", "files"],
+        "properties": {
+          "url": {"type": "string", "pattern": "^https://github\\.com/telekom-security/[A-Za-z0-9._-]+$"},
+          "ref": {"type": "string", "pattern": "."},
+          "main": {"type": "string"},
+          "services": {"type": "array", "items": {"type": "string"}},
+          "files": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}

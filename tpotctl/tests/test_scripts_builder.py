@@ -8,7 +8,9 @@ never calls the real docker and never writes the checkout.
 
 import fcntl
 import hashlib
+import json
 import os
+from pathlib import Path
 import pty
 import re
 import select
@@ -22,7 +24,7 @@ import termios
 import time
 import unittest
 
-from tpotctl import release
+from tpotctl.tests import release_tree
 from tpotctl.tests import test_scripts as base
 
 REPO = base.REPO
@@ -32,7 +34,7 @@ SETUP = os.path.join(REPO, "docker", "_builder", "setup_builder.sh")
 ENVFILE = os.path.join(REPO, "docker", "_builder", "builder.defaults.env")
 LOCAL = os.path.join(REPO, "docker", "_builder", "builder.settings.conf")
 COMPOSE = os.path.join(REPO, "docker", "_builder", "docker-compose.yml")
-VERSION = release.IMAGE_VERSION
+VERSION = "26.12"
 # the platforms buildx lists on an arm64 host with the QEMU emulators of tonistiigi/binfmt --install all
 THIRTEEN = ("linux/arm64, linux/amd64, linux/amd64/v2, linux/amd64/v3, linux/riscv64, linux/ppc64le, linux/s390x, "
             "linux/386, linux/mips64le, linux/mips64, linux/loong64, linux/arm/v7, linux/arm/v6")
@@ -44,9 +46,14 @@ def restore_builder(path):
 
 
 DOCKER = r"""#!/bin/sh
+case "$*" in
+""" + release_tree.DOCKER_SNIPPET + r"""
+esac
 echo "docker $* | TPOT_VERSION=${TPOT_VERSION:-} TPOT_DOCKER_REPO=${TPOT_DOCKER_REPO:-} TPOT_GHCR_REPO=${TPOT_GHCR_REPO:-}" >> "$HOME/calls"
 case "$*" in
-  'image inspect '*) case " ${STUB_MISSING_IMAGES:-} " in *" $3 "*) exit 1 ;; esac; exit 0 ;;
+  'image inspect '*)
+    case "$3" in tpot-local/tpotinit:*) [ "${STUB_MISSING_INIT:-}" = 1 ] && exit 1 ;; esac
+    case " ${STUB_MISSING_IMAGES:-} " in *" $3 "*) exit 1 ;; esac; exit 0 ;;
   'pull '*) [ "${STUB_PULL_RC:-0}" = 0 ] || echo "registry unavailable" >&2; exit "${STUB_PULL_RC:-0}" ;;
   info) exit "${STUB_INFO_RC:-0}" ;;
   'info --format'*)
@@ -71,12 +78,37 @@ case "$*" in
   *'tonistiigi/binfmt'*) exit "${STUB_BINFMT_RC:-0}" ;;
   login*) [ -n "${STUB_LOGIN_SLEEP:-}" ] && sleep "${STUB_LOGIN_SLEEP}"; exit "${STUB_LOGIN_RC:-0}" ;;
   *override-load.yml*' build '*) exit "${STUB_LOAD_RC:-0}" ;;
-  *' build '*)
+  'buildx bake --help')
+    [ "${STUB_NO_METADATA:-}" = 1 ] || echo '  --metadata-file string'
+    exit 0 ;;
+  *' build --print '*)
+    [ "${STUB_NO_PRINT:-}" != 1 ] || exit 1
+    python3 - "$@" <<'PY'
+import json, os, re, sys
+from pathlib import Path
+
+services = json.loads(Path(os.environ["STUB_COMPOSE_JSON"]).read_bytes())["services"]
+targets = {}
+for service in sys.argv[sys.argv.index("--print") + 1:]:
+    image = services[service]["image"].rsplit("/", 1)[-1].split(":")[0] + ":" + os.environ["TPOT_VERSION"]
+    refs = [os.environ["TPOT_DOCKER_REPO"] + "/" + image, os.environ["TPOT_GHCR_REPO"] + "/" + image]
+    for arg in sys.argv:
+        if arg.endswith("/override.yml"):
+            block = Path(arg).read_text().split(f"\n  {service}:\n", 1)
+            if len(block) > 1:
+                lines = re.split(r"\n  \S", block[1], 1)[0]
+                if "tags: !reset []" in lines:
+                    refs = [lines.splitlines()[0].strip().removeprefix("image: ") if "image:" in lines else refs[0]]
+    targets[service] = {"tags": refs, "context": services[service]["build"]["context"]}
+print(json.dumps({"target": targets}))
+PY
+    exit $? ;;
+  *' build '*|'buildx bake '*)
     for s in ${STUB_FAIL:-}; do
-      case "$*" in *"build $s "*) echo "no such file"; exit 1 ;; esac
+      case " $* " in *" $s "*) echo "no such file"; exit 1 ;; esac
     done
     for s in ${STUB_SLOW:-}; do
-      case "$*" in *"build $s "*) sleep 1 ;; esac
+      case " $* " in *" $s "*) sleep 1 ;; esac
     done
     [ -n "${STUB_BUILD_PIDS:-}" ] && echo "$$" >> "${STUB_BUILD_PIDS}"
     if [ -n "${STUB_BUILD_SLEEP:-}" ]; then
@@ -85,6 +117,26 @@ case "$*" in
       wait "$!"
     fi
     [ -n "${STUB_BUILD_MARK:-}" ] && echo "finished $*" >> "${STUB_BUILD_MARK}"
+    if [ "$1 $2" = "buildx bake" ]; then
+      python3 - "$@" <<'PY' || exit 1
+import hashlib, json, os, sys
+from pathlib import Path
+
+service = sys.argv[-1]
+definition = Path(sys.argv[sys.argv.index("--file") + 1])
+metadata = Path(sys.argv[sys.argv.index("--metadata-file") + 1])
+assert definition.is_absolute() and metadata.is_absolute() and "--push" in sys.argv
+target = json.loads(definition.read_bytes())["target"][service]
+Path(target["context"]).relative_to(Path.cwd())  # Bake needs read access to the context.
+digest = "sha256:" + hashlib.sha256(service.encode()).hexdigest()
+for ref in target["tags"]:
+    path = Path.home() / "registry" / (ref if ref.startswith("ghcr.io/") else "docker.io/" + ref)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(digest + "\n")
+if os.environ.get("STUB_SKIP_METADATA") != service:
+    metadata.write_text(json.dumps({service: {"containerimage.digest": digest}}))
+PY
+    fi
     echo "built"
     exit 0 ;;
 esac
@@ -143,7 +195,53 @@ def at_terminal(args, env, answers="", timeout=90, cwd=None, script=None):
     return proc.returncode, out.decode("utf-8", "replace").replace("\r\n", "\n")
 
 
+def git_run(tree, *args, cwd=None, check=True, input=None):
+    return subprocess.run(["git", *args], cwd=cwd or tree.root, env=tree.env, check=check, text=True,
+                          input=input, capture_output=True).stdout.strip()
+
+
 class BuilderHarness(base.Harness):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.key, cls.public = release_tree.make_key(tmp.name)
+        # One local upstream per configured repository, shared by every tree of the class: the
+        # builder runs with the gitconfig of cls.tree, also for a fresh tree.
+        cls.upstreams = Path(tmp.name, "upstreams")
+        cls.tree = cls.make_tree(tmp.name)
+
+    @classmethod
+    def make_tree(cls, directory, **options):
+        tree = release_tree.make_tree(directory, full=True, **options)
+        repos = json.loads(base.read("release/repos.json"))
+        for name, repo in repos["repos"].items():
+            # Only this tree's gitconfig maps the official URL to the local upstream.
+            git_run(tree, "config", "--global", "--add", f"url.{cls.upstreams / name}.git.insteadOf", repo["url"])
+            # A full commit is never ls-remoted; a testing build finds it on main.
+            repo["ref"] = cls.upstream_commit(tree, name, repo["main"])
+        Path(tree.root, "release/repos.json").write_text(json.dumps(repos), encoding="utf-8")
+        release_tree.allow(tree, cls.public)
+        return tree
+
+    @classmethod
+    def upstream_commit(cls, tree, name, branch):
+        """A new commit on BRANCH of NAME's local upstream."""
+        upstream = cls.upstreams / f"{name}.git"
+        if not upstream.exists():
+            upstream.mkdir(parents=True)
+            git_run(tree, "init", "--bare", "-q", "-b", branch, cwd=upstream)
+        parent = git_run(tree, "rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=upstream, check=False)
+        empty = git_run(tree, "mktree", cwd=upstream, input="")
+        commit = git_run(tree, "commit-tree", empty, *(("-p", parent) if parent else ()), "-m", f"{name} {branch}",
+                         cwd=upstream)
+        git_run(tree, "update-ref", f"refs/heads/{branch}", commit, cwd=upstream)
+        return commit
+
+    def fresh_tree(self, **options):
+        return self.make_tree(tempfile.mkdtemp(dir=self.home), **options)
 
     def setUp(self):
         super().setUp()
@@ -157,15 +255,15 @@ class BuilderHarness(base.Harness):
         self.test_builder = os.path.join(builder_dir, "builder.sh")
         real_builder_dir = os.path.realpath(builder_dir)
         self.test_envfile = os.path.join(real_builder_dir, "builder.defaults.env")
-        self.test_compose = os.path.join(real_builder_dir, "docker-compose.yml")
+        self.test_compose = os.path.join(self.tree.root, "docker/_builder/docker-compose.yml")
         shutil.copy2(SOURCE_BUILDER, self.test_builder)
         shutil.copy2(ENVFILE, self.test_envfile)
-        shutil.copy2(COMPOSE, self.test_compose)
+        shutil.copy2(COMPOSE, builder_dir)
+        os.symlink(os.path.join(REPO, "tpotctl"), os.path.join(self.checkout, "tpotctl"))
         os.symlink(os.path.join(REPO, "docker", "_tests", "tests"),
                    os.path.join(self.checkout, "docker", "_tests", "tests"))
         shutil.copy2(os.path.join(REPO, "installer", "lib", "ui.sh"),
                      os.path.join(self.checkout, "installer", "lib", "ui.sh"))
-        self.checkout_version_file(release.IMAGE_VERSION)
         BUILDER = os.path.realpath(self.test_builder)
         self.addCleanup(restore_builder, self.source_builder)
         for name, text in STUBS.items():
@@ -173,23 +271,15 @@ class BuilderHarness(base.Harness):
         self.log = os.path.join(self.home, "log")
         self.binfmt = os.path.join(self.home, "binfmt")
         self.local = os.path.join(self.home, "env.local")
-        self.default_version_file = self.version_file(release.IMAGE_VERSION)
-        # the tracked .env of the builder and the settings of the checkout are never written
+        self.url = ("--target", "url", "--manifest-out", os.path.join(self.home, "m.json"))
+        self.state = Path(self.log, "release")
+        # The builder defaults and the settings of the checkout are never written.
         self.tracked = self.digest(ENVFILE)
         self.checkout_local = self.digest(LOCAL)
         self.addCleanup(self.untouched)
 
-    def version_file(self, text):
-        path = os.path.join(self.home, "version")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(text + "\n")
-        return path
-
-    def checkout_version_file(self, text):
-        path = os.path.join(self.checkout, "version")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(text + "\n")
-        return path
+    def plan(self):
+        return json.loads((self.state / "plan.json").read_bytes())
 
     @staticmethod
     def digest(path):
@@ -210,8 +300,19 @@ class BuilderHarness(base.Harness):
         return path
 
     def env(self, **extra):
+        root = extra.get("TPOT_BUILDER_ROOT", self.tree.root)
+        compose = Path(root).parent / "compose.json"
+        if "STUB_SERVICES" in extra:
+            services = json.loads(compose.read_bytes())["services"]
+            chosen = {key: services[key] for key in extra["STUB_SERVICES"].split()}
+            compose = Path(self.home, "compose.json")
+            compose.write_text(json.dumps({"services": chosen}), encoding="utf-8")
         env = {"TPOT_BUILDER_LOG_DIR": self.log, "TPOT_BINFMT_DIR": self.binfmt, "TPOT_BUILDER_ENV_LOCAL": self.local,
-               "TPOT_BUILDER_VERSION_FILE": self.default_version_file}
+               "TPOT_BUILDER_ROOT": root, "STUB_COMPOSE_JSON": str(compose),
+               "TPOT_BUILDER_TESTS_DIR": os.path.join(self.checkout, "docker/_tests/tests"),
+               "TPOT_BUILDER_SIGNING_KEY": self.key, "TMPDIR": self.home,
+               "GIT_CONFIG_GLOBAL": self.tree.env["GIT_CONFIG_GLOBAL"], "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file"}
         # the settings of the one who runs the tests stay out
         for key in ("TPOT_VERSION", "TPOT_DOCKER_REPO", "TPOT_GHCR_REPO", "TPOT_BUILDER_ARCH", "TPOT_BUILDER_JOBS",
                     "TPOT_BUILDER_LIMIT", "SUDO_UID", "SUDO_GID", "SUDO_USER", "myUI_VERSION", "DOCKER_HOST",
@@ -223,6 +324,14 @@ class BuilderHarness(base.Harness):
     def builder(self, *args, **extra):
         result = self.run_script(BUILDER, *args, env=self.env(**extra))
         return result.returncode, result.stdout + result.stderr
+
+    def push(self, *args, **extra):
+        extra.setdefault("STUB_SERVICES", "cowrie")
+        return self.builder(*self.url, *args, **extra)
+
+    def menu_push(self, answers, **extra):
+        """Build all, URL, manifest file, Docker Hub only; then the upload limit dialog."""
+        return at_terminal([], self.terminal_env(**extra), answers=f"1\n1\n2\n{self.url[-1]}\n2\n" + answers)
 
     def calls(self):
         path = os.path.join(self.home, "calls")
@@ -246,6 +355,8 @@ class BuilderHarness(base.Harness):
             match = re.search(r" build (\S+) --builder", line)
             if match and "override-load.yml" not in line:
                 found.append(match.group(1))
+            elif line.startswith("docker buildx bake ") and " --push " in line:
+                found.append(line.split(" | ")[0].split()[-1])
         return found
 
     def override(self, name="override.yml"):
@@ -299,7 +410,8 @@ class CliTest(BuilderHarness):
         rc, out = self.builder("-h")
         self.assertEqual(rc, 0, out)
         for flag in ("-y, --yes", "-i, --images", "-g, --group", "-a, --arch", "-p, --push", "--push-hub",
-                     "--push-ghcr", "-n, --no-cache", "-j, --jobs", "-l, --upload-limit", "-t, --tag",
+                     "--push-ghcr", "-n, --no-cache", "-j, --jobs", "-l, --upload-limit", "--target",
+                     "--manifest-out", "--compose-local", "--local-repo", "--rebuild",
                      "--docker-repo", "--ghcr-repo", "-T, --test", "-L, --list", "--check", "--setup",
                      "--uninstall", "--set KEY=VALUE", "--unset KEY", "--show-config", "-h, --help"):
             self.assertIn(flag, out)
@@ -311,7 +423,7 @@ class CliTest(BuilderHarness):
     def test_bad_usage_exits_2(self):
         for args in (["-Z"], ["--nope"], ["-g", "games"], ["-i", "nosuch"], ["-i", "cowrie,nosuch"], ["-i"],
                      ["-a", "sparc"], ["-j", "0"], ["-j", "17"], ["-j", "x"], ["--jobs=99"], ["-l", "fast"],
-                     ["-t", "bad tag"], ["--docker-repo", "Not/Valid"], ["-L", "--check"], ["--setup", "--uninstall"],
+                     ["--target", "bad"], ["--docker-repo", "Not/Valid"], ["-L", "--check"], ["--setup", "--uninstall"],
                      ["--push=yes"], ["-i", ","]):
             with self.subTest(args=args):
                 rc, out = self.builder(*args)
@@ -322,11 +434,11 @@ class CliTest(BuilderHarness):
         self.assertEqual(self.calls(), [])
 
     def test_options_are_parsed_like_getopts(self):
-        result = self.bash('fuPARSE -pnT --jobs=4 -icowrie -g nsm,tools --upload-limit=off -a host -t 9.9.9\n'
+        result = self.bash('fuPARSE -pnT --jobs=4 -icowrie -g nsm,tools --upload-limit=off --target=git\n'
                            'echo "$myPUSH_HUB$myPUSH_GHCR $myNO_CACHE $myTEST $myJOBS $myIMAGES $myGROUPS $myLIMIT '
-                           '$myARCH $myTAG"')
+                           '$myARCH $myTARGET"')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "11 1 1 4 cowrie nsm,tools off host 9.9.9\n")
+        self.assertEqual(result.stdout, "11 1 1 4 cowrie nsm,tools off both git\n")
 
     def test_list_needs_neither_rights_nor_docker(self):
         rc, out = self.builder("-L", STUB_USER="tester", STUB_GROUPS="tester")
@@ -457,7 +569,8 @@ class CliTest(BuilderHarness):
         for args in (["--set", "TPOT_BUILDER_JOBS=8", "-i", "cowrie"],
                      ["-p", "--set", "TPOT_BUILDER_JOBS=8"], ["--unset", "TPOT_BUILDER_JOBS", "-T"],
                      ["--set", "TPOT_BUILDER_JOBS=8", "-y", "-i", "cowrie", "-p"], ["--check", "-a", "arm64"],
-                     ["--setup", "-n"], ["--uninstall", "-g", "nsm"], ["-L", "-j", "4"], ["--check", "-t", "1.2.3"]):
+                     ["--setup", "-n"], ["--uninstall", "-g", "nsm"], ["-L", "-j", "4"], ["--check", "--target", "url"],
+                     ["--check", "--rebuild"], ["--setup", "--compose-local"], ["-L", "--local-repo", "map=."]):
             with self.subTest(args=args):
                 self.calls_reset()
                 rc, out = self.builder(*args)
@@ -508,18 +621,12 @@ class CliTest(BuilderHarness):
                 self.assertRegex(result.stdout,
                                  r"TPOT_GHCR_REPO=ghcr.io/telekom-security\s+# docker/_builder/builder\.defaults\.env")
 
-    def test_help_and_readme_say_a_one_platform_push_needs_no_plain_version(self):
+    def test_help_names_the_targets_and_the_two_platform_push(self):
         rc, out = self.builder("-h")
         self.assertEqual(rc, 0, out)
-        self.assertIn("no plain version", " ".join(out.split()))
-        # verify #6: fuPLAIN_VERSION refuses a v first too (v24.04.3), -h says so, not only digits and dots
-        option = " ".join(out[out.index("-t, --tag"):out.index("--docker-repo")].split())
-        self.assertIn("a v first or not", option)
-        self.assertIn("not <version> or v<version>", option)
-        readme = base.read("README.md")
-        section = readme[readme.index("## Build the Images Yourself"):]
-        section = section[:section.index("\n## ", 1)]
-        self.assertIn("no plain version", section)
+        self.assertIn("--target local|url|git", out)
+        self.assertIn("push both platforms", " ".join(out.split()))
+        self.assertNotIn("--tag", out)
 
     def test_readme_says_what_a_run_empties_and_caches(self):
         """The README section of the builder: a run empties the logs of what it does, not all of them, and
@@ -530,10 +637,9 @@ class CliTest(BuilderHarness):
         self.assertNotIn("each run starts them anew", section)
         self.assertIn("the logs of other images stay", section)
         self.assertIn("without the cache after `-n`", section)
-        # the menu preselects the default in the order of the items, no plain version is a tag of its own
+        # The menu preselects the default in the order of the items.
         self.assertNotIn("the default of your settings comes first", section)
         self.assertIn("the default of your settings preselected", section)
-        self.assertIn("no plain version", section)
         text = base.read("docker/_builder/builder.sh")
         self.assertNotIn("the same and fast", text)
 
@@ -577,14 +683,14 @@ class RightsTest(BuilderHarness):
         self.assertIn("-l off", out)
 
     def test_push_with_limit_needs_root(self):
-        rc, out = self.builder("-p", STUB_USER="tester", STUB_GROUPS="tester docker")
+        rc, out = self.push(STUB_USER="tester", STUB_GROUPS="tester docker")
         self.assertEqual(rc, 3, out)
         self.assertIn("sudo", out)
         self.assertIn("-l off", out)
         self.assertEqual(self.builds(), [])
         # -l off for every run is a setting
         self.assertIn("--set TPOT_BUILDER_LIMIT=off", out)
-        rc, out = self.builder("-p", "-l", "off", STUB_USER="tester", STUB_GROUPS="tester docker")
+        rc, out = self.push("-l", "off", STUB_USER="tester", STUB_GROUPS="tester docker")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.builds(), ["cowrie"])
         self.assertFalse(any(line.startswith("tc ") for line in self.calls()))
@@ -614,6 +720,22 @@ class RightsTest(BuilderHarness):
         rc, out = self.builder("-y", STUB_FAIL="cowrie", SUDO_UID=uid, SUDO_GID=gid)
         self.assertEqual(rc, 1, out)
         self.assertEqual(self.chowns(), [f"chown -R -h {uid}:{gid} -- {os.path.realpath(self.log)}"])
+
+    def test_the_outputs_go_back_to_the_sudo_user(self):
+        """The url manifest and its .sig outside the logs and compose.local.yml are root's under sudo too."""
+        uid, gid = str(os.getuid()), str(os.getgid())
+        rc, out = self.push("-l", "off", SUDO_UID=uid, SUDO_GID=gid)
+        self.assertEqual(rc, 0, out)
+        manifest = os.path.realpath(self.url[-1])
+        self.assertEqual(self.chowns(), [f"chown -R -h {uid}:{gid} -- {path}"
+                                         for path in (os.path.realpath(self.log), manifest, manifest + ".sig")])
+        self.calls_reset()
+        rc, out = self.builder("-y", "--target", "local", "--compose-local", STUB_SERVICES="cowrie",
+                               SUDO_UID=uid, SUDO_GID=gid)
+        self.assertEqual(rc, 0, out)
+        compose = os.path.realpath(os.path.join(self.tree.root, "compose.local.yml"))
+        self.assertEqual(self.chowns(), [f"chown -R -h {uid}:{gid} -- {path}"
+                                         for path in (os.path.realpath(self.log), compose)])
 
     def test_the_logs_stay_where_sudo_does_not_fit(self):
         uid, gid = str(os.getuid()), str(os.getgid())
@@ -707,7 +829,7 @@ class RightsTest(BuilderHarness):
                       {"STUB_ROOTLESS": "1"}):
             with self.subTest(extra=extra):
                 self.calls_reset()
-                rc, out = self.builder("-p", STUB_USER="tester", **extra)
+                rc, out = self.push(STUB_USER="tester", **extra)
                 self.assertEqual(rc, 3, out)
                 self.assertIn("rootless Docker", out)
                 self.assertIn("-l off", out)
@@ -715,8 +837,7 @@ class RightsTest(BuilderHarness):
                 self.assertIn("--set TPOT_BUILDER_LIMIT=off", out)
                 self.assertNotIn("sudo", out)
                 self.assertEqual(self.builds(), [])
-        rc, out = at_terminal([], self.terminal_env(STUB_USER="tester", STUB_ROOTLESS="1"),
-                              answers=MenuTest.PUSH_HUB + "2\n")
+        rc, out = self.menu_push("2\n", STUB_USER="tester", STUB_ROOTLESS="1")
         self.assertEqual(rc, 0, out)
         self.assertIn("rootless Docker", out)
         self.assertIn("Push without a limit", out)
@@ -733,7 +854,7 @@ class RightsTest(BuilderHarness):
                       {"DOCKER_HOST": "tcp://10.0.0.5:2375"}):
             with self.subTest(extra=extra):
                 self.calls_reset()
-                rc, out = self.builder("-p", STUB_USER="tester", **extra)
+                rc, out = self.push(STUB_USER="tester", **extra)
                 self.assertEqual(rc, 3, out)
                 self.assertIn("The upload limit while pushing (tc) needs root.", out)
                 self.assertIn("another Docker", out)
@@ -741,10 +862,9 @@ class RightsTest(BuilderHarness):
                 self.assertIn("--set TPOT_BUILDER_LIMIT=off", out)
                 self.assertNotIn("sudo", out)
                 self.assertEqual(self.builds(), [])
-        rc, out = self.builder("-p", "-l", "off", STUB_USER="tester", STUB_CONTEXT="desktop-linux")
+        rc, out = self.push("-l", "off", STUB_USER="tester", STUB_CONTEXT="desktop-linux")
         self.assertEqual(rc, 0, out)
-        rc, out = self.builder("-p", STUB_USER="tester", STUB_CONTEXT="mine",
-                               STUB_CONTEXT_HOST="unix:///var/run/docker.sock")
+        rc, out = self.push(STUB_USER="tester", STUB_CONTEXT="mine", STUB_CONTEXT_HOST="unix:///var/run/docker.sock")
         self.assertEqual(rc, 3, out)
         self.assertIn("Run the builder with sudo", out)
 
@@ -753,14 +873,13 @@ class RightsTest(BuilderHarness):
         would not slow it down; the question of the menu fits 76 columns, whatever the URL."""
         for url in ("tcp://buildhost.example.internal:2376", "ssh://builder@buildhost.example.internal"):
             with self.subTest(url=url):
-                rc, out = self.builder("-p", STUB_USER="tester", DOCKER_HOST=url)
+                rc, out = self.push(STUB_USER="tester", DOCKER_HOST=url)
                 self.assertEqual(rc, 3, out)
                 self.assertIn("-l off", out)
                 self.assertIn(url, out)
                 self.assertNotIn("this host", out)
                 self.assertIn("the host of that Docker", out)
-                rc, out = at_terminal([], self.terminal_env(STUB_USER="tester", DOCKER_HOST=url),
-                                      answers=MenuTest.PUSH_HUB + "2\n")
+                rc, out = self.menu_push("2\n", STUB_USER="tester", DOCKER_HOST=url)
                 self.assertEqual(rc, 0, out)
                 self.assertIn(url, out)
                 headers = re.findall(r"^### (Upload limit[^\n]*)$", out, re.M)
@@ -769,13 +888,12 @@ class RightsTest(BuilderHarness):
                 self.assertNotIn("sudo", out)
                 self.assertEqual(self.builds(), [])
         # a Docker of this host (rootless): its upload is the one of this host
-        rc, out = self.builder("-p", STUB_USER="tester", DOCKER_HOST="unix:///run/user/1000/docker.sock")
+        rc, out = self.push(STUB_USER="tester", DOCKER_HOST="unix:///run/user/1000/docker.sock")
         self.assertEqual(rc, 3, out)
         self.assertIn("this host", out)
 
     def test_the_menu_of_another_docker_context_does_not_offer_sudo(self):
-        rc, out = at_terminal([], self.terminal_env(STUB_USER="tester", STUB_CONTEXT="desktop-linux"),
-                              answers=MenuTest.PUSH_HUB + "2\n")
+        rc, out = self.menu_push("2\n", STUB_USER="tester", STUB_CONTEXT="desktop-linux")
         self.assertEqual(rc, 0, out)
         self.assertIn("desktop-linux", out)
         self.assertIn("Push without a limit", out)
@@ -815,13 +933,14 @@ class BuildTest(BuilderHarness):
         os.makedirs(work)
         result = self.run_script(BUILDER, "-y", env=self.env(), cwd=work)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        build = [line for line in self.calls() if " build cowrie" in line]
+        build = [line for line in self.calls() if " build cowrie" in line and "override-load" not in line]
         self.assertEqual(len(build), 1, self.calls())
         # the compose file of the builder from any folder, its defaults file, and the builder by name
-        self.assertIn(f"compose --env-file {self.test_envfile} -f {self.test_compose} --progress plain "
+        self.assertIn(f"compose --env-file {self.test_envfile} -f {self.test_compose} -f {self.log}/override.yml "
+                      "--progress plain "
                       "build cowrie --builder mybuilder", build[0])
         self.assertNotIn("--push", build[0])
-        self.assertFalse(os.path.exists(os.path.join(self.log, "override.yml")))
+        self.assertIn("image: tpot-local/cowrie:", self.override())
         with open(os.path.join(self.log, "cowrie.log"), encoding="utf-8") as handle:
             self.assertIn("built", handle.read())
 
@@ -833,8 +952,8 @@ class BuildTest(BuilderHarness):
                 self.assertEqual(rc, 0, out)
                 self.assertFalse(any("tonistiigi/binfmt" in line for line in self.calls()), self.calls())
                 override = self.override()
-                self.assertIn("  cowrie:\n    build:\n      platforms: !override\n        - " + platform, override)
-                self.assertNotIn("tags:", override)
+                self.assertIn("    build:\n      platforms: !override\n        - " + platform, override)
+                self.assertIn("tags: !reset []", override)
                 self.assertTrue(any(f"-f {self.log}/override.yml" in line and " build cowrie" in line
                                     for line in self.calls()))
 
@@ -893,7 +1012,7 @@ class BuildTest(BuilderHarness):
     def test_jobs_and_no_cache(self):
         rc, out = self.builder("-n", "-j", "3", STUB_SERVICES="adbhoney cowrie")
         self.assertEqual(rc, 0, out)
-        builds = [line for line in self.calls() if " build " in line]
+        builds = [line for line in self.calls() if " build " in line and "override-load" not in line]
         self.assertEqual(len(builds), 2)
         self.assertTrue(all("--builder mybuilder --no-cache" in line for line in builds), builds)
         self.assertIn("3 builds at a time", out)
@@ -904,40 +1023,42 @@ class BuildTest(BuilderHarness):
         self.assertIn(f"### [FAILED] - Image adbhoney, see {self.log}/adbhoney.log", out)
         self.assertIn("### [FAILED] - 1 of 2 images built", out)
 
+    def test_a_build_run_reports_each_image(self):
+        # No options and no terminal: build all, load only the successful ones.
+        rc, out = self.builder(STUB_SERVICES="cowrie adbhoney", STUB_FAIL="adbhoney")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("### [OK] - Image cowrie", out)
+        self.assertIn(f"### [ERROR] - Image adbhoney, see {self.log}/adbhoney.log", out)
+        self.assertIn("### [OK] - Checking the buildx builder 'mybuilder'", out)
+        self.assertIn("no such file", Path(self.log, "adbhoney.log").read_text())
+        self.assertIn("  cowrie:", self.override("override-load.yml"))
+        self.assertNotIn("  adbhoney:", self.override("override-load.yml"))
+
     def test_version_and_repo_override(self):
         # myUI_VERSION only changes the credits of the banner, never the version that is built
         rc, out = self.builder("-y", myUI_VERSION="1.2.3")
         self.assertEqual(rc, 0, out)
         build = [line for line in self.calls() if " build cowrie" in line][0]
         # the version of the file version, which wins over docker/_builder/builder.defaults.env in compose
-        self.assertIn(f"TPOT_VERSION={VERSION} ", build)
+        self.assertIn(f"TPOT_VERSION={VERSION}-dev.", build)
         self.assertIn(f"Version {VERSION},", out)
         self.calls_reset()
-        rc, out = self.builder("-t", "99.1.0", "--docker-repo", "me", "--ghcr-repo=ghcr.io/me")
+        tree = self.fresh_tree(version="27.01", branch="dev-27.01")
+        rc, out = self.builder("--docker-repo", "me", "--ghcr-repo=ghcr.io/me", TPOT_BUILDER_ROOT=tree.root)
         self.assertEqual(rc, 0, out)
         build = [line for line in self.calls() if " build cowrie" in line][0]
-        self.assertIn("TPOT_VERSION=99.1.0 TPOT_DOCKER_REPO=me TPOT_GHCR_REPO=ghcr.io/me", build)
-        self.assertIn("Version 99.1.0, me and ghcr.io/me", out)
+        self.assertIn("TPOT_VERSION=27.01-dev.", build)
+        self.assertIn("TPOT_DOCKER_REPO=me TPOT_GHCR_REPO=ghcr.io/me", build)
+        self.assertIn("Version 27.01, me and ghcr.io/me", out)
 
-    def test_release_version_order(self):
-        """The release version: the file version, else TPOT_VERSION of the environment, else the one of
-        docker/_builder/builder.defaults.env; never the .env of the checkout's root (an installed T-Pot's)."""
-        with open(ENVFILE, encoding="utf-8") as handle:
-            builder_env = re.search(r"^TPOT_VERSION=(\S+)", handle.read(), re.M).group(1)
-        root = os.path.join(self.home, "root")
-        os.makedirs(root)
-        with open(os.path.join(root, ".env"), "w", encoding="utf-8") as out:
-            out.write("TPOT_VERSION=7.7.7\n")
-        script = f'myREPO="{root}"\nfuRELEASE'
-        self.assertEqual(self.bash(script, TPOT_BUILDER_VERSION_FILE="").stdout.strip(), builder_env)
-        self.assertEqual(self.bash(script, TPOT_VERSION="8.8.8", TPOT_BUILDER_VERSION_FILE="").stdout.strip(), "8.8.8")
-        with open(os.path.join(root, "version"), "w", encoding="utf-8") as out:
-            out.write("6.6.6\n")
-        self.assertEqual(self.bash(script, TPOT_VERSION="8.8.8", TPOT_BUILDER_VERSION_FILE="").stdout.strip(), "6.6.6")
-        self.assertEqual(self.bash(script, myUI_VERSION="1.2.3", TPOT_BUILDER_VERSION_FILE="").stdout.strip(), "6.6.6")
-        # -t is the version of one run, over all of them
-        self.assertEqual(self.bash(f'myREPO="{root}" myTAG=5.5.5\nfuCONFIG; fuSETTINGS; echo "$myVER"').stdout.strip(),
-                         "5.5.5")
+    def test_missing_version_has_no_fallback(self):
+        tree = self.fresh_tree()
+        Path(tree.root, "version").unlink()
+        for option in ("--show-config", "-y"):
+            rc, out = self.builder(option, TPOT_BUILDER_ROOT=tree.root, TPOT_VERSION="8.8.8")
+            self.assertEqual(rc, 3, out)
+            self.assertIn("version", out)
+            self.assertEqual(self.builds(), [])
 
 
 class PushTest(BuilderHarness):
@@ -945,35 +1066,15 @@ class PushTest(BuilderHarness):
     def logins(self):
         return [line.split(" | ")[0] for line in self.calls() if line.startswith("docker login")]
 
-    def test_a_push_of_a_month_release_is_refused(self):
-        self.checkout_version_file("26.12")
-        month = self.version_file("26.12")
-        for args in (["-p"], ["--push-hub"], ["--push-ghcr"],
-                     ["-a", "amd64", "-p", "-t", "26.12-amd64"]):
-            with self.subTest(args=args):
-                self.calls_reset()
-                rc, out = self.builder(*args, "-y", TPOT_BUILDER_VERSION_FILE=month)
-                self.assertEqual(rc, 2, out)
-                self.assertIn("built locally only", out)
-                self.assertEqual(self.builds(), [])
-
-    def test_a_local_build_of_a_month_release_runs(self):
-        rc, out = self.builder("-y", "-i", "tpotinit", TPOT_BUILDER_VERSION_FILE=self.version_file("26.12"))
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(self.builds(), ["tpotinit"])
-        self.assertTrue(any("TPOT_VERSION=26.12 " in line for line in self.calls() if " build " in line), self.calls())
-
-    def test_actual_monthly_checkout_refuses_push_with_non_month_override(self):
-        self.assertTrue(release.is_month_release(base.read("version").strip()))
-        result = self.run_script(SOURCE_BUILDER, "-p", "-y",
-                                 env=self.env(TPOT_BUILDER_VERSION_FILE=self.version_file(release.IMAGE_VERSION)))
-        out = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 2, out)
-        self.assertIn("T-Pot 26.12 images are built locally only", out)
+    def test_url_needs_manifest_before_login(self):
+        rc, out = self.builder("--target", "url", STUB_SERVICES="cowrie")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--manifest-out", out)
         self.assertEqual(self.builds(), [])
+        self.assertEqual(self.logins(), [])
 
     def test_push_needs_login_noninteractive(self):
-        rc, out = self.builder("-p", "-l", "off", STUB_LOGIN_RC="1")
+        rc, out = self.push("-l", "off", STUB_LOGIN_RC="1")
         self.assertEqual(rc, 3, out)
         self.assertIn("Not logged in to Docker Hub", out)
         self.assertIn("Not logged in to GHCR", out)
@@ -983,30 +1084,34 @@ class PushTest(BuilderHarness):
 
     def test_a_login_that_hangs_is_given_up(self):
         started = time.time()
-        rc, out = self.builder("--push-hub", "-l", "off", STUB_LOGIN_SLEEP="20", TPOT_BUILDER_LOGIN_TIMEOUT="1")
+        rc, out = self.push("--push-hub", "-l", "off", STUB_LOGIN_SLEEP="20", TPOT_BUILDER_LOGIN_TIMEOUT="1")
         self.assertEqual(rc, 3, out)
         self.assertLess(time.time() - started, 15)
         self.assertIn("did not answer within 1 s", out)
 
     def test_push_targets_per_registry(self):
-        rc, out = self.builder("--push-hub", "-l", "off", "--docker-repo", "hub", "--ghcr-repo", "ghcr.io/me")
+        rc, out = self.push("--push-hub", "-l", "off", "--docker-repo", "hub", "--ghcr-repo", "ghcr.io/me")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.logins(), ["docker login"])
         override = self.override()
         self.assertIn("  cowrie:\n    build:\n      tags: !reset []\n", override)
         self.assertNotIn("image:", override)
         self.assertNotIn("platforms", override)
-        self.assertTrue(any(" build cowrie --builder mybuilder --push" in line for line in self.calls()))
+        self.assertEqual(self.builds(), ["cowrie"])
+        self.assertFalse(Path(self.home, "registry/ghcr.io").exists())
+        hub = Path(self.home, "registry/docker.io/hub")
+        (hub / ("cowrie:" + self.plan()["label"])).unlink()
         self.assertIn("Pushed: Docker Hub (hub)", out)
         os.remove(os.path.join(self.home, "calls"))
-        rc, out = self.builder("--push-ghcr", "-l", "off", "--docker-repo", "hub", "--ghcr-repo", "ghcr.io/me")
+        rc, out = self.push("--push-ghcr", "-l", "off", "--docker-repo", "hub", "--ghcr-repo", "ghcr.io/me")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.logins(), ["docker login ghcr.io"])
-        self.assertIn(f"  cowrie:\n    image: ghcr.io/me/cowrie:{VERSION}\n    build:\n      tags: !reset []\n",
+        self.assertIn(f"  cowrie:\n    image: ghcr.io/me/cowrie:{self.plan()['label']}\n    build:\n      tags: !reset []\n",
                       self.override())
+        self.assertTrue(Path(self.home, "registry/ghcr.io/me", "cowrie:" + self.plan()["label"]).is_file())
+        self.assertEqual(list(hub.iterdir()), [])
         os.remove(os.path.join(self.home, "calls"))
-        shutil.rmtree(self.log)
-        rc, out = self.builder("-p", "-l", "off")
+        rc, out = self.push("-p", "-l", "off")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.logins(), ["docker login", "docker login ghcr.io"])
         self.assertFalse(os.path.exists(os.path.join(self.log, "override.yml")))
@@ -1016,7 +1121,7 @@ class PushTest(BuilderHarness):
         rc, out = self.builder("-y")
         self.assertEqual(rc, 0, out)
         self.assertFalse(any(line.startswith(("tc ", "ip ")) for line in self.calls()), self.calls())
-        rc, out = self.builder("-p")
+        rc, out = self.push()
         self.assertEqual(rc, 0, out)
         tc = [line for line in self.calls() if line.startswith("tc ")]
         self.assertIn("tc qdisc add dev eth0 root tbf rate 40mbit burst 32kbit latency 400ms", tc)
@@ -1024,31 +1129,31 @@ class PushTest(BuilderHarness):
         # removed after the builds, before the summary
         self.assertLess(out.index("Upload limit on eth0 removed"), out.index("### Image Builder"))
         os.remove(os.path.join(self.home, "calls"))
-        rc, out = self.builder("-p", "-l", "80mbit")
+        rc, out = self.push("-l", "80mbit")
         self.assertEqual(rc, 0, out)
         self.assertTrue(any("rate 80mbit" in line for line in self.calls()))
 
     def test_limit_removed_on_failure(self):
-        rc, out = self.builder("-p", STUB_FAIL="cowrie")
+        rc, out = self.push(STUB_FAIL="cowrie")
         self.assertEqual(rc, 1, out)
         self.assertIn("tc qdisc del dev eth0 root", self.calls())
 
     def test_own_limit_only(self):
         # a limit there is already is not this run's: stop, and leave it
-        rc, out = self.builder("-p", STUB_TC_SHOW="qdisc tbf 8001: root refcnt 2 rate 10Mbit burst 4Kb lat 400ms")
+        rc, out = self.push(STUB_TC_SHOW="qdisc tbf 8001: root refcnt 2 rate 10Mbit burst 4Kb lat 400ms")
         self.assertEqual(rc, 3, out)
         self.assertIn("eth0 has an upload limit (tbf) already", out)
         self.assertFalse(any("qdisc add" in line or "qdisc del" in line for line in self.calls()), self.calls())
         self.assertEqual(self.builds(), [])
         os.remove(os.path.join(self.home, "calls"))
-        rc, out = self.builder("-p", STUB_TC_ADD_RC="2")
+        rc, out = self.push(STUB_TC_ADD_RC="2")
         self.assertEqual(rc, 3, out)
         self.assertFalse(any("qdisc del" in line for line in self.calls()), self.calls())
 
     def test_an_interrupt_removes_the_limit_and_exits_130(self):
         environment = dict(os.environ, HOME=self.home, PATH=f"{self.bin}:{os.environ['PATH']}", TPOT_GUM="off",
-                           STUB_BUILD_SLEEP="20", **self.env())
-        proc = subprocess.Popen(["bash", BUILDER, "-p"], env=environment, stdin=subprocess.DEVNULL,
+                           STUB_BUILD_SLEEP="20", **self.env(STUB_SERVICES="cowrie"))
+        proc = subprocess.Popen(["bash", BUILDER, *self.url], env=environment, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
                                 start_new_session=True)
         out = ""
@@ -1072,9 +1177,9 @@ class PushTest(BuilderHarness):
         mark = os.path.join(self.home, "build.finished")
         environment = dict(os.environ, HOME=self.home, PATH=f"{self.bin}:{os.environ['PATH']}", TPOT_GUM="off",
                            STUB_BUILD_SLEEP="4", STUB_BUILD_PIDS=pids, STUB_BUILD_MARK=mark,
-                           STUB_SERVICES="adbhoney cowrie", **self.env())
+                           **self.env(STUB_SERVICES="adbhoney cowrie"))
         started = time.time()
-        proc = subprocess.Popen(["bash", BUILDER, "-p"], env=environment, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(["bash", BUILDER, *self.url], env=environment, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         deadline = time.time() + 20
@@ -1108,94 +1213,15 @@ class PushTest(BuilderHarness):
                                universal_newlines=True).stdout.strip()
         return bool(state) and not state.startswith("Z")
 
-    def test_a_one_platform_push_needs_its_own_tag(self):
-        # the release tag carries the images of both platforms, one platform pushed over it would replace them
-        for args, arch in ((["-i", "cowrie", "-a", "host", "-p"], "amd64"), (["-a", "arm64", "--push-hub"], "arm64"),
-                           (["-a", "amd64", "--push-ghcr", "-l", "off"], "amd64")):
+    def test_push_requires_both_platforms_before_login(self):
+        for args, extra in ((["-a", "host"], {}), (["--push-hub"], {"TPOT_BUILDER_ARCH": "arm64"}),
+                            (["-a", "amd64", "--push-ghcr"], {})):
             with self.subTest(args=args):
-                rc, out = self.builder(*args)
+                rc, out = self.push(*args, **extra)
                 self.assertEqual(rc, 2, out)
-                self.assertIn("### [ERROR] - ", out)
-                self.assertIn("multi-arch", out)
-                self.assertIn(f"-t {VERSION}-{arch}", out)
-                self.assertEqual(self.calls(), [])
-        rc, out = self.builder("-i", "cowrie", "-a", "host", "-p", STUB_ARCH="aarch64")
-        self.assertEqual(rc, 2, out)
-        self.assertIn(f"-t {VERSION}-arm64", out)
-        self.assertEqual(self.calls(), [])
-        # with a tag of its own it pushes
-        rc, out = self.builder("-i", "cowrie", "-a", "host", "-p", "-t", "9.9.9-amd64", STUB_PLATFORMS="linux/amd64")
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(self.builds(), ["cowrie"])
-        build = [line for line in self.calls() if " build cowrie" in line][0]
-        self.assertIn("--push", build)
-        self.assertIn("TPOT_VERSION=9.9.9-amd64 ", build)
-        # one platform without a push, both platforms with one: no tag needed
-        os.remove(os.path.join(self.home, "calls"))
-        rc, out = self.builder("-a", "host", STUB_PLATFORMS="linux/amd64")
-        self.assertEqual(rc, 0, out)
-        rc, out = self.builder("-a", "both", "-p")
-        self.assertEqual(rc, 0, out)
-
-    def test_the_release_tag_itself_is_no_tag_of_its_own(self):
-        """-t with the release version (the file version) is the release tag: one platform pushed over it
-        would replace its multi-arch images all the same, so it is refused like no -t (rc 2, no build)."""
-        for args, arch in ((["-i", "cowrie", "-a", "arm64", "-p", "-l", "off", "-t", VERSION], "arm64"),
-                           (["-a", "host", "--push-hub", "-l", "off", f"--tag={VERSION}"], "amd64"),
-                           (["-a", "amd64", "--push-ghcr", "-l", "off", "-t", VERSION], "amd64")):
-            with self.subTest(args=args):
-                self.calls_reset()
-                rc, out = self.builder(*args)
-                self.assertEqual(rc, 2, out)
-                self.assertIn("### [ERROR] - ", out)
-                self.assertIn("multi-arch", out)
-                self.assertIn(f"-t {VERSION}-{arch}", out)
-                self.assertFalse(any(" build " in line for line in self.calls()), self.calls())
-        # both platforms with it, or one platform without a push: the release
-        rc, out = self.builder("-a", "both", "-p", "-l", "off", "-t", VERSION)
-        self.assertEqual(rc, 0, out)
-        rc, out = self.builder("-a", "host", "-t", VERSION, STUB_PLATFORMS="linux/amd64")
-        self.assertEqual(rc, 0, out)
-
-    def test_a_one_platform_push_over_any_release_version_is_refused(self):
-        """Any plain version (digits and dots, v first or not) is the tag of a release or will be one, with
-        the images of both platforms: an older release, the version of a checkout that is ahead. A
-        one-platform push needs a tag with more than that (rc 2, no build); the hint takes the tag given."""
-        for tag in ("0.0.1", "v0.0.1", "25", "1.2.3.4"):
-            with self.subTest(tag=tag):
-                self.calls_reset()
-                rc, out = self.builder("-i", "cowrie", "-a", "arm64", "-p", "-l", "off", "-t", tag)
-                self.assertEqual(rc, 2, out)
-                self.assertIn("### [ERROR] - ", out)
-                self.assertIn("multi-arch", out)
-                self.assertIn(f"-t {tag}-arm64", out)
-                self.assertFalse(any(" build " in line for line in self.calls()), self.calls())
-        rc, out = self.builder("-i", "cowrie", "-a", "arm64", "-p", "-l", "off", "-t", "0.0.1-arm64")
-        self.assertEqual(rc, 0, out)
-        build = [line for line in self.calls() if " build cowrie" in line][0]
-        self.assertIn("--push", build)
-        self.assertIn("TPOT_VERSION=0.0.1-arm64 ", build)
-        # both platforms with an older release (a rebuild of it), one platform without a push
-        rc, out = self.builder("-i", "cowrie", "-a", "both", "-p", "-l", "off", "-t", "0.0.1")
-        self.assertEqual(rc, 0, out)
-        rc, out = self.builder("-i", "cowrie", "-a", "host", "-t", "0.0.1", STUB_PLATFORMS="linux/amd64")
-        self.assertEqual(rc, 0, out)
-
-    def test_a_one_platform_push_of_a_setting_names_the_setting(self):
-        # no -a on the command line: the message names where the one platform comes from
-        with open(self.local, "w", encoding="utf-8") as handle:
-            handle.write("TPOT_BUILDER_ARCH=host\n")
-        rc, out = self.builder("-p", "-l", "off")
-        self.assertEqual(rc, 2, out)
-        self.assertNotIn("(-a host)", out)
-        self.assertIn(f"TPOT_BUILDER_ARCH=host of {self.local}", out)
-        self.assertIn(f"-t {VERSION}-amd64", out)
-        rc, out = self.builder("-p", "-l", "off", TPOT_BUILDER_ARCH="arm64")
-        self.assertEqual(rc, 2, out)
-        self.assertIn("TPOT_BUILDER_ARCH=arm64 of the environment", out)
-        rc, out = self.builder("-p", "-l", "off", "-a", "arm64")
-        self.assertEqual(rc, 2, out)
-        self.assertIn("(-a arm64)", out)
+                self.assertIn("-a both", out)
+                self.assertEqual(self.logins(), [])
+                self.assertEqual(self.builds(), [])
 
 
 class SmokeTest(BuilderHarness):
@@ -1214,7 +1240,7 @@ class SmokeTest(BuilderHarness):
                            'fuSMOKE_PLAN cowrie tpotinit elasticsearch kibana logstash map nginx glutton redis '
                            'adbhoney\n'
                            'printf "N %s\\n" "${mySMOKE_NAMES[@]}"; printf "A %s\\n" "${mySMOKE_ARGS[@]}"\n'
-                           'printf "I %s\\n" "${mySMOKE_IMAGES[@]}"; printf "W %s\\n" "${mySMOKE_NOTES[@]}"',
+                           'printf "W %s\\n" "${mySMOKE_NOTES[@]}"',
                            TPOT_BUILDER_TESTS_DIR=self.tests)
         lines = result.stdout.splitlines()
         self.assertEqual([line[2:] for line in lines if line.startswith("N ")],
@@ -1222,26 +1248,24 @@ class SmokeTest(BuilderHarness):
                           "tpotinit_users",
                           "logstash_fixtures", "logstash_es", "nginx", "nginx-package", "glutton", "redis"])
         self.assertEqual([line[2:] for line in lines if line.startswith("A ")],
-                         ["--image hub/cowrie:1.0"] + ["--image hub/tpotinit:1.0"] * 5
-                         + ["--image hub/logstash:1.0"]
-                         + ["--image hub/logstash:1.0 --tpotinit-image hub/tpotinit:1.0",
-                            "--image hub/nginx:1.0 --init-image hub/tpotinit:1.0", "--image hub/nginx:1.0",
-                            "--image hub/glutton:1.0 --init-image hub/tpotinit:1.0",
-                            "--image hub/redis:1.0"])
-        self.assertEqual([line[2:] for line in lines if line.startswith("I ")],
-                         ["cowrie", "tpotinit", "logstash", "nginx", "glutton", "redis"])
+                         ["--image tpot-local/cowrie:1.0"] + ["--image tpot-local/tpotinit:1.0"] * 5
+                         + ["--image tpot-local/logstash:1.0"]
+                         + ["--image tpot-local/logstash:1.0 --tpotinit-image tpot-local/tpotinit:1.0",
+                            "--image tpot-local/nginx:1.0 --init-image tpot-local/tpotinit:1.0",
+                            "--image tpot-local/nginx:1.0",
+                            "--image tpot-local/glutton:1.0 --init-image tpot-local/tpotinit:1.0",
+                            "--image tpot-local/redis:1.0"])
         notes = [line[2:] for line in lines if line.startswith("W ")]
         self.assertEqual(len(notes), 1, notes)
         self.assertIn("No smoke test for adbhoney", notes[0])
-        # tpotinit without one of its tests: the others run, the missing one is named, the image is built once
+        # tpotinit without one of its tests: the others run, the missing one is named
         os.remove(os.path.join(self.tests, "tpotinit_ilm.sh"))
         result = self.bash('myHUB=hub myGHCR=ghcr.io/me myVER=1.0\nfuSMOKE_PLAN tpotinit\n'
-                           'printf "N %s\\n" "${mySMOKE_NAMES[@]}"; printf "I %s\\n" "${mySMOKE_IMAGES[@]}"\n'
+                           'printf "N %s\\n" "${mySMOKE_NAMES[@]}"\n'
                            'printf "W %s\\n" "${mySMOKE_NOTES[@]}"', TPOT_BUILDER_TESTS_DIR=self.tests)
         lines = result.stdout.splitlines()
         self.assertEqual([line[2:] for line in lines if line.startswith("N ")],
                          ["tpotinit_env", "tpotinit_kibana", "tpotinit_modes", "tpotinit_users"])
-        self.assertEqual([line[2:] for line in lines if line.startswith("I ")], ["tpotinit"])
         self.assertEqual([line[2:] for line in lines if line.startswith("W ")],
                          [f"No smoke test for tpotinit ({self.tests}/tpotinit_ilm.sh)"])
 
@@ -1249,44 +1273,40 @@ class SmokeTest(BuilderHarness):
                            'fuSMOKE_PLAN redis\n'
                            'printf "N %s\\n" "${mySMOKE_NAMES[@]}"; printf "A %s\\n" "${mySMOKE_ARGS[@]}"',
                            TPOT_BUILDER_TESTS_DIR=self.tests)
-        self.assertEqual(result.stdout.splitlines(), ["N redis", "A --image ghcr.io/me/redis:1.0"])
+        self.assertEqual(result.stdout.splitlines(), ["N redis", "A --image tpot-local/redis:1.0"])
 
-        result = self.bash('myHUB=hub myVER=1.0\nfuSMOKE_PLAN fluentbit\n'
-                           'printf "A %s\\n" "${mySMOKE_ARGS[@]}"; printf "I %s\\n" "${mySMOKE_IMAGES[@]}"',
-                           TPOT_BUILDER_TESTS_DIR=self.tests)
-        self.assertEqual(result.stdout.splitlines(),
-                         ["A --image hub/fluentbit:1.0 --init-image hub/tpotinit:1.0", "I fluentbit", "I tpotinit"])
-
-    def test_smoke_needs_tpotinit_once_even_when_selected_later(self):
+    def test_smoke_uses_tpotinit_only_when_built_in_either_order(self):
         for image in ("glutton", "logstash", "fluentbit", "nginx"):
-            for selection in (image, f"{image} tpotinit", f"tpotinit {image}", "glutton logstash fluentbit nginx tpotinit"):
+            for selection in (image, f"{image} tpotinit", f"tpotinit {image}"):
                 result = self.bash(f"myHUB=hub myVER=1.0\nfuSMOKE_PLAN {selection}\n"
-                                   'printf "%s\\n" "${mySMOKE_IMAGES[@]}"',
+                                   'printf "%s\\n" "${mySMOKE_ARGS[@]}"',
                                    TPOT_BUILDER_TESTS_DIR=self.tests)
-                images = result.stdout.splitlines()
-                self.assertEqual(images.count(image), 1, images)
-                self.assertEqual(images.count("tpotinit"), 1, images)
+                option = "--tpotinit-image" if image == "logstash" else "--init-image"
+                self.assertEqual(result.stdout.count(f"{option} tpot-local/tpotinit:1.0"), int("tpotinit" in selection))
 
-    def test_host_smoke_builds_its_tpotinit_dependency(self):
+    def test_host_smoke_does_not_build_an_unselected_dependency(self):
         for image in ("glutton", "fluentbit", "nginx"):
             with self.subTest(image=image):
                 self.calls_reset()
                 rc, out = self.builder("-i", image, "-a", "host", "-T",
                                        TPOT_BUILDER_TESTS_DIR=self.tests)
                 self.assertEqual(rc, 0, out)
-                self.assertTrue(any(f" build {image} tpotinit " in line and "override-load.yml" in line
+                self.assertTrue(any(f" build {image} --builder" in line and "override-load.yml" in line
                                     for line in self.calls()), self.calls())
-                self.assertTrue(any(f"test {image} --image " in line and " --init-image " in line
+                self.assertTrue(any(f"test {image} --image " in line and " --init-image " not in line
                                     for line in self.calls()), self.calls())
 
-    def test_nginx_push_smoke_uses_the_run_registry_and_tag(self):
-        for push, repo in (("-p", "hub"), ("--push-ghcr", "ghcr.io/me")):
+    def test_nginx_push_smoke_uses_the_local_name_and_label(self):
+        for push in ("-p", "--push-ghcr"):
             with self.subTest(push=push):
                 self.calls_reset()
-                rc, out = self.builder("-i", "nginx", push, "-l", "off", "-n", "-T", "-t", "nginx-test",
-                                       "--docker-repo", "hub", "--ghcr-repo", "ghcr.io/me",
-                                       TPOT_BUILDER_TESTS_DIR=self.tests, STUB_TEST_FAIL="nginx-package")
+                rc, out = self.push("-i", "nginx,tpotinit", push, "-l", "off", "-n", "-T",
+                                    "--docker-repo", "hub", "--ghcr-repo", "ghcr.io/me",
+                                    TPOT_BUILDER_TESTS_DIR=self.tests, STUB_TEST_FAIL="nginx-package",
+                                    STUB_SERVICES="nginx tpotinit")
                 self.assertEqual(rc, 4, out)
+                label = self.plan()["label"]
+                self.assertTrue(label.startswith("26.12-url."))
                 calls = self.calls()
                 load = [i for i, line in enumerate(calls) if "override-load.yml" in line]
                 tests = [i for i, line in enumerate(calls) if line.startswith("test ")]
@@ -1294,13 +1314,13 @@ class SmokeTest(BuilderHarness):
                 self.assertIn("build nginx tpotinit --builder mybuilder", calls[load[0]])
                 self.assertNotIn("--push", calls[load[0]])
                 self.assertLess(load[0], tests[0], calls)
-                self.assertEqual([calls[i] for i in tests],
-                                 [f"test nginx --image {repo}/nginx:nginx-test"
-                                  f" --init-image {repo}/tpotinit:nginx-test",
-                                  f"test nginx-package --image {repo}/nginx:nginx-test"])
+                self.assertEqual([calls[i] for i in tests if calls[i].startswith("test nginx")],
+                                 [f"test nginx --image tpot-local/nginx:{label}"
+                                  f" --init-image tpot-local/tpotinit:{label}",
+                                  f"test nginx-package --image tpot-local/nginx:{label}"])
                 override = self.override("override-load.yml")
                 for image in ("nginx", "tpotinit"):
-                    self.assertIn(f"  {image}:\n    image: {repo}/{image}:nginx-test\n", override)
+                    self.assertIn(f"  {image}:\n    image: tpot-local/{image}:{label}\n", override)
 
     def test_every_test_the_plan_names_is_in_the_repo(self):
         names = set()
@@ -1340,14 +1360,15 @@ class SmokeTest(BuilderHarness):
         self.assertEqual(sorted(set(self.IMAGELESS) & planned), [])
 
     def test_logstash_tests_run_on_the_built_logstash_image(self):
-        rc, out = self.builder("-i", "logstash", "-a", "host", "-T", "-t", "logstash-test",
+        rc, out = self.builder("-i", "logstash,tpotinit", "-a", "host", "-T",
                                "--docker-repo", "hub", TPOT_BUILDER_TESTS_DIR=self.tests,
-                               STUB_TEST_FAIL="logstash_es")
+                               STUB_TEST_FAIL="logstash_es", STUB_SERVICES="logstash tpotinit")
         self.assertEqual(rc, 4, out)
-        tests = [line for line in self.calls() if line.startswith("test ")]
-        self.assertEqual(tests, ["test logstash_fixtures --image hub/logstash:logstash-test",
-                                 "test logstash_es --image hub/logstash:logstash-test"
-                                 " --tpotinit-image hub/tpotinit:logstash-test"])
+        label = self.plan()["label"]
+        tests = [line for line in self.calls() if line.startswith("test logstash")]
+        self.assertEqual(tests, [f"test logstash_fixtures --image tpot-local/logstash:{label}",
+                                 f"test logstash_es --image tpot-local/logstash:{label}"
+                                 f" --tpotinit-image tpot-local/tpotinit:{label}"])
         # logstash_es takes the tpotinit of the run: built for this host with the logstash image
         self.assertTrue(any(" build logstash tpotinit " in line and "override-load.yml" in line
                             for line in self.calls()), self.calls())
@@ -1357,24 +1378,23 @@ class SmokeTest(BuilderHarness):
         self.stub("logstash_es.sh", f'#!/bin/sh\nexec bash {shlex.quote(script)} "$@"\n', self.tests)
         version = re.search(r"^ARG ES_VER=(\S+)$", base.read("docker/elk/elasticsearch/Dockerfile"), re.M)[1]
         es = f"docker.elastic.co/elasticsearch/elasticsearch:{version}"
-        init = "hub/tpotinit:pull-test"
+        init = "tpot-local/tpotinit:"
         # A missing build output stops the real preflight before it starts containers.
-        for missing, pull_rc, pulls, reason in (
-                (f"{es} {init}", "0", [es], f"Image not found: {init}"),
-                (init, "0", [], f"Image not found: {init}"),
-                (es, "1", [es], "registry unavailable")):
+        for missing, pull_rc, pulls, reason in ((es, "0", [es], f"Image not found: {init}"),
+                                                ("", "0", [], f"Image not found: {init}"),
+                                                (es, "1", [es], "registry unavailable")):
             with self.subTest(missing=missing, pull_rc=pull_rc):
                 self.calls_reset()
-                rc, out = self.builder("-i", "logstash", "-a", "host", "-T", "-t", "pull-test",
+                rc, out = self.builder("-i", "logstash,tpotinit", "-a", "host", "-T",
                                        "--docker-repo", "hub", TPOT_BUILDER_TESTS_DIR=self.tests,
-                                       STUB_MISSING_IMAGES=missing, STUB_PULL_RC=pull_rc)
+                                       STUB_MISSING_IMAGES=missing, STUB_PULL_RC=pull_rc, STUB_MISSING_INIT="1")
                 self.assertEqual(rc, 4, out)
                 self.assertEqual([line.split()[2] for line in self.calls() if line.startswith("docker pull ")], pulls)
                 with open(os.path.join(self.log, "test-logstash_es.log"), encoding="utf-8") as handle:
                     self.assertIn(reason, handle.read())
 
         self.calls_reset()
-        direct = self.run_script(script, "--image", "hub/logstash:pull-test", "--tpotinit-image", init,
+        direct = self.run_script(script, "--image", "hub/logstash:pull-test", "--tpotinit-image", init + "pull-test",
                                  env=self.env(STUB_MISSING_IMAGES=es, TPOT_SMOKE_PULL_DEPS=""))
         self.assertNotEqual(direct.returncode, 0)
         self.assertIn(f"Image not found: {es}", direct.stderr)
@@ -1391,12 +1411,13 @@ class SmokeTest(BuilderHarness):
         self.assertIn("build cowrie tpotinit --builder mybuilder", calls[load[0]])
         self.assertNotIn("--push", calls[load[0]])
         self.assertTrue(load[0] < tests[0], calls)
-        self.assertEqual([calls[i] for i in tests], [f"test cowrie --image hub/cowrie:{VERSION}"]
-                         + [f"test {name} --image hub/tpotinit:{VERSION}"
+        label = self.plan()["label"]
+        self.assertEqual([calls[i] for i in tests], [f"test cowrie --image tpot-local/cowrie:{label}"]
+                         + [f"test {name} --image tpot-local/tpotinit:{label}"
                             for name in ("tpotinit_env", "tpotinit_ilm", "tpotinit_kibana", "tpotinit_modes",
                                          "tpotinit_users")])
         override = self.override("override-load.yml")
-        self.assertIn(f"  cowrie:\n    image: hub/cowrie:{VERSION}\n    build:\n      platforms: !override\n"
+        self.assertIn(f"  cowrie:\n    image: tpot-local/cowrie:{label}\n    build:\n      platforms: !override\n"
                       "        - linux/amd64\n      tags: !reset []\n", override)
         self.assertIn("### [OK] - Smoke test cowrie", out)
         self.assertIn(f"### [FAILED] - Smoke test tpotinit_env, see {self.log}/test-tpotinit_env.log", out)
@@ -1438,15 +1459,14 @@ class SmokeTest(BuilderHarness):
         self.assertFalse(any(line.startswith("test ") for line in self.calls()))
         self.assertIn("The build for the smoke tests", out)
 
-    def test_no_load_build_for_host_without_push(self):
+    def test_load_build_for_host_without_push(self):
         rc, out = self.builder("-i", "cowrie", "-a", "host", "-T", STUB_PLATFORMS="linux/amd64",
                                TPOT_BUILDER_TESTS_DIR=self.tests)
         self.assertEqual(rc, 0, out)
         calls = self.calls()
-        self.assertFalse(any("override-load.yml" in line for line in calls), calls)
+        self.assertTrue(any("override-load.yml" in line for line in calls), calls)
         self.assertEqual(self.builds(), ["cowrie"])
-        hub = re.search(r"TPOT_DOCKER_REPO=(\S+)", [line for line in calls if " build cowrie" in line][0]).group(1)
-        self.assertIn(f"test cowrie --image {hub}/cowrie:{VERSION}", calls)
+        self.assertIn(f"test cowrie --image tpot-local/cowrie:{self.plan()['label']}", calls)
 
     def test_compose_version_is_checked_for_the_smoke_test_build(self):
         """The build for the smoke tests has an override (platforms: !override, tags: !reset) as well: an
@@ -1455,28 +1475,28 @@ class SmokeTest(BuilderHarness):
         self.assertEqual(rc, 3, out)
         self.assertIn("### [ERROR] - docker compose 2.20.3 is too old: the smoke test build (-T) needs 2.24.4.", out)
         self.assertFalse(any(" build " in line for line in self.calls()), self.calls())
-        # no test for the image, or this host's platform without a push (no load build): no override
+        # Even an image without smoke tests needs the local override.
         for args in (["-i", "map", "-T"], ["-i", "cowrie"]):
             with self.subTest(args=args):
                 rc, out = self.builder(*args, STUB_COMPOSE_VERSION="2.20.3", TPOT_BUILDER_TESTS_DIR=self.tests)
-                self.assertEqual(rc, 0, out)
+                self.assertEqual(rc, 3, out)
+                self.assertIn("too old", out)
         rc, out = self.builder("-i", "cowrie", "-T", STUB_COMPOSE_VERSION="2.20.3", STUB_ARCH="sparc64",
                                TPOT_BUILDER_TESTS_DIR=self.tests)
         self.assertNotIn("too old", out)
-        # each reason of this run
-        # -T of this host's platform without a push needs no load build, but -a host is an override itself:
-        # every run with a smoke test needs 2.24.4, as --check says
+        self.assertEqual(rc, 3, out)
         for args, text in ((["-a", "host"], "-a host needs 2.24.4."),
-                           (["-a", "host", "-i", "cowrie", "-T"], "-a host needs 2.24.4."),
-                           (["-a", "amd64", "-i", "cowrie", "-T"], "-a amd64 needs 2.24.4."),
-                           (["--push-hub", "-l", "off"], "the push to one registry needs 2.24.4."),
-                           (["-a", "amd64", "--push-ghcr", "-l", "off", "-t", "9.9.9-amd64", "-i", "cowrie", "-T"],
-                            "-a amd64, the push to one registry and the smoke test build (-T) need 2.24.4."),
+                           (["-a", "host", "-i", "cowrie", "-T"],
+                            "-a host and the smoke test build (-T) need 2.24.4."),
+                           ([*self.url, "--push-hub", "-l", "off"], "the push to one registry needs 2.24.4."),
+                           ([*self.url, "--push-ghcr", "-l", "off", "-T"],
+                            "the push to one registry and the smoke test build (-T) need 2.24.4."),
                            (["-a", "arm64", "-i", "cowrie", "-T"],
                             "-a arm64 and the smoke test build (-T) need 2.24.4.")):
             with self.subTest(args=args):
                 self.calls_reset()
-                rc, out = self.builder(*args, STUB_COMPOSE_VERSION="2.20.3", TPOT_BUILDER_TESTS_DIR=self.tests)
+                rc, out = self.builder(*args, STUB_COMPOSE_VERSION="2.20.3", TPOT_BUILDER_TESTS_DIR=self.tests,
+                                       STUB_SERVICES="cowrie")
                 self.assertEqual(rc, 3, out)
                 self.assertIn("docker compose 2.20.3 is too old: " + text, out)
                 self.assertFalse(any(" build " in line for line in self.calls()), self.calls())
@@ -1489,8 +1509,8 @@ class SmokeTest(BuilderHarness):
                 out.write("stale\n")
         rc, out = self.builder("-y")
         self.assertEqual(rc, 0, out)
-        self.assertFalse(os.path.exists(os.path.join(self.log, "override.yml")))
-        self.assertFalse(os.path.exists(os.path.join(self.log, "override-load.yml")))
+        self.assertNotIn("stale", self.override())
+        self.assertNotIn("stale", self.override("override-load.yml"))
         rc, out = self.builder("-i", "cowrie", "-T", TPOT_BUILDER_TESTS_DIR=self.tests)
         self.assertEqual(rc, 0, out)
         with open(os.path.join(self.log, "load.log"), encoding="utf-8") as handle:
@@ -1693,7 +1713,7 @@ class SetupTest(BuilderHarness):
     def test_check_names_the_smoke_tests_for_compose(self):
         rc, out = self.builder("--check", STUB_COMPOSE_VERSION="2.20.3")
         self.assertEqual(rc, 0, out)
-        self.assertIn("### [WARNING] - docker compose 2.20.3: -a amd64, arm64 or host, the push to one registry and "
+        self.assertIn("### [WARNING] - docker compose 2.20.3: local builds, the push to one registry and "
                       "the smoke tests (-T) need 2.24.4", out)
 
     def test_check_takes_the_platforms_of_the_environment(self):
@@ -1822,7 +1842,7 @@ class SettingsTest(BuilderHarness):
         self.assertIn("5 builds at a time", out)
         line, out = build_line("--docker-repo", "opt", "-a", "both", "-j", "6", TPOT_DOCKER_REPO="envrepo")
         self.assertIn("TPOT_DOCKER_REPO=opt ", line)
-        self.assertNotIn("override.yml", line)
+        self.assertNotIn("platforms:", self.override())
         self.assertIn("6 builds at a time", out)
         config = self.config("--docker-repo", "opt", TPOT_BUILDER_JOBS="5")
         self.assertEqual(config["TPOT_DOCKER_REPO"], ("opt", "option"))
@@ -1940,7 +1960,7 @@ class SettingsTest(BuilderHarness):
         would find no key and take the defaults without a word (built in for every key), so they stop
         with rc 3 and the same message as --set, before anything is built or asked."""
         for case, data in self.NO_TEXT:
-            for args in (["-y"], ["-i", "cowrie", "-p", "-l", "off"], ["--show-config"], ["--check"], []):
+            for args in (["-y"], ["-i", "cowrie", *self.url, "-l", "off"], ["--show-config"], ["--check"], []):
                 with self.subTest(case=case, args=args):
                     with open(self.local, "wb") as handle:
                         handle.write(data)
@@ -2157,22 +2177,11 @@ class SettingsTest(BuilderHarness):
 
 class MenuTest(BuilderHarness):
 
-    # main menu: build; all images; both platforms; no push to Docker Hub, none to GHCR; with cache;
-    # 2 builds at a time (the default, the second of 1, 2, 4, 8); no smoke tests; keep the version
-    WALK = "1\n1\n1\nn\nn\nn\n2\nn\nn\n"
+    # Build all locally for both platforms, log only, no Compose file, cache, two at a time, no tests, keep.
+    WALK = "1\n1\n\n1\n\nn\nn\n2\nn\nn\n"
 
     # main menu: 1 build, 2 builder setup, 3 settings, 4 quit
     QUIT = "4\n"
-
-    def test_menu_does_not_offer_a_push_of_a_month_release(self):
-        self.checkout_version_file("26.12")
-        answers = "1\n1\n1\n" + "n\n2\nn\nn\n" + "2\n" + self.QUIT
-        rc, out = at_terminal([], self.terminal_env(TPOT_BUILDER_VERSION_FILE=self.version_file("26.12")),
-                              answers=answers)
-        self.assertEqual(rc, 0, out)
-        self.assertNotIn("Push the images", out)
-        self.assertIn("built locally only", out)
-        self.assertEqual(self.builds(), [])
 
     def test_menu_plain_cancel(self):
         # the summary of the menu, then Back: nothing is built, quit ends with 0
@@ -2183,43 +2192,28 @@ class MenuTest(BuilderHarness):
         self.assertIn("### Ready to build", out)
         self.assertIn("### Images: all", out)
         self.assertIn("### [NEXT] - The same without the menu:", out)
-        self.assertRegex(out, r"builder\.sh -y\n")
+        self.assertRegex(out, r"builder\.sh -y --target local\n")
         self.assertEqual(self.builds(), [])
         self.assertFalse(any(" build " in line for line in self.calls()))
 
     def test_menu_builds_a_group(self):
-        # groups: nsm (2); this host only; no push; without cache; 4 at a time; no tests; keep; Build
-        answers = "1\n2\n2\n2\nn\nn\ny\n3\nn\nn\n1\n"
+        # groups: nsm (2); local, host only, log only; without cache; 4 at a time; no tests; keep; Build
+        answers = "1\n2\n2\n\n2\n\nn\ny\n3\nn\nn\n1\n"
         rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
         self.assertEqual(rc, 0, out)
-        self.assertIn("builder.sh -y -g nsm -a host -n -j 4", out)
+        self.assertIn("builder.sh -y -g nsm -a host --target local -n -j 4", out)
         self.assertEqual(sorted(self.builds()), ["p0f", "suricata"])
         self.assertIn("### [OK] - 2 of 2 images built", out)
 
-    def test_menu_one_platform_push_asks_for_a_tag(self):
-        # all images; this host only; push to Docker Hub, not to GHCR; the tag; no limit; with cache;
-        # 2 at a time; no tests; keep; Build
-        answers = "1\n1\n2\ny\nn\n9.9.9-amd64\n2\nn\n2\nn\nn\n1\n"
+    def test_menu_one_platform_build_is_local(self):
+        answers = "1\n1\n\n2\n\nn\nn\n2\nn\nn\n1\n"
         rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
         self.assertEqual(rc, 0, out)
-        self.assertIn("multi-arch", out)
-        self.assertIn(f"Tag for this push (i.e. {VERSION}-amd64, enter = no push):", out)
-        self.assertIn("### Tag 9.9.9-amd64 for linux/amd64 only", out)
-        self.assertIn("builder.sh -y -a host --push-hub -l off -t 9.9.9-amd64", out)
-        build = [line for line in self.calls() if " build cowrie" in line][0]
-        self.assertIn("--push", build)
-        self.assertIn("TPOT_VERSION=9.9.9-amd64 ", build)
-
-    def test_menu_one_platform_push_without_a_tag_does_not_push(self):
-        # a bad tag is asked again, enter then means no push: no limit question, the summary, Back, Quit
-        answers = "1\n1\n2\ny\ny\nbad tag\n\nn\n2\nn\nn\n2\n" + self.QUIT
-        rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
-        self.assertEqual(rc, 0, out)
-        self.assertIn("Not a version tag: bad tag", out)
+        self.assertIn("image: tpot-local/cowrie:26.12-dev.", self.override())
         self.assertNotIn("Upload limit while pushing", out)
-        self.assertRegex(out, r"builder\.sh -y -a host\n")
+        self.assertRegex(out, r"builder\.sh -y -a host --target local\n")
         self.assertFalse(any(line.startswith("docker login") for line in self.calls()), self.calls())
-        self.assertEqual(self.builds(), [])
+        self.assertEqual(self.builds(), ["cowrie"])
 
     def test_menu_end_of_input_cancels(self):
         rc, out = at_terminal([], self.terminal_env(), answers="1\n\x04")
@@ -2231,13 +2225,10 @@ class MenuTest(BuilderHarness):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.builds(), [])
 
-    # build; all images; both platforms; push to Docker Hub, not to GHCR: the question about the limit
-    PUSH_HUB = "1\n1\n1\ny\nn\n"
-
     def test_menu_push_without_root_asks_about_the_limit(self):
         """The upload limit needs root: the menu of a user without it asks to push without one or to quit
         and run it with sudo, it does not decide alone."""
-        rc, out = at_terminal([], self.terminal_env(STUB_USER="tester"), answers=self.PUSH_HUB + "2\n")
+        rc, out = self.menu_push("2\n", STUB_USER="tester")
         self.assertEqual(rc, 0, out)
         self.assertIn("### Upload limit needs root (sudo)", out)
         self.assertIn("Push without a limit", out)
@@ -2246,37 +2237,35 @@ class MenuTest(BuilderHarness):
         self.assertEqual(self.builds(), [])
         self.assertFalse(any(line.startswith("docker login") for line in self.calls()), self.calls())
         # off: with cache, 2 at a time, no tests, keep; the summary names -l off; Back, Quit
-        rc, out = at_terminal([], self.terminal_env(STUB_USER="tester"),
-                              answers=self.PUSH_HUB + "1\nn\n2\nn\nn\n2\n" + self.QUIT)
+        rc, out = self.menu_push("1\nn\n2\nn\nn\n2\n" + self.QUIT, STUB_USER="tester")
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r"builder\.sh -y --push-hub -l off\n")
+        self.assertRegex(out, r"builder\.sh -y --target url --manifest-out \S+/m.json --push-hub -l off\n")
         self.assertEqual(self.builds(), [])
         # TPOT_BUILDER_LIMIT=off: nothing to ask
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_LIMIT=off\n")
-        rc, out = at_terminal([], self.terminal_env(STUB_USER="tester"),
-                              answers=self.PUSH_HUB + "n\n2\nn\nn\n2\n" + self.QUIT)
+        rc, out = self.menu_push("n\n2\nn\nn\n2\n" + self.QUIT, STUB_USER="tester")
         self.assertEqual(rc, 0, out)
         self.assertNotIn("Upload limit needs root", out)
-        self.assertRegex(out, r"builder\.sh -y --push-hub\n")
+        self.assertRegex(out, r"builder\.sh -y --target url --manifest-out \S+/m.json --push-hub\n")
 
     def test_menu_the_command_line_names_what_the_environment_set(self):
         """The command line of the summary is the same run elsewhere (cron, sudo without the environment):
         a value of the environment is in it, one from either config file goes without saying."""
         env = self.terminal_env(STUB_PLATFORMS="linux/amd64", TPOT_BUILDER_JOBS="5", TPOT_BUILDER_ARCH="host",
                                 TPOT_DOCKER_REPO="envrepo")
-        # build; all images; this host only (the default, the second); no push; with cache; 5 at a time (the
+        # build; all images; local; this host only (the default, the second); log only; with cache; 5 at a time (the
         # default, the fourth of 1, 2, 4, 5, 8); no tests; keep; Back; Quit
-        rc, out = at_terminal([], env, answers="1\n1\n2\nn\nn\nn\n4\nn\nn\n2\n" + self.QUIT)
+        answers = "1\n1\n\n2\n\nn\nn\n4\nn\nn\n2\n" + self.QUIT
+        rc, out = at_terminal([], env, answers=answers)
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r"builder\.sh -y -a host -j 5 --docker-repo envrepo\n")
+        self.assertRegex(out, r"builder\.sh -y -a host --target local -j 5 --docker-repo envrepo\n")
         # the same values from builder.settings.conf: implied
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_JOBS=5\nTPOT_BUILDER_ARCH=host\nTPOT_DOCKER_REPO=envrepo\n")
-        rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"),
-                              answers="1\n1\n2\nn\nn\nn\n4\nn\nn\n2\n" + self.QUIT)
+        rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r"builder\.sh -y\n")
+        self.assertRegex(out, r"builder\.sh -y --target local\n")
 
     # a fuUI_CHOOSE that writes its arguments and takes the preselected item, else the first one; a
     # fuUI_CONFIRM that writes its arguments and says no; an empty fuUI_INPUT
@@ -2302,12 +2291,12 @@ class MenuTest(BuilderHarness):
                 self.assertIn(f"Q --selected {jobs} Builds at a time {items}", questions)
 
     def test_menu_no_is_the_default_of_each_yes_no_question(self):
-        """Push to Docker Hub, to GHCR, without the cache, the smoke tests, change the version, remove the
+        """Write compose.local.yml, without the cache, smoke tests, change the repositories, remove the
         builder setup: no is what a run without the option does, so enter takes no (gum
         --default=false, an empty answer in plain text)."""
         result = self.bash(self.RECORD + 'fuCONFIG\nmyHOST=amd64\nfuSETTINGS\nfuMENU_OPTIONS')
         confirms = [line for line in result.stderr.splitlines() if line.startswith("C ")]
-        self.assertEqual(len(confirms), 5, result.stderr)
+        self.assertEqual(len(confirms), 4, result.stderr)
         for line in confirms:
             self.assertTrue(line.startswith("C --default no "), line)
         # the builder setup in the main menu: setup, remove, then quit
@@ -2324,75 +2313,30 @@ class MenuTest(BuilderHarness):
         self.assertFalse(any("buildx rm" in line for line in self.calls()))
 
     def test_menu_back_asks_the_options_anew(self):
-        """Back in the summary and a new round: the tag, the version and the repositories of the round
-        before are gone, a multi-arch push does not take the tag of a one-platform push."""
-        result = self.bash(self.RECORD + 'fuCONFIG\nmyHOST=amd64 myTAG=9.9.9-amd64 myDOCKER_REPO=me '
+        """Back in the summary resets the platform, local files and repository overrides."""
+        result = self.bash(self.RECORD + 'fuCONFIG\nmyHOST=amd64 myDOCKER_REPO=me '
                            'myGHCR_REPO=ghcr.io/me\nfuSETTINGS\nfuMENU_OPTIONS\n'
-                           'echo "[$myTAG] $myVER $myHUB $myGHCR"\nfuCOMMAND_LINE')
+                           'echo "$myVER $myHUB $myGHCR"\nfuCOMMAND_LINE')
         lines = result.stdout.strip().splitlines()
-        self.assertEqual(lines[-2], f"[] {VERSION} dtagdevsec ghcr.io/telekom-security", result.stderr)
-        self.assertEqual(lines[-1], f"{BUILDER} -y")
-        self.assertIn("C --default no Push the images to Docker Hub (dtagdevsec)? Push No", result.stderr)
-        # the same in the menu: one platform pushed with a tag of its own, Back; both platforms pushed
-        answers = ("1\n1\n2\ny\nn\n9.9.9-amd64\n2\nn\n2\nn\nn\n2\n"
-                   "1\n1\n1\ny\nn\n1\nn\n2\nn\nn\n2\n" + self.QUIT)
+        self.assertEqual(lines[-2], f"{VERSION} dtagdevsec ghcr.io/telekom-security", result.stderr)
+        self.assertEqual(lines[-1], f"{BUILDER} -y --target local")
+        answers = "1\n1\n\n2\n~/out.json\ny\nn\n2\nn\ny\nmine\n\n2\n" + self.WALK + "2\n" + self.QUIT
         rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64, linux/arm64"), answers=answers)
         self.assertEqual(rc, 0, out)
         first, second = out.split("### Ready to build")[1:3]
-        self.assertIn("-t 9.9.9-amd64", first)
+        self.assertIn(f"-a host --target local --manifest-out {self.home}/out.json --compose-local --docker-repo mine",
+                      first)
         self.assertIn(f"### Version {VERSION}, dtagdevsec and ghcr.io/telekom-security", second)
-        self.assertNotIn("9.9.9", second)
-        self.assertRegex(second, r"builder\.sh -y --push-hub\n")
+        self.assertNotIn("mine", second)
+        self.assertRegex(second, r"builder\.sh -y --target local\n")
         self.assertEqual(self.builds(), [])
-
-    def test_menu_the_release_tag_is_asked_again(self):
-        """The tag of a one-platform push: the release version itself is the release tag, asked again;
-        typed as the version later on, it is not taken either."""
-        # this host only; push to Docker Hub; the release version, then a tag of its own; no limit; with
-        # cache; 2 at a time; no tests; keep; Build
-        answers = f"1\n1\n2\ny\nn\n{VERSION}\n9.9.9-amd64\n2\nn\n2\nn\nn\n1\n"
-        rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
-        self.assertEqual(rc, 0, out)
-        self.assertIn(f"{VERSION} is the release tag", out)
-        build = [line for line in self.calls() if " build cowrie" in line][0]
-        self.assertIn("TPOT_VERSION=9.9.9-amd64 ", build)
-        self.assertIn("--push", build)
-        # change the version to the release version: kept 9.9.9-amd64
-        self.calls_reset()
-        answers = f"1\n1\n2\ny\nn\n9.9.9-amd64\n2\nn\n2\nn\ny\n{VERSION}\n\n\n1\n"
-        rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
-        self.assertEqual(rc, 0, out)
-        self.assertIn(f"{VERSION} is the release tag", out)
-        build = [line for line in self.calls() if " build cowrie" in line][0]
-        self.assertIn("TPOT_VERSION=9.9.9-amd64 ", build)
-
-    def test_menu_any_release_version_is_asked_again(self):
-        """Not only the version of the checkout: any plain version (an older release, one of a checkout
-        ahead) is a release tag with multi-arch images, so a one-platform push asks for another tag."""
-        # this host only; push to Docker Hub; an older release, then a tag of its own; no limit; with cache;
-        # 2 at a time; no tests; keep; Build
-        answers = "1\n1\n2\ny\nn\n0.0.1\nv0.0.1\n9.9.9-amd64\n2\nn\n2\nn\nn\n1\n"
-        rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
-        self.assertEqual(rc, 0, out)
-        self.assertIn("0.0.1 is a release version", out)
-        self.assertIn("v0.0.1 is a release version", out)
-        build = [line for line in self.calls() if " build cowrie" in line][0]
-        self.assertIn("TPOT_VERSION=9.9.9-amd64 ", build)
-        # change the version to an older release: kept 9.9.9-amd64
-        self.calls_reset()
-        answers = "1\n1\n2\ny\nn\n9.9.9-amd64\n2\nn\n2\nn\ny\n0.0.1\n\n\n1\n"
-        rc, out = at_terminal([], self.terminal_env(STUB_PLATFORMS="linux/amd64"), answers=answers)
-        self.assertEqual(rc, 0, out)
-        self.assertIn("0.0.1 is a release version", out)
-        build = [line for line in self.calls() if " build cowrie" in line][0]
-        self.assertIn("TPOT_VERSION=9.9.9-amd64 ", build)
 
     def test_menu_compose_names_the_platforms_of_the_menu(self):
         """An old compose for the platforms picked in the menu: the message names that choice, not the
         setting (nor the built-in default) it replaced."""
-        # build; all images; linux/arm64 only; no push; with cache; 2 at a time (enter); no tests; keep; Build
+        # build; all images; local, linux/arm64 only; log only; with cache; 2 at a time (enter); no tests; keep; Build
         rc, out = at_terminal([], self.terminal_env(STUB_COMPOSE_VERSION="2.20.3"),
-                              answers="1\n1\n4\nn\nn\nn\n\nn\nn\n1\n")
+                              answers="1\n1\n\n4\n\nn\nn\n\nn\nn\n1\n")
         self.assertEqual(rc, 3, out)
         self.assertIn("linux/arm64 of the menu needs 2.24.4", out)
         self.assertNotIn("of built in", out)
@@ -2402,14 +2346,14 @@ class MenuTest(BuilderHarness):
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_ARCH=arm64\n")
         rc, out = at_terminal([], self.terminal_env(STUB_COMPOSE_VERSION="2.20.3"),
-                              answers="1\n1\n2\nn\nn\nn\n\nn\nn\n1\n")
+                              answers="1\n1\n\n2\n\nn\nn\n\nn\nn\n1\n")
         self.assertEqual(rc, 3, out)
         self.assertIn("linux/amd64 of the menu needs 2.24.4", out)
         self.assertNotIn("TPOT_BUILDER_ARCH=", out)
         # the check of the builder setup is about the setting (every run without -a), also after this host
         # only was picked for a build: the same, Back; Builder setup, Check; Quit
         rc, out = at_terminal([], self.terminal_env(STUB_COMPOSE_VERSION="2.20.3"),
-                              answers="1\n1\n2\nn\nn\nn\n\nn\nn\n2\n2\n1\n" + self.QUIT)
+                              answers="1\n1\n\n2\n\nn\nn\n\nn\nn\n2\n2\n1\n" + self.QUIT)
         self.assertEqual(rc, 0, out)
         self.assertIn(f"TPOT_BUILDER_ARCH=arm64 of {self.local} needs 2.24.4", out)
         self.assertNotIn("of the menu", out)
@@ -2418,22 +2362,22 @@ class MenuTest(BuilderHarness):
         # TPOT_BUILDER_JOBS=04 of builder.settings.conf is 4: taken as it is (enter), no -j 4 in the command line
         with open(self.local, "w", encoding="utf-8") as handle:
             handle.write("TPOT_BUILDER_JOBS=04\n")
-        rc, out = at_terminal([], self.terminal_env(), answers="1\n1\n1\nn\nn\nn\n\nn\nn\n2\n" + self.QUIT)
+        rc, out = at_terminal([], self.terminal_env(), answers="1\n1\n\n1\n\nn\nn\n\nn\nn\n2\n" + self.QUIT)
         self.assertEqual(rc, 0, out)
         self.assertIn("4 builds at a time", out)
-        self.assertRegex(out, r"builder\.sh -y\n")
+        self.assertRegex(out, r"builder\.sh -y --target local\n")
 
     def test_menu_preselects_the_limit_of_the_settings(self):
         """Root pushing: the upload limit of the settings is preselected, enter keeps it."""
-        record = self.RECORD.replace('return 1; }', 'case "$*" in *"Docker Hub"*) return 0 ;; esac; return 1; }')
         for limit in ("40mbit", "800kbit"):
             with self.subTest(limit=limit):
                 with open(self.local, "w", encoding="utf-8") as handle:
                     handle.write(f"TPOT_BUILDER_LIMIT={limit}\n")
-                result = self.bash(record + 'fuCONFIG\nmyHOST=amd64\nfuSETTINGS\nfuMENU_OPTIONS; echo "[$myLIMIT]"')
-                self.assertEqual(result.stdout.strip().splitlines()[-1], f"[{limit}]", result.stderr)
-                self.assertIn(f"Q --selected {limit} Upload limit while pushing {limit}:{limit} No limit:off "
-                              "Another rate:other", result.stderr)
+                rc, out = self.menu_push("\n" * 5 + "2\n" + self.QUIT)
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"Upload limit while pushing\n###   1) {limit}\n###   2) No limit\n"
+                              "###   3) Another rate\n### Choice (1-3, enter = 1):", out)
+                self.assertIn(f"push to Docker Hub (upload {limit})", out)
 
     def test_menu_names_the_builder_by_its_full_path(self):
         """The command lines of the menu run from anywhere (cron starts in HOME): the builder by its full
@@ -2449,10 +2393,9 @@ class MenuTest(BuilderHarness):
         rc, out = at_terminal([], self.terminal_env(), answers=self.WALK + "2\n" + self.QUIT, cwd=folder,
                               script="builder.sh")
         self.assertEqual(rc, 0, out)
-        self.assertIn(f"The same without the menu: {BUILDER} -y\n", out)
+        self.assertIn(f"The same without the menu: {BUILDER} -y --target local\n", out)
         # a push without root, quit to run it with sudo: the hint names it the same way
-        rc, out = at_terminal([], self.terminal_env(STUB_USER="tester"), answers=self.PUSH_HUB + "2\n", cwd=folder,
-                              script="builder.sh")
+        rc, out = self.menu_push("2\n", STUB_USER="tester")
         self.assertEqual(rc, 0, out)
         self.assertIn(f"Run it with sudo: sudo {BUILDER}\n", out)
         # --setup names the builder for the next steps the same way
@@ -2508,7 +2451,7 @@ class MenuTest(BuilderHarness):
         self.assertEqual(self.builds(), ["cowrie"])
         os.remove(os.path.join(self.home, "calls"))
         # pushing without a login at a terminal: no question either, it stops
-        rc, out = at_terminal(["-p", "-l", "off"], self.terminal_env(STUB_LOGIN_RC="1"))
+        rc, out = at_terminal([*self.url, "-l", "off"], self.terminal_env(STUB_SERVICES="cowrie", STUB_LOGIN_RC="1"))
         self.assertEqual(rc, 3, out)
         self.assertEqual(self.builds(), [])
 
@@ -2550,18 +2493,20 @@ class MenuGumTest(BuilderHarness):
         os.makedirs(os.path.join(data, "tpotce", "bin"))
         self.stub("gum", self.GUM % version, os.path.join(data, "tpotce", "bin"))
         env = self.terminal_env(XDG_DATA_HOME=data, TPOT_GUM="on", TPOT_BUILDER_JOBS="4")
-        # gum takes what is preselected, else the first item: build, all images, both platforms, no push,
-        # with cache, 4 at a time, no tests, keep, Build
+        # gum takes what is preselected, else the first item: build, all images, local, both platforms,
+        # log only, no Compose file, with cache, 4 at a time, no tests, keep, Build
         rc, out = at_terminal([], env)
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.builds(), ["cowrie"])
         self.assertIn("4 builds at a time", out)
         calls = self.calls_of_gum()
         confirms = [argv for argv in calls if argv[0] == "confirm"]
-        self.assertEqual(len(confirms), 5, confirms)
+        self.assertEqual(len(confirms), 4, confirms)
         for argv in confirms:
             self.assertIn("--default=false", argv)
         chooses = [argv for argv in calls if argv[0] == "choose"]
+        target = [argv for argv in chooses if "Target" in argv][0]
+        self.assertEqual(self.selected(target), "local: build and load on this host")
         platforms = [argv for argv in chooses if "Platforms" in argv][0]
         self.assertEqual(self.selected(platforms), "linux/amd64 and linux/arm64")
         self.assertEqual(platforms[platforms.index("--") + 1:],

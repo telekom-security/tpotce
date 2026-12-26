@@ -5,7 +5,10 @@ services:
 
 # Ewsposter service
   ewsposter:
-    build: .
+    build:
+      context: .
+      additional_contexts:
+        ewsposter: https://github.com/telekom-security/ewsposter.git#c6b44c7544e71a637d1bcc019abf4a248afb05d4
     container_name: ewsposter
     tmpfs: ["/data/nginx/conf:ro", "/data/nginx/cert:ro"]
     restart: always

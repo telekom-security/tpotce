@@ -175,8 +175,108 @@
         "docker/_tests/tests/conpot.sh",
         "installer/install/a.txt",
         "installer/install/n.txt",
+        "release/repos.json",
         "CLAUDE.md"
       ]
+    },
+    {
+      "id": "ewsposter-commit-arg",
+      "kind": "term",
+      "pattern": "EWSPOSTER_COMMIT",
+      "tp": "1C",
+      "state": "done",
+      "why": "release/repos.json pins ewsposter as a named build context instead of a Dockerfile argument",
+      "except": []
+    },
+    {
+      "id": "map-clone-next",
+      "kind": "term",
+      "pattern": "t-pot-attack-map -b next",
+      "tp": "1C",
+      "state": "done",
+      "why": "the map image uses the named context pinned in release/repos.json instead of cloning a branch",
+      "except": []
+    },
+    {
+      "id": "builder-version-file",
+      "kind": "term",
+      "pattern": "TPOT_BUILDER_VERSION_FILE",
+      "tp": "1C",
+      "state": "done",
+      "why": "the builder reads version only from the tree it builds",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions",
+      "kind": "function",
+      "pattern": "fuTAG_REFUSED",
+      "tp": "1C",
+      "state": "done",
+      "why": "the release plan determines the label and rejects single-platform pushes",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-needed",
+      "kind": "function",
+      "pattern": "fuTAG_NEEDED",
+      "tp": "1C",
+      "state": "done",
+      "why": "a push always builds both platforms and needs no manual tag",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-plain-version",
+      "kind": "function",
+      "pattern": "fuPLAIN_VERSION",
+      "tp": "1C",
+      "state": "done",
+      "why": "the builder no longer accepts a version as an image tag",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-arch-name",
+      "kind": "function",
+      "pattern": "fuARCH_NAME",
+      "tp": "1C",
+      "state": "done",
+      "why": "a push never needs a platform suffix",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-ok",
+      "kind": "function",
+      "pattern": "fuTAG_OK",
+      "tp": "1C",
+      "state": "done",
+      "why": "release_build checks the generated label",
+      "except": []
+    },
+    {
+      "id": "builder-tag-functions-push-locked",
+      "kind": "function",
+      "pattern": "fuPUSH_LOCKED",
+      "tp": "1C",
+      "state": "done",
+      "why": "the build target replaces the temporary push lock on monthly releases",
+      "except": []
+    },
+    {
+      "id": "builder-menu-tag",
+      "kind": "function",
+      "pattern": "fuMENU_TAG",
+      "tp": "1C",
+      "state": "done",
+      "why": "the menu asks for a build target instead of an image tag",
+      "except": []
+    },
+    {
+      "id": "builder-env-version",
+      "kind": "term",
+      "pattern": "myENV_VERSION",
+      "tp": "1C",
+      "state": "done",
+      "why": "the environment cannot override the checkout version",
+      "except": []
     },
     {
       "id": "es-export",

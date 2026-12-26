@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "version": "27.06",
+  "build": null,
+  "channel": null,
+  "branch": "feat/fluentbit-otel",
+  "commit": "c3d4000000000000000000000000000000000000",
+  "origin": "local",
+  "dirty": true,
+  "built_at": "2027-04-12T10:15:00Z",
+  "opensearch": "3.12.0",
+  "data_schema": 1,
+  "host_version": 1,
+  "one_way": true,
+  "sensor_contract": 1,
+  "hive_accepts": [1],
+  "min_from_build": "27.03-b12",
+  "requires": {"debian": ["13"], "docker": "28.0", "compose": "2.24.4"},
+  "templates": {
+    "compose/standard.yml": "sha256:5e0ba630e46d5a7b2c261bed9b59a793d2f6bfb1dc8f784374dd6805cc17fe84",
+    "compose/sensor.yml": "sha256:a17c947f4187e5dc7fce863cff98abd1beb74ef79c52cd46fe6e9505aba83aae"
+  },
+  "services": {"removed": [], "renamed": {}},
+  "notes": "https://github.com/telekom-security/tpotce/blob/main/CHANGELOG.md",
+  "registries": [],
+  "repos": {
+    "map": {
+      "repo": "https://github.com/telekom-security/t-pot-attack-map",
+      "ref": "next",
+      "commit": "ace9000000000000000000000000000000000000",
+      "local": true,
+      "dirty": true
+    }
+  },
+  "images": {
+    "fluentbit": {
+      "image": "fluentbit",
+      "local_tag": "tpot-local/fluentbit:27.06-dev.20270412T101500",
+      "image_id": "sha256:77e016760e8ba03f66015d17fedaf07f8d7ce274330390417f7f946bb5578716",
+      "source_hash": "sha256:91e40bcaec07032a205adbdcb4a510516e6c7d385098aed267bfe0a5bc5f40d9",
+      "built_in": null
+    },
+    "cowrie": {
+      "image": "cowrie",
+      "digest": "sha256:82ac75384922f9405401a8cd0b5920ff2ffff94ea67fff8c50004217936a4026",
+      "platforms": ["linux/amd64", "linux/arm64"],
+      "source_hash": "sha256:9d1ea7af67ceddab2beef4f3eb1d2676f686e9af44d287c44a79f8a86283d556",
+      "built_in": "27.03-b12"
+    }
+  }
+}

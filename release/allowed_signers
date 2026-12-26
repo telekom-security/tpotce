@@ -1,0 +1,3 @@
+# serial: 2
+t3chn0m4g3 namespaces="git,tpot-manifest" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKxXyB6rBP3072RyjbL2Kntr+ru3pKfh5nV3UBmftDFJ t3chn0m4g3 tpot signing
+t3chn0m4g3 namespaces="git,tpot-manifest" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfh/O30hxofIxldFB1Uj1obOgfm9MRBPYbFbgr869nj t3chn0m4g3 tpot signing spare

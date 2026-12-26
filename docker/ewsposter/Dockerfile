@@ -1,8 +1,9 @@
+# syntax=docker/dockerfile:1
 FROM alpine:3.24
 #
-# Builds the upstream commit as it is. Fixes go upstream as pull requests to
-# telekom-security/ewsposter, T-Pot carries no local changes.
-ARG EWSPOSTER_COMMIT=c6b44c7544e71a637d1bcc019abf4a248afb05d4
+# The named ewsposter context is pinned in release/repos.json.
+# Fixes go upstream as pull requests to telekom-security/ewsposter.
+COPY --from=ewsposter --exclude=.git . /opt/ewsposter
 #
 # Include dist
 COPY dist/ /root/dist/
@@ -11,7 +12,6 @@ COPY dist/ /root/dist/
 RUN apk --no-cache -U upgrade && \
 	apk --no-cache -U add \
 		build-base \
-		git \
 		libffi-dev \
 		libssl3 \
 		openssl-dev \
@@ -37,10 +37,6 @@ RUN apk --no-cache -U upgrade && \
 			xmljson && \
 #
 # Setup ewsposter
-    git clone https://github.com/telekom-security/ewsposter /opt/ewsposter && \
-    cd /opt/ewsposter && \
-    git checkout ${EWSPOSTER_COMMIT} && \
-    cd / && \
     mkdir -p /opt/ewsposter/spool /opt/ewsposter/log && \
 #
 # Setup user and groups
@@ -55,11 +51,10 @@ RUN apk --no-cache -U upgrade && \
 #
 # Clean up
     apk del build-base \
-		git \
 		openssl-dev \
 		python3-dev \
 		py-setuptools && \
-	rm -rf /root/* /var/cache/apk/* /opt/ewsposter/.git
+	rm -rf /root/* /var/cache/apk/*
 #
 # Run ewsposter
 STOPSIGNAL SIGINT

@@ -6,11 +6,14 @@ defaults of other tools; they are listed in PLACES and this module keeps them in
 
     python3 -m tpotctl.release check                    each place follows its source number
     python3 -m tpotctl.release set-version YY.MM        writes `version` and its places (all or none)
+    python3 -m tpotctl.release pin-repos [NAME=REF ...] updates the repos and their build contexts
 
 Places that name the version on purpose and must not follow a release are listed in
 EXCLUDED, each with its reason; the tests (`tpotctl/tests/test_release.py`) turn red on a
 hard coded number that is in neither list. Standard library only, Python 3.9.
 """
+
+from __future__ import annotations
 
 import argparse
 import contextlib
@@ -33,7 +36,7 @@ V = r"([0-9][\w-]*(?:\.[\w-]+)*)"
 RELEASE = re.compile("^" + MONTH_RELEASE + "$")
 IMAGE = r"(?:dtagdevsec|ghcr\.io/telekom-security)/[\w.-]+:" + V
 IMAGE_VERSION = "24.04.2"
-MONTH_SCRIPTS: Tuple[str, ...] = ("docker/_builder/builder.sh", "update.sh", "restore.sh")
+MONTH_SCRIPTS: Tuple[str, ...] = ("update.sh", "restore.sh")
 
 
 def is_month_release(text: str) -> bool:
@@ -132,6 +135,10 @@ EXCLUDED = (
     Exclusion(("version",), None, "the source itself"),
     Exclusion(("tpotctl/release.py",), r"^(?:IMAGE_VERSION = |.*release number YY\.MM \(e\.g\. 26\.12\).*)",
               "the image version until TP 2 drops TPOT_VERSION"),
+    Exclusion(("tpotctl/release_tags.py",), r"^MIN_VERSION = ",
+              "first release with numbered builds, not the current version"),
+    Exclusion(("tpotctl/release_repos.py",), r"^RELEASE_TAGS_SINCE = ",
+              "first testing release requiring upstream release tags"),
     Exclusion(("CHANGELOG.md",), None, "release notes name the release they describe"),
     Exclusion(("README.md", "CLAUDE.md", "docker/_tests/README.md", "docker/p0f/README.md"), None,
               "documentation examples, the docs are reviewed by hand for a release"),
@@ -464,14 +471,39 @@ def pending_hits(root=ROOT) -> List[str]:
 
 
 class _Parser(argparse.ArgumentParser):
+    usage_rc = 1
+
     def error(self, message):
         self.print_usage(sys.stderr)
-        self.exit(1, f"{self.prog}: {message}\n")
+        self.exit(self.usage_rc, f"{self.prog}: {message}\n")
+
+
+def _pin_repos(root: str, pairs: List[str]) -> int:
+    from tpotctl.release_git import BuildError
+    from tpotctl.release_repos import pin_repos
+
+    pins = {}
+    try:
+        for pair in pairs:
+            name, _, ref = pair.partition("=")
+            if not name or not ref:
+                raise BuildError(f"{pair!r}: expected NAME=REF")
+            if name in pins:
+                raise BuildError(f"{name}: repository named twice")
+            pins[name] = ref
+        changed = pin_repos(root, pins)
+    except BuildError as error:
+        print(f"release: {error.message}", file=sys.stderr)
+        return error.rc
+    print(f"pin-repos: {len(changed)} file(s) written")
+    for rel in changed:
+        print("  " + rel)
+    return 0
 
 
 def main(argv=None) -> int:
     parser = _Parser(prog="python3 -m tpotctl.release",
-                     description="The release number: `version` is the source; image places follow IMAGE_VERSION.")
+                     description="Manage the release number, image versions and upstream build contexts.")
     sub = parser.add_subparsers(dest="command", metavar="command")
     sub.required = True
     one = sub.add_parser("check", help="every place follows `version` or IMAGE_VERSION (exit 1 if not)")
@@ -479,10 +511,18 @@ def main(argv=None) -> int:
     two = sub.add_parser("set-version", help="write YY.MM into `version` and its places")
     two.add_argument("version", help="the new release number, YY.MM")
     two.add_argument("--root", default=str(ROOT), help="the checkout (default: this one)")
-    # the unit that tells an installed T-Pot, for the tests (they never read the host's)
-    args = parser.parse_args(argv)
+    pins = sub.add_parser("pin-repos", help="update the repository refs and their Compose contexts")
+    pins.usage_rc = 2
+    pins.add_argument("pins", nargs="*", metavar="NAME=REF",
+                      help="without pins: use each repository's newest release tag on its main branch")
+    pins.add_argument("--root", default=str(ROOT), help="the checkout (default: this one)")
+    args, extra = parser.parse_known_args(argv)
+    if extra:
+        (pins if args.command == "pin-repos" else parser).error("unrecognized arguments: " + " ".join(extra))
     root = Path(args.root)
     try:
+        if args.command == "pin-repos":
+            return _pin_repos(args.root, args.pins)
         if args.command == "check":
             version = read_version(root)
             problems = check(root, version=version)
