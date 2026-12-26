@@ -64,8 +64,9 @@ def git(root: str, *args: str, check: bool = True, timeout: Optional[float] = No
     result = _run(owner, ["git", "-C", root, *args], f"git {command}", timeout, env,
                   input=input, text=True, capture_output=True)
     if check and result.returncode:
-        lines = result.stderr.strip().splitlines()
-        reason = lines[-1] if lines else f"exit {result.returncode}"
+        lines = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+        marked = [line for line in lines if line.startswith(("fatal:", "error:"))]
+        reason = (marked or lines or [f"exit {result.returncode}"])[-1]
         raise BuildError(f"git {command} failed: {reason}", rc=3)
     return result
 

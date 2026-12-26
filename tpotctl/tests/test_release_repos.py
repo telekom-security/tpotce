@@ -54,18 +54,25 @@ class RefsTest(RepoCase):
         for ref, kind, commit in (("next", "branch", self.sha), ("4.0.0", "tag", self.sha_on_main),
                                   ("abcd", "tag", self.sha_on_main)):
             with self.subTest(ref=ref):
-                self.assertEqual(resolve(self.repo(ref)), Resolved(self.repo(ref), kind, commit, None, False))
+                self.assertEqual(resolve(self.repo(ref), self.tree.root), Resolved(self.repo(ref), kind, commit, None, False))
         offline = self.repo(self.sha)._replace(url=self.origin + ".missing")
-        self.assertEqual(resolve(offline), Resolved(offline, "commit", self.sha, None, False))
+        self.assertEqual(resolve(offline, self.tree.root), Resolved(offline, "commit", self.sha, None, False))
         with self.assertRaises(BuildError) as caught:
-            resolve(offline._replace(ref="next"))
+            resolve(offline._replace(ref="next"), self.tree.root)
         self.assertEqual(caught.exception.rc, 3)
         for ref, text in ((self.sha[:12], "short commit ids are refused"), ("nope", "is no branch or tag"),
                           ("4.0.0^{}", "is no branch or tag")):
             with self.subTest(ref=ref):
                 with self.assertRaisesRegex(BuildError, text) as caught:
-                    resolve(self.repo(ref))
+                    resolve(self.repo(ref), self.tree.root)
                 self.assertEqual(caught.exception.rc, 2)
+
+    def test_resolve_asks_git_in_the_checkout(self):
+        # under sudo git runs as the owner of its folder: the checkout, never the cwd
+        with patch("tpotctl.release_repos.git",
+                   return_value=subprocess.CompletedProcess([], 0, f"{self.sha}\trefs/heads/next\n", "")) as run:
+            resolve(self.repo("next"), self.tree.root)
+        self.assertEqual(run.call_args.args[:2], (self.tree.root, "ls-remote"))
 
     def test_local_repo(self):
         repo = self.repo("next")
@@ -89,7 +96,8 @@ class RefsTest(RepoCase):
         cases = (("dev", "26.12", "branch", "next", self.sha, None),
                  ("dev", "26.12", "tag", "basemap-20260901-z6", self.sha, "no release tag"),
                  ("build", "27.03", "tag", "v4.1.0-rc.1", self.sha, None),
-                 ("testing", "27.01", "commit", self.sha, self.sha, None),
+                 ("testing", "27.01", "commit", self.sha_on_main, self.sha_on_main, None),
+                 ("testing", "27.01", "commit", self.sha, self.sha, "reachable from main"),
                  ("testing", "27.01", "branch", "next", self.sha, "not branch next"),
                  ("testing", "27.01", "tag", "v4.1.0-rc.1", self.sha, None),
                  ("testing", "27.03", "tag", "v4.1.0-rc.1", self.sha_on_main, "release tag reachable from main"),

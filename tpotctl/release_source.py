@@ -1,4 +1,9 @@
-"""Fingerprint the inputs of an image and find a signed build to reuse."""
+"""Fingerprint the inputs of an image and find a signed build to reuse.
+
+Limits of base_images: it reads only the first ``ARG NAME=value`` of a line before the first
+FROM and expands ``${NAME}`` / ``$NAME`` in FROM and COPY --from. ``${NAME:-default}`` and other
+shell forms stop with rc 2; ``RUN --mount=from=<image>`` is not seen and so not in the hash.
+"""
 
 from __future__ import annotations
 

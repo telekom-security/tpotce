@@ -121,6 +121,21 @@ class GitTest(unittest.TestCase):
                 release_git.git("/x", "status", timeout=5)
             self.assertEqual((caught.exception.rc, caught.exception.message), (3, "git status timed out after 5 s"))
 
+    def test_git_failure_names_the_fatal_line(self):
+        stderr = ("fatal: 'origin' does not appear to be a git repository\n"
+                  "fatal: Could not read from remote repository.\n\n"
+                  "Please make sure you have the correct access rights\nand the repository exists.\n")
+        for err, reason in ((stderr, "fatal: Could not read from remote repository."),
+                            ("error: failed to push some refs\nhint: Updates were rejected\n",
+                             "error: failed to push some refs"),
+                            ("first\nlast\n\n", "last")):
+            with self.subTest(reason=reason), \
+                 mock.patch.object(release_git, "owner_of", return_value=self.owner), \
+                 mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 128, "", err)), \
+                 self.assertRaises(BuildError) as caught:
+                release_git.git("/x", "push", "origin")
+            self.assertEqual(caught.exception.message, f"git push failed: {reason}")
+
     def test_remote_tags_and_head_in_a_tree(self):
         with tempfile.TemporaryDirectory(dir=".") as tmp:
             tree = release_tree.make_tree(tmp)

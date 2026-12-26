@@ -76,11 +76,11 @@ def load(root: str) -> Dict[str, Repo]:
     return _read_repos(root)[1]
 
 
-def resolve(repo: Repo, timeout: float = 30) -> Resolved:
+def resolve(repo: Repo, root: str, timeout: float = 30) -> Resolved:
     ref = repo.ref
     if FULL_SHA.fullmatch(ref):
         return Resolved(repo, "commit", ref, None, False)
-    lines = git(".", "ls-remote", repo.url, timeout=timeout).stdout.splitlines()
+    lines = git(root, "ls-remote", repo.url, timeout=timeout).stdout.splitlines()
     refs = {name: sha for sha, _, name in (line.partition("\t") for line in lines) if FULL_SHA.fullmatch(sha)}
     head, tag = f"refs/heads/{ref}", f"refs/tags/{ref}"
     if head in refs:
@@ -121,6 +121,8 @@ def ref_problem(prefix: str, version: str, resolved: Resolved,
                 return f"{repo.name}: testing from 27.03 on needs a release tag reachable from {repo.main}"
         elif resolved.kind == "branch":
             return f"{repo.name}: testing needs a tag or a full commit, not branch {repo.ref}"
+        elif resolved.kind == "commit" and not on_main(resolved):
+            return f"{repo.name}: testing needs a commit reachable from {repo.main}"
     return None
 
 
@@ -229,7 +231,7 @@ def pin_repos(root: str, pins: Mapping[str, str], timeout: float = 120) -> List[
     refs = {}
     for name, repo in selected.items():
         if pins:
-            resolve(repo._replace(ref=pins[name]), timeout=timeout)
+            resolve(repo._replace(ref=pins[name]), root, timeout=timeout)
             refs[name] = pins[name]
         else:
             refs[name] = _latest(repo, timeout)
