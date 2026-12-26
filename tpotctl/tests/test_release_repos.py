@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from tpotctl.release_git import BuildError, git
 from tpotctl.release_repos import (
-    REPOS, Repo, Resolved, context_url, file_problems, load, local_repo, pin_repos,
+    REPOS, _bare, _in_bare, _latest, Repo, Resolved, context_url, file_problems, load, local_repo, pin_repos,
     reachable_from_main, ref_problem, resolve,
 )
 from tpotctl.tests import release_tree
@@ -95,6 +95,19 @@ class RefsTest(RepoCase):
         with patch.dict(os.environ, explicit):
             self.assertTrue(reachable_from_main(self.repo("next"), self.sha_on_main))
             self.assertFalse(reachable_from_main(self.repo("next"), self.sha))
+
+    def test_partial_clone_answers_like_a_full_one(self):
+        # a local path makes git ignore --filter; file:// with allowFilter takes the partial clone path
+        git(self.origin, "config", "uploadpack.allowFilter", "true")
+        git(self.origin, "tag", "-a", "v4.1.0", "-m", "release", self.sha_on_main)
+        repo = self.repo("next")._replace(url="file://" + self.origin)
+        with _bare(repo, 30) as directory:
+            # the filter config is written even when the server ignores it: only missing objects prove it
+            listed = _in_bare(directory, "rev-list", "--objects", "--missing=print", "refs/heads/main").stdout
+            self.assertIn("\n?", "\n" + listed)
+        self.assertTrue(reachable_from_main(repo, self.sha_on_main))
+        self.assertFalse(reachable_from_main(repo, self.sha))
+        self.assertEqual(_latest(repo, 30), "v4.1.0")
 
     def test_refs_refused_by_branch(self):
         def on_main(resolved: Resolved) -> bool:
