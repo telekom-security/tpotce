@@ -1387,6 +1387,15 @@ fuEXIT () {
   trap '' INT TERM
   fuLIMIT_OFF
   fuGIVE_BACK "${myLOGDIR}"
+  # the outputs of the build outside the logs: the manifest, its .sig, compose.local.yml
+  local myOUT myLOGREAL myREAL
+  myLOGREAL=$(fuREAL_PATH "${myLOGDIR}") || myLOGREAL=""
+  for myOUT in ${myMANIFEST_OUT:+"${myMANIFEST_OUT}" "${myMANIFEST_OUT}.sig"} \
+               ${myCOMPOSE_LOCAL:+"${myROOT}/compose.local.yml"}; do
+    myREAL=$(fuREAL_PATH "${myOUT}") || continue
+    [ -z "${myLOGREAL}" ] || [[ "${myREAL}" != "${myLOGREAL}"/* ]] || continue
+    fuGIVE_BACK "${myOUT}"
+  done
 }
 
 fuHAS_PLATFORMS () {

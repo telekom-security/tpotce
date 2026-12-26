@@ -696,6 +696,22 @@ class RightsTest(BuilderHarness):
         self.assertEqual(rc, 1, out)
         self.assertEqual(self.chowns(), [f"chown -R -h {uid}:{gid} -- {os.path.realpath(self.log)}"])
 
+    def test_the_outputs_go_back_to_the_sudo_user(self):
+        """The url manifest and its .sig outside the logs and compose.local.yml are root's under sudo too."""
+        uid, gid = str(os.getuid()), str(os.getgid())
+        rc, out = self.push("-l", "off", SUDO_UID=uid, SUDO_GID=gid)
+        self.assertEqual(rc, 0, out)
+        manifest = os.path.realpath(self.url[-1])
+        self.assertEqual(self.chowns(), [f"chown -R -h {uid}:{gid} -- {path}"
+                                         for path in (os.path.realpath(self.log), manifest, manifest + ".sig")])
+        self.calls_reset()
+        rc, out = self.builder("-y", "--target", "local", "--compose-local", STUB_SERVICES="cowrie",
+                               SUDO_UID=uid, SUDO_GID=gid)
+        self.assertEqual(rc, 0, out)
+        compose = os.path.realpath(os.path.join(self.tree.root, "compose.local.yml"))
+        self.assertEqual(self.chowns(), [f"chown -R -h {uid}:{gid} -- {path}"
+                                         for path in (os.path.realpath(self.log), compose)])
+
     def test_the_logs_stay_where_sudo_does_not_fit(self):
         uid, gid = str(os.getuid()), str(os.getgid())
         for case, extra in (("another user's folder", {"SUDO_UID": "4242", "SUDO_GID": "4242"}),
