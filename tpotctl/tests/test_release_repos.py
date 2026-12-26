@@ -89,6 +89,13 @@ class RefsTest(RepoCase):
         self.assertTrue(reachable_from_main(self.repo("next"), self.sha_on_main))
         self.assertFalse(reachable_from_main(self.repo("next"), self.sha))
 
+    def test_reachable_from_main_under_safe_bare_repository_explicit(self):
+        explicit = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository",
+                    "GIT_CONFIG_VALUE_0": "explicit"}
+        with patch.dict(os.environ, explicit):
+            self.assertTrue(reachable_from_main(self.repo("next"), self.sha_on_main))
+            self.assertFalse(reachable_from_main(self.repo("next"), self.sha))
+
     def test_refs_refused_by_branch(self):
         def on_main(resolved: Resolved) -> bool:
             return resolved.commit == self.sha_on_main

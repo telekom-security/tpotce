@@ -133,9 +133,14 @@ def _bare(repo: Repo, timeout: float) -> Generator[str, None, None]:
         yield directory
 
 
+def _in_bare(directory: str, *args: str, **kwargs) -> subprocess.CompletedProcess:
+    # An explicit GIT_DIR also works under safe.bareRepository=explicit.
+    return git(directory, *args, env=dict(os.environ, GIT_DIR=directory), **kwargs)
+
+
 def reachable_from_main(repo: Repo, commit: str, timeout: float = 120) -> bool:
     with _bare(repo, timeout) as directory:
-        result = git(directory, "merge-base", "--is-ancestor", commit, f"refs/heads/{repo.main}",
+        result = _in_bare(directory, "merge-base", "--is-ancestor", commit, f"refs/heads/{repo.main}",
                      check=False, timeout=timeout)
         if result.returncode not in (0, 1):
             raise BuildError(f"{repo.name}: git merge-base failed: {result.stderr.strip()}", rc=3)
@@ -144,7 +149,7 @@ def reachable_from_main(repo: Repo, commit: str, timeout: float = 120) -> bool:
 
 def _latest(repo: Repo, timeout: float) -> str:
     with _bare(repo, timeout) as directory:
-        tags = git(directory, "tag", "--merged", f"refs/heads/{repo.main}", timeout=timeout).stdout.splitlines()
+        tags = _in_bare(directory, "tag", "--merged", f"refs/heads/{repo.main}", timeout=timeout).stdout.splitlines()
     candidates = [tag for tag in tags if RELEASE_TAG.fullmatch(tag)]
     if not candidates:
         raise BuildError(f"{repo.name}: no release tag on {repo.main}", rc=1)

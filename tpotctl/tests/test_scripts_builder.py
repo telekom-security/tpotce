@@ -195,6 +195,11 @@ def at_terminal(args, env, answers="", timeout=90, cwd=None, script=None):
     return proc.returncode, out.decode("utf-8", "replace").replace("\r\n", "\n")
 
 
+def git_run(tree, *args, cwd=None, check=True, input=None):
+    return subprocess.run(["git", *args], cwd=cwd or tree.root, env=tree.env, check=check, text=True,
+                          input=input, capture_output=True).stdout.strip()
+
+
 class BuilderHarness(base.Harness):
 
     @classmethod
@@ -203,17 +208,37 @@ class BuilderHarness(base.Harness):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.key, cls.public = release_tree.make_key(tmp.name)
+        # One local upstream per configured repository, shared by every tree of the class: the
+        # builder runs with the gitconfig of cls.tree, also for a fresh tree.
+        cls.upstreams = Path(tmp.name, "upstreams")
         cls.tree = cls.make_tree(tmp.name)
 
     @classmethod
     def make_tree(cls, directory, **options):
         tree = release_tree.make_tree(directory, full=True, **options)
         repos = json.loads(base.read("release/repos.json"))
-        for repo in repos["repos"].values():
-            repo["ref"] = "a" * 40  # No ls-remote outside the private origin.
+        for name, repo in repos["repos"].items():
+            # Only this tree's gitconfig maps the official URL to the local upstream.
+            git_run(tree, "config", "--global", "--add", f"url.{cls.upstreams / name}.git.insteadOf", repo["url"])
+            # A full commit is never ls-remoted; a testing build finds it on main.
+            repo["ref"] = cls.upstream_commit(tree, name, repo["main"])
         Path(tree.root, "release/repos.json").write_text(json.dumps(repos), encoding="utf-8")
         release_tree.allow(tree, cls.public)
         return tree
+
+    @classmethod
+    def upstream_commit(cls, tree, name, branch):
+        """A new commit on BRANCH of NAME's local upstream."""
+        upstream = cls.upstreams / f"{name}.git"
+        if not upstream.exists():
+            upstream.mkdir(parents=True)
+            git_run(tree, "init", "--bare", "-q", "-b", branch, cwd=upstream)
+        parent = git_run(tree, "rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=upstream, check=False)
+        empty = git_run(tree, "mktree", cwd=upstream, input="")
+        commit = git_run(tree, "commit-tree", empty, *(("-p", parent) if parent else ()), "-m", f"{name} {branch}",
+                         cwd=upstream)
+        git_run(tree, "update-ref", f"refs/heads/{branch}", commit, cwd=upstream)
+        return commit
 
     def fresh_tree(self, **options):
         return self.make_tree(tempfile.mkdtemp(dir=self.home), **options)

@@ -355,6 +355,19 @@ class BuilderGateTest(BuilderHarness):
         self.assertIn("no stable build yet", out)
         self.assertTrue(out.rstrip().endswith(self.vm), out)
 
+    def test_testing_needs_repo_commits_on_main(self):
+        tree, env = self.fixture()
+        repos = json.loads(Path(tree.root, "release/repos.json").read_text(encoding="utf-8"))
+        side = self.upstream_commit(tree, "ewsposter", "side")
+        repos["repos"]["ewsposter"]["ref"] = side
+        release_tree.commit(tree, files={"release/repos.json": json.dumps(repos)})
+        release_tree.push(tree)
+        rc, out = self.builder(*self.args, "-y", **env)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("ewsposter: testing needs a commit reachable from master", out)
+        self.assertEqual(self.builds(), [])
+        self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout, "")
+
     def test_smoke_tests_are_recommended_for_dev(self):
         _, env = self.fixture(branch="dev-26.12")
         rc, out = self.builder("--target", "git", **env)
