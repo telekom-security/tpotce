@@ -1,4 +1,7 @@
-"""Read a build context's ignore file the way BuildKit does (moby/patternmatcher), for the builder's checks."""
+"""Read a build context's ignore file like BuildKit (moby/patternmatcher), for the builder's checks.
+
+Only what this reader decides exactly as Docker does is used: a file it might read differently is left out.
+"""
 
 from __future__ import annotations
 
@@ -10,17 +13,27 @@ from typing import List, Optional, Pattern, Tuple
 Patterns = List[Tuple[bool, Pattern[str]]]
 
 
-def load(context_dir: str, dockerfile: str) -> Optional[Patterns]:
-    """The patterns of `<dockerfile>.dockerignore`, else `.dockerignore`; None without a file it reads safely.
-
-    A pattern this reader does not understand (classes, escapes) leaves out the whole file, so a check that
-    uses it stays as strict as without one.
-    """
+def ignore_file(context_dir: str, dockerfile: str) -> Optional[str]:
+    """The ignore file BuildKit takes, relative to the context: `<dockerfile>.dockerignore`, else `.dockerignore`."""
     for name in (dockerfile + ".dockerignore", ".dockerignore"):
         path = Path(context_dir, name)
-        if path.is_file():
-            break
-    else:
+        if path.is_symlink() or path.exists():
+            return name
+    return None
+
+
+def load(context_dir: str, dockerfile: str) -> Optional[Patterns]:
+    """The patterns of the context's ignore file; None without a file it reads safely.
+
+    A link, a pattern this reader does not understand (classes, escapes, `^`) or an exclusion after an exception
+    (BuildKit decides those per folder level) leaves out the whole file, so a check that uses it stays as strict
+    as without one.
+    """
+    name = ignore_file(context_dir, dockerfile)
+    if name is None:
+        return None
+    path = Path(context_dir, name)
+    if path.is_symlink() or not path.is_file():
         return None
     try:
         text = path.read_bytes().decode("utf-8")
@@ -41,6 +54,8 @@ def load(context_dir: str, dockerfile: str) -> Optional[Patterns]:
             line = line[1:].strip()
             if not line:
                 return None
+        elif any(earlier for earlier, _ in patterns):
+            return None
         line = posixpath.normpath(line)
         if line.startswith("//"):
             line = "/" + line.lstrip("/")
@@ -54,7 +69,7 @@ def load(context_dir: str, dockerfile: str) -> Optional[Patterns]:
 
 
 def _compile(pattern: str) -> Optional[Pattern[str]]:
-    if re.search(r"[\[\]\\]", pattern):
+    if re.search(r"[\[\]\\^]", pattern):
         return None
     if pattern.startswith("**") and len(pattern) > 2 and pattern[2] != "/" and not re.search(r"[*?]", pattern[2:]):
         # patternmatcher's suffix match: a leading ** without a slash is any prefix
@@ -73,7 +88,12 @@ def _compile(pattern: str) -> Optional[Pattern[str]]:
 
 
 def excluded(patterns: Patterns, path: str) -> bool:
-    """Whether Docker leaves out `path` (relative to the context, with /): the last matching pattern decides."""
+    """Whether Docker leaves out `path` (relative to the context, with /): the last matching pattern decides.
+
+    A name with a newline counts as sent: Go's shortcuts for a leading or trailing ** match it, Python's .* not.
+    """
+    if "\n" in path:
+        return False
     parts = path.split("/")
     parents = ["/".join(parts[:end]) for end in range(1, len(parts))]
     matched = False

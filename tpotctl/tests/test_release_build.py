@@ -211,6 +211,16 @@ class PlanTest(BuildHarness):
         keep.unlink()
         self.planned("--target", "git", "--manifest-out", self.out, tree=tree)
 
+    def test_a_git_ignored_ignore_file_is_not_used(self):
+        # it is outside source_hash itself and could leave tracked files out of the image
+        tree = self.fresh_tree()
+        release_tree.commit(tree, files={".gitignore": ".dockerignore\n"})
+        release_tree.push(tree)
+        Path(tree.root, "docker/cowrie/.dockerignore").write_text(".dockerignore\n")
+        rc, out, _ = self.prepare("--target", "git", "--manifest-out", self.out, tree=tree)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("docker/cowrie: ignored files would go into the image: docker/cowrie/.dockerignore", out)
+
     def test_testing_needs_smoke_and_the_official_registries(self):
         tree = self.fresh_tree(branch="main")
         self.refused("testing builds go to", "--target", "git", "--hub", "other", "--smoke", tree=tree)
@@ -767,7 +777,12 @@ class DockerignoreTest(unittest.TestCase):
         patterns = self.patterns("*.log\n!keep.log\n")
         self.assertTrue(release_dockerignore.excluded(patterns, "x.log"))
         self.assertFalse(release_dockerignore.excluded(patterns, "keep.log"))
-        self.assertTrue(release_dockerignore.excluded(self.patterns("!keep.log\n*.log\n"), "keep.log"))
+
+    def test_an_exclusion_after_an_exception_ignores_the_whole_file(self):
+        # BuildKit walks folder by folder and keeps a result per line; Docker sends these files
+        for text in ("*\n!**/*.py\ntests\n", "dist\n!dist/keep/**\ndist/keep\n", "!keep.log\n*.log\n"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.patterns(text))
 
     def test_comments_blank_lines_spaces_and_bom(self):
         patterns = self.patterns("\ufeff# c\n\n  *.tmp  \n")
@@ -775,7 +790,7 @@ class DockerignoreTest(unittest.TestCase):
         self.assertFalse(release_dockerignore.excluded(patterns, "# c"))
 
     def test_unsupported_syntax_ignores_the_whole_file(self):
-        for text in ("*.log\n[ab].txt\n", "*.log\na].txt\n", "*.log\na\\*.txt\n", "*.log\n!\n"):
+        for text in ("*.log\n[ab].txt\n", "*.log\na].txt\n", "*.log\na\\*.txt\n", "*.log\n!\n", "*.log\n*^x\n"):
             with self.subTest(text=text):
                 self.assertIsNone(self.patterns(text))
 
@@ -787,3 +802,16 @@ class DockerignoreTest(unittest.TestCase):
 
     def test_no_ignore_file(self):
         self.assertIsNone(release_dockerignore.load(self.context, "Dockerfile"))
+
+    def test_a_linked_ignore_file_is_not_read(self):
+        self.patterns("*.log\n")
+        outside = tempfile.TemporaryDirectory(dir=".")
+        self.addCleanup(outside.cleanup)
+        Path(outside.name, "ignore").write_text("*.md\n")
+        Path(self.context, "Dockerfile.dockerignore").symlink_to(Path(outside.name, "ignore").resolve())
+        self.assertIsNone(release_dockerignore.load(self.context, "Dockerfile"))
+
+    def test_a_file_name_with_a_newline_counts_as_sent(self):
+        # Go's prefix and suffix shortcuts match a newline, Python's .* does not
+        self.assertFalse(release_dockerignore.excluded(self.patterns("dist\n!dist/**\n"), "dist/a\nb"))
+        self.assertFalse(release_dockerignore.excluded(self.patterns("*\n"), "a\nb"))

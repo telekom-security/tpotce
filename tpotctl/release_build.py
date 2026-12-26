@@ -235,7 +235,11 @@ def _check_ignored(root: str, context: str, dockerfile: str) -> None:
     """Docker sends ignored files too, but source_hash only covers the index: never adopt such an image."""
     listed = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", context).stdout
     files = [path for path in listed.split("\0") if path]
-    patterns = release_dockerignore.load(str(Path(root, context)), dockerfile)
+    name = release_dockerignore.ignore_file(str(Path(root, context)), dockerfile)
+    # A git-ignored ignore file is outside source_hash itself: it must not decide what the image leaves out.
+    patterns = None
+    if name and posixpath.normpath(posixpath.join(context, name)) not in files:
+        patterns = release_dockerignore.load(str(Path(root, context)), dockerfile)
     if patterns:
         files = [path for path in files
                  if not release_dockerignore.excluded(patterns, posixpath.relpath(path, context))]
