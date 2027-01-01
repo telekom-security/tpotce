@@ -1770,7 +1770,8 @@ class DataLossTest(Harness):
     def left(self):
         return sorted(os.listdir(self.backups))
 
-    SPACE = ("fuLOSS_ADD", "fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuDROP_OLDEST", "fuBACKUP_SIZE", "fuNO_ROOM", "fuCHECK_BACKUP_SPACE")
+    SPACE = ("fuENV_VALUE", "fuDATA_PATH", "fuLOSS_ADD", "fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuDROP_OLDEST",
+             "fuBACKUP_SIZE", "fuNO_ROOM", "fuCHECK_BACKUP_SPACE")
 
     def test_low_space_without_confirmation_deletes_nothing(self):
         names = self.archives([20000, 20000, 20000])
@@ -1922,6 +1923,8 @@ class DataLossTest(Harness):
         def commit(tag):
             with open(os.path.join(origin, "env.example"), "w") as out:
                 out.write(f"TPOT_REPO=ghcr.io/telekom-security\nTPOT_VERSION={tag}\n")
+            with open(os.path.join(origin, "version"), "w") as out:
+                out.write("26.12\n")
             subprocess.run(["git", "-C", origin, "add", "-A"], check=True)
             subprocess.run(["git", "-C", origin] + git + ["commit", "-q", "-m", tag], check=True)
         commit("24.04.2")
@@ -1949,9 +1952,9 @@ class DataLossTest(Harness):
           esac
         }
     """)
-    CHECK_FUNCTIONS = ("fuLOSS_ADD", "fuLOSS_IN_FILE", "fuLOSS_CONFIRM", "fuDROP_OLDEST", "fuBACKUP_SIZE", "fuNO_ROOM",
-                       "fuCHECK_BACKUP_SPACE", "fuIMAGE_PULLABLE", "fuSORT_IMAGES",
-                       "fuLOCAL_IMAGES_TEXT", "fuUNSURE_IMAGES_TEXT", "fuIMAGES", "fuLOSS_TARGET", "fuCHECK_DATA_LOSS")
+    CHECK_FUNCTIONS = SPACE + ("fuEDITION_LINE", "fuCHECK_MOBILE_SOURCE", "fuMOBILE_PREFLIGHT", "fuIMAGE_PULLABLE",
+                               "fuSORT_IMAGES", "fuLOCAL_IMAGES_TEXT", "fuUNSURE_IMAGES_TEXT", "fuIMAGES", "fuLOSS_TARGET",
+                               "fuCHECK_TARGET_RELEASE", "fuCHECK_DATA_LOSS")
 
     def check(self, extra=""):
         script = ('myCHECK_LOSS=1\n' + self.CHECK + extra + self.functions(*self.CHECK_FUNCTIONS)
