@@ -364,7 +364,7 @@ class BuilderGateTest(BuilderHarness):
         release_tree.push(tree)
         rc, out = self.builder(*self.args, "-y", **env)
         self.assertEqual(rc, 2, out)
-        self.assertIn("ewsposter: testing needs a commit reachable from master", out)
+        self.assertIn(f"ewsposter: testing needs a commit reachable from {repos['repos']['ewsposter']['main']}", out)
         self.assertEqual(self.builds(), [])
         self.assertEqual(git(tree.origin, "tag", env=tree.env).stdout, "")
 
