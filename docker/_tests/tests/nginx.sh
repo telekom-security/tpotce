@@ -192,7 +192,6 @@ services:
       - /var/tmp/nginx/uwsgi
       - /var/tmp/nginx/scgi
       - /run
-      - /var/lib/nginx/tmp:uid=100,gid=82
     ports:
       - "${port_mapping}"
       - "${ingest_mapping}"

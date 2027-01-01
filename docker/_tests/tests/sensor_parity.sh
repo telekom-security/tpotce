@@ -553,7 +553,6 @@ services:
       - /var/tmp/nginx/uwsgi
       - /var/tmp/nginx/scgi
       - /run
-      - /var/lib/nginx/tmp:uid=100,gid=82
     volumes:
       - "${TEST_TMP_ROOT}/cert:/etc/nginx/cert:ro"
       - "${TEST_TMP_ROOT}/nginxpasswd:/etc/nginx/nginxpasswd:ro"

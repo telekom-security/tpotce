@@ -126,8 +126,8 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("apt-get install -y --no-install-recommends ca-certificates curl openssl &&", final)
         with open(IMAGE_DIR / "docker-compose.yml", encoding="utf-8") as handle:
             service = yaml.safe_load(handle)["services"]["fluentbit"]
-        version = (ROOT / "version").read_text(encoding="utf-8").strip()
-        self.assertEqual(service["image"], f"ghcr.io/telekom-security/fluentbit:{version}")
+        # the tag is a place of tpotctl.release, checked there against IMAGE_VERSION
+        self.assertRegex(service["image"], r"^ghcr\.io/telekom-security/fluentbit:[^\s:]+$")
         self.assertTrue(service["read_only"])
         self.assertEqual(service["mem_limit"], "512m")
         self.assertIn("/tmp", service["tmpfs"][0])
